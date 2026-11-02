@@ -12,6 +12,7 @@
 pub mod disasm;
 pub mod extract;
 pub mod lua50;
+pub mod vm;
 
 use std::borrow::Cow;
 

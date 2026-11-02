@@ -10,3 +10,6 @@ gc-core.workspace = true
 swbf-assets.workspace = true
 ucfb.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
