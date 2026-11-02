@@ -11,8 +11,8 @@ They are calendar time, not effort.
 | Milestone | What you get | Estimate | Status |
 | --- | --- | --- | --- |
 | M0 Importers | Read textures, models and Lua scripts from your install; `gctool` CLI | 1 day | Done 2026-11-02 |
-| M1 Rules engine (`gc-core`) | The full GC turn loop, played headless in a terminal, with auto-resolved battles | 1 to 2 weeks | Next |
-| M2 Galaxy map client | 3D galaxy map using the game's own planet and ship models, with menus for buying and moving | 2 to 3 weeks | |
+| M1 Rules engine (`gc-core`) | The full GC turn loop, played headless in a terminal, with auto-resolved battles | 1 to 2 weeks | Done 2026-11-02 |
+| M2 Galaxy map client | 3D galaxy map using the game's own planet and ship models, with menus for buying and moving | 2 to 3 weeks | Next |
 | M3 Battle bridge | Each battle runs in the original `BattlefrontII.exe` and its result comes back | 1 to 3 weeks | Highest risk |
 | M4 HD textures | Upscaled textures from the export manifest, loaded in place of the originals | 1 to 2 weeks | |
 | M5 Polish | Localized text, sound and music, settings, a packaged build | 2 to 4 weeks | |
@@ -26,17 +26,20 @@ They are calendar time, not effort.
 - Models: geometry, materials and skeletons, exported to glTF. 4,122 models, 0 failures.
 - `docs/gc-rules.md`: the GC rules, read from the `ifs_freeform_*` bytecode.
 
-## M1 Rules engine
+## M1 Rules engine (done)
 
-Build a `gc-core` crate that plays the game without graphics.
-
-- Load planets, lanes, missions, costs and starting setups from the script tables at runtime, not hard-coded.
-- Turns, credits, unit and bonus purchases, fleet building and movement, battle setup, results, victory rules.
-- Port the AI weights from `ifs_freeform_ai`.
-- Auto-resolve battles with a simple model until M3 exists.
-- Save and load games.
-- A terminal front end so the rules can be played and tested before any graphics.
-- Tests that replay rule facts from `gc-rules.md`.
+- `gc-data` loads the rules by running the original setup scripts in a small Lua 5.0
+  interpreter. A test checks the loaded rules against a fixture transcribed by hand
+  from `docs/gc-rules.md`; they match field for field.
+- `gc-core` plays the game: scenarios and custom games, purchases, fleets, battles,
+  the original victory rules (including the quirks), seeded randomness, and saves
+  that continue exactly.
+- `gc_core::ai` is a port of the original `ifs_freeform_ai`. It beats a random
+  player in 198 of 200 games. 500 AI-vs-AI games all finish.
+- `gc` (crate `gc-cli`) is the terminal client.
+- Auto-resolve is not in the original game. It is a simple model in
+  `gc_core::autoresolve`, close to a coin flip, so AI-vs-AI games run long
+  (median 442 half-turns). Tune it once there is a graphical client to play with.
 
 ## M2 Galaxy map client
 
