@@ -12,6 +12,7 @@ No game files are included in this repository, and none may be committed.
 | `crates/swbf-assets` | Decoders for textures (`tex_`), models (`modl`) and Lua 5.0 scripts (`scr_`) |
 | `crates/gctool` | CLI to inspect and extract assets from your install |
 | `crates/gc-cli` | `gc`, a terminal client to play Galactic Conquest |
+| `crates/gc-map` | `gc-map`, the 3D galaxy map client (Bevy) |
 
 ## Playing
 
@@ -72,6 +73,43 @@ tat`, `build naboo`, `slot lead 1`). `win` and `lose` are from the side of the
 human in the battle (the attacker when both are human). AI turns run by
 themselves and each AI action is printed. English planet and side names are
 built into the client for display only; the game data uses ids such as `tat`.
+
+## Galaxy map
+
+`gc-map` plays the same game on a 3D galaxy map. It reads the rules from your
+install like `gc`, and the planets, ships and sky from `gal/gal1.lvl`. When the
+galaxy scene cannot be loaded, it draws the planets as spheres and the game
+stays playable. Saves are the same JSON files as `gc`'s, so either client
+continues the other's games. The first build of Bevy takes several minutes;
+use `--release`, the debug build is slow to render.
+
+```bash
+cargo run --release -p gc-map                          # new game screen
+cargo run --release -p gc-map -- --scenario imp --seed 7
+cargo run --release -p gc-map -- --load my.json
+```
+
+- Mouse: left-drag rotates, right-drag pans, the wheel zooms, a double-click
+  focuses a planet. Click one of your fleets to select it: the lanes it may
+  take light up (green: a move, red: a battle); click the far end to move.
+- Keys: `WASD` pan, `Q`/`E` turn, `P` purchase window, `L` log, `F` focus the
+  selection, `Home` overview, `Space` skips the AI's turn, `Esc` menu (save,
+  load, new game, quit).
+- The planet panel (hover or click a planet) shows its owner, values, fleets
+  and lanes, and builds a fleet on your own planet. The battle dialog offers
+  the bonus cards with their weights for the mission, then auto-resolve or
+  reporting the result of a battle you played in Battlefront II.
+
+Verification mode renders the map, saves a PNG and exits. It starts the `rep`
+scenario with seed 1 unless told otherwise; `--frames` (default 300) gives the
+renderer time to compile its pipelines.
+
+```bash
+cargo run --release -p gc-map -- --screenshot out/overview.png
+cargo run --release -p gc-map -- --screenshot out/tat.png --focus tat --ui
+cargo run --release -p gc-map -- --screenshot out/menu.png --menu
+cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.png --ui --purchase
+```
 
 ## Using gctool
 
