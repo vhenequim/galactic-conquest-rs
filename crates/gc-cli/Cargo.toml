@@ -1,0 +1,19 @@
+[package]
+name = "gc-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Play Galactic Conquest in a terminal"
+
+[[bin]]
+name = "gc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+gc-core.workspace = true
+gc-data.workspace = true
+anstyle = "1.0"
+anstyle-query = "1.1"

@@ -11,6 +11,67 @@ No game files are included in this repository, and none may be committed.
 | `crates/ucfb` | Zero-copy reader for UCFB, the chunk format of every munged `.lvl` file |
 | `crates/swbf-assets` | Decoders for textures (`tex_`), models (`modl`) and Lua 5.0 scripts (`scr_`) |
 | `crates/gctool` | CLI to inspect and extract assets from your install |
+| `crates/gc-cli` | `gc`, a terminal client to play Galactic Conquest |
+
+## Playing
+
+`gc` plays Galactic Conquest in a terminal, with the rules read from your
+install (`SWBF2_DIR`, or the default Steam location; it tells you if it cannot
+find the game). Battles are not played out yet: you report who won, or let the
+engine's auto-resolve decide.
+
+```bash
+cargo run --release -p gc-cli                     # menu: pick a scenario or load a save
+cargo run --release -p gc-cli -- new --scenario rep            # Republic vs the AI
+cargo run --release -p gc-cli -- new --era gcw --layout fixed --victory turns:10
+cargo run --release -p gc-cli -- new --scenario cw --hotseat   # two players, one keyboard
+cargo run --release -p gc-cli -- new --era cw --victory turns:5 --ai-vs-ai --seed 1
+cargo run --release -p gc-cli -- load my.json                  # continue a saved game
+```
+
+- Scenarios: `rep`, `cis`, `all`, `imp` (you play that side against the AI) and
+  the hot-seat `cw`, `gcw`. Any of `--era cw|gcw`, `--layout random|fixed` and
+  `--victory planets|turns:N|credits:N` makes a custom game instead (you are
+  team 1). `gc new` alone starts `rep`.
+- `--hotseat` makes both teams human, `--ai-vs-ai` both AI (the game plays
+  itself and stops after 200 half-turns without a winner; `--max-turns`
+  changes that). `--auto-battles` auto-resolves your battles without asking.
+- `--seed N` makes a game reproducible; the seed of every new game is printed.
+- `--script FILE` reads the commands from a file (one per line, `#` starts a
+  comment); commands can also be piped to stdin. `--strict` stops with an error
+  at the first refused command, which suits tests.
+- Colours are on in a terminal; `--no-color` or `NO_COLOR` turns them off.
+- `--rules FILE` plays with rules exported by `gctool rules` instead of the
+  install.
+
+After every change the board shows the turn and the side to act, credits, the
+victory rule's progress, every planet (owner, fleet, and the credits it pays:
+`Vic`/`Def` for winning or losing a ground battle there, `Turn` as income per
+battle), fleets in deep space, units, bonus card slots, the last battles and
+where the selected fleet can go. Type `help` in the game for the commands:
+
+| Command | What it does |
+| --- | --- |
+| `units`, `buy <unit>` | List unit classes; buy one for the rest of the game |
+| `bonuses`, `slot <bonus> <n>` | List bonus cards and their mission weights; put one in slot `n` (1-3) |
+| `research <bonus>` | Research a card, when the rules do not start them researched |
+| `fleets`, `build <planet>` | List fleets and the next fleet's price; build a fleet |
+| `select <node>`, `move [<from>] <to>` | Show a fleet's lanes; move a fleet one lane (one move per turn) |
+| `undo`, `end` | Take back this turn's move; end the turn |
+| `fight`, `play <n>`, `skip` | Start a pending battle; play or skip a bonus card |
+| `auto`, `win`, `lose`, `winner <team>` | Decide the battle: auto-resolve, or report the result |
+| `map`, `log [n]`, `status` | Lanes of every node; event history; redraw the board |
+| `save <file>`, `quit` | Save the game (JSON); leave without saving |
+
+A save is the engine's game state as JSON, random number generator included,
+so a loaded game continues exactly as it would have. The event log and battle
+list start empty after loading.
+
+Planet and node names can be shortened to any unambiguous prefix (`move kam
+tat`, `build naboo`, `slot lead 1`). `win` and `lose` are from the side of the
+human in the battle (the attacker when both are human). AI turns run by
+themselves and each AI action is printed. English planet and side names are
+built into the client for display only; the game data uses ids such as `tat`.
 
 ## Using gctool
 
