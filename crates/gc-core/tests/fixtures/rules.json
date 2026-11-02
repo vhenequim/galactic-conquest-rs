@@ -1,0 +1,1143 @@
+{
+  "eras": {
+    "cw": {
+      "id": "cw",
+      "team_codes": [
+        "rep",
+        "cis"
+      ],
+      "planets": [
+        {
+          "id": "cor",
+          "missions": {
+            "con": [
+              "cor1c_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "dag",
+          "missions": {
+            "con": [
+              "dag1c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "fel",
+          "missions": {
+            "con": [
+              "fel1c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "geo",
+          "missions": {
+            "con": [
+              "geo1c_con"
+            ]
+          },
+          "value": {
+            "victory": 100,
+            "defeat": 35,
+            "turn": 10
+          }
+        },
+        {
+          "id": "kam",
+          "missions": {
+            "con": [
+              "kam1c_con"
+            ]
+          },
+          "value": {
+            "victory": 100,
+            "defeat": 35,
+            "turn": 10
+          }
+        },
+        {
+          "id": "kas",
+          "missions": {
+            "con": [
+              "kas2c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "mus",
+          "missions": {
+            "con": [
+              "mus1c_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "myg",
+          "missions": {
+            "con": [
+              "myg1c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "nab",
+          "missions": {
+            "con": [
+              "nab2c_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "pol",
+          "missions": {
+            "con": [
+              "pol1c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "tat",
+          "missions": {
+            "con": [
+              "tat2c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "uta",
+          "missions": {
+            "con": [
+              "uta1c_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "yav",
+          "missions": {
+            "con": [
+              "yav1c_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        }
+      ],
+      "lanes": {
+        "cor": [
+          "myg",
+          "star17",
+          "star20"
+        ],
+        "dag": [
+          "nab",
+          "star05",
+          "star06"
+        ],
+        "fel": [
+          "star13",
+          "yav"
+        ],
+        "geo": [
+          "star07",
+          "tat"
+        ],
+        "kam": [
+          "star12",
+          "star13",
+          "tat"
+        ],
+        "kas": [
+          "star12",
+          "star13",
+          "star15",
+          "star17"
+        ],
+        "mus": [
+          "star02",
+          "star04",
+          "star05"
+        ],
+        "myg": [
+          "cor",
+          "star15",
+          "star17"
+        ],
+        "nab": [
+          "dag",
+          "star07",
+          "star12",
+          "star17"
+        ],
+        "pol": [
+          "star02",
+          "star04"
+        ],
+        "star02": [
+          "mus",
+          "pol",
+          "star20"
+        ],
+        "star04": [
+          "mus",
+          "pol",
+          "uta"
+        ],
+        "star05": [
+          "dag",
+          "mus",
+          "uta"
+        ],
+        "star06": [
+          "dag",
+          "star07",
+          "uta"
+        ],
+        "star07": [
+          "geo",
+          "nab",
+          "star06"
+        ],
+        "star12": [
+          "kam",
+          "kas",
+          "nab"
+        ],
+        "star13": [
+          "fel",
+          "kam",
+          "kas"
+        ],
+        "star15": [
+          "kas",
+          "myg",
+          "yav"
+        ],
+        "star17": [
+          "cor",
+          "kas",
+          "myg",
+          "nab"
+        ],
+        "star20": [
+          "cor",
+          "star02"
+        ],
+        "tat": [
+          "geo",
+          "kam"
+        ],
+        "uta": [
+          "star04",
+          "star05",
+          "star06"
+        ],
+        "yav": [
+          "fel",
+          "star15"
+        ]
+      },
+      "space_missions": [
+        "spa3c_ass",
+        "spa6c_ass",
+        "spa7c_ass"
+      ],
+      "space_value": {
+        "victory": 30,
+        "defeat": 10
+      },
+      "bases": [
+        "kam",
+        "geo"
+      ],
+      "start_planets": [
+        [
+          "cor",
+          "kam",
+          "nab"
+        ],
+        [
+          "geo",
+          "uta",
+          "mus"
+        ]
+      ],
+      "fleet_models": [
+        "gal_prp_assaultship",
+        "gal_prp_fedcruiser"
+      ],
+      "hidden_entities": [
+        "end",
+        "hot",
+        "end_system",
+        "hot_system",
+        "kam_star",
+        "geo_star",
+        "tantive"
+      ]
+    },
+    "gcw": {
+      "id": "gcw",
+      "team_codes": [
+        "all",
+        "imp"
+      ],
+      "planets": [
+        {
+          "id": "cor",
+          "missions": {
+            "con": [
+              "cor1g_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "dag",
+          "missions": {
+            "con": [
+              "dag1g_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "end",
+          "missions": {
+            "con": [
+              "end1g_con"
+            ]
+          },
+          "value": {
+            "victory": 100,
+            "defeat": 35,
+            "turn": 10
+          }
+        },
+        {
+          "id": "fel",
+          "missions": {
+            "con": [
+              "fel1g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "hot",
+          "missions": {
+            "con": [
+              "hot1g_con"
+            ]
+          },
+          "value": {
+            "victory": 100,
+            "defeat": 35,
+            "turn": 10
+          }
+        },
+        {
+          "id": "kas",
+          "missions": {
+            "con": [
+              "kas2g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "mus",
+          "missions": {
+            "con": [
+              "mus1g_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "myg",
+          "missions": {
+            "con": [
+              "myg1g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "nab",
+          "missions": {
+            "con": [
+              "nab2g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "pol",
+          "missions": {
+            "con": [
+              "pol1g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "tat",
+          "missions": {
+            "con": [
+              "tat2g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "uta",
+          "missions": {
+            "con": [
+              "uta1g_con"
+            ]
+          },
+          "value": {
+            "victory": 50,
+            "defeat": 20,
+            "turn": 3
+          }
+        },
+        {
+          "id": "yav",
+          "missions": {
+            "con": [
+              "yav1g_con"
+            ]
+          },
+          "value": {
+            "victory": 60,
+            "defeat": 20,
+            "turn": 3
+          }
+        }
+      ],
+      "lanes": {
+        "cor": [
+          "star17",
+          "star18",
+          "star20"
+        ],
+        "dag": [
+          "nab",
+          "star05",
+          "star06"
+        ],
+        "end": [
+          "star18",
+          "star20"
+        ],
+        "fel": [
+          "star13",
+          "yav"
+        ],
+        "hot": [
+          "star02",
+          "star03"
+        ],
+        "kam_star": [
+          "star12",
+          "star13",
+          "tat"
+        ],
+        "kas": [
+          "star12",
+          "star13",
+          "star15",
+          "star17"
+        ],
+        "mus": [
+          "star02",
+          "star04",
+          "star05"
+        ],
+        "myg": [
+          "star15",
+          "star17",
+          "star18"
+        ],
+        "nab": [
+          "dag",
+          "star07",
+          "star12",
+          "star17"
+        ],
+        "pol": [
+          "star03",
+          "star04"
+        ],
+        "star02": [
+          "hot",
+          "mus"
+        ],
+        "star03": [
+          "hot",
+          "pol"
+        ],
+        "star04": [
+          "mus",
+          "pol",
+          "uta"
+        ],
+        "star05": [
+          "dag",
+          "mus",
+          "uta"
+        ],
+        "star06": [
+          "dag",
+          "star07",
+          "uta"
+        ],
+        "star07": [
+          "nab",
+          "star06",
+          "star10"
+        ],
+        "star10": [
+          "star07",
+          "star12",
+          "tat"
+        ],
+        "star12": [
+          "kam_star",
+          "kas",
+          "nab",
+          "star10"
+        ],
+        "star13": [
+          "fel",
+          "kam_star",
+          "kas"
+        ],
+        "star15": [
+          "kas",
+          "myg",
+          "yav"
+        ],
+        "star17": [
+          "cor",
+          "kas",
+          "myg",
+          "nab"
+        ],
+        "star18": [
+          "cor",
+          "end",
+          "myg"
+        ],
+        "star20": [
+          "cor",
+          "end"
+        ],
+        "tat": [
+          "kam_star",
+          "star10"
+        ],
+        "uta": [
+          "star04",
+          "star05",
+          "star06"
+        ],
+        "yav": [
+          "fel",
+          "star15"
+        ]
+      },
+      "space_missions": [
+        "spa1g_ass",
+        "spa8g_ass",
+        "spa9g_ass"
+      ],
+      "space_value": {
+        "victory": 30,
+        "defeat": 10
+      },
+      "bases": [
+        "hot",
+        "end"
+      ],
+      "start_planets": [
+        [
+          "hot",
+          "yav",
+          "dag"
+        ],
+        [
+          "end",
+          "cor",
+          "mus"
+        ]
+      ],
+      "fleet_models": [
+        "gal_prp_moncalamaricruiser",
+        "gal_prp_stardestroyer"
+      ],
+      "hidden_entities": [
+        "geo",
+        "kam",
+        "kam_system",
+        "geo_system",
+        "end_star",
+        "hot_star",
+        "tantive"
+      ]
+    }
+  },
+  "scenarios": {
+    "cw": {
+      "id": "cw",
+      "era": "cw",
+      "human_teams": [
+        1,
+        2
+      ],
+      "ownership": {
+        "cor": 1,
+        "dag": 1,
+        "fel": 2,
+        "geo": 2,
+        "kam": 1,
+        "kas": 1,
+        "mus": 2,
+        "myg": 2,
+        "nab": 1,
+        "pol": 1,
+        "tat": 1,
+        "uta": 2,
+        "yav": 2
+      },
+      "fleets": {
+        "Fixed": {
+          "geo": 2,
+          "kam": 1
+        }
+      }
+    },
+    "rep": {
+      "id": "rep",
+      "era": "cw",
+      "human_teams": [
+        1
+      ],
+      "ownership": {
+        "cor": 1,
+        "dag": 2,
+        "fel": 2,
+        "geo": 2,
+        "kam": 1,
+        "kas": 2,
+        "mus": 2,
+        "myg": 2,
+        "nab": 1,
+        "pol": 2,
+        "tat": 2,
+        "uta": 2,
+        "yav": 2
+      },
+      "fleets": "RandomStartPlanet"
+    },
+    "cis": {
+      "id": "cis",
+      "era": "cw",
+      "human_teams": [
+        2
+      ],
+      "ownership": {
+        "cor": 1,
+        "dag": 1,
+        "fel": 1,
+        "geo": 2,
+        "kam": 1,
+        "kas": 1,
+        "mus": 2,
+        "myg": 1,
+        "nab": 1,
+        "pol": 1,
+        "tat": 1,
+        "uta": 2,
+        "yav": 1
+      },
+      "fleets": "RandomStartPlanet"
+    },
+    "gcw": {
+      "id": "gcw",
+      "era": "gcw",
+      "human_teams": [
+        1,
+        2
+      ],
+      "ownership": {
+        "cor": 2,
+        "dag": 1,
+        "end": 2,
+        "fel": 1,
+        "hot": 1,
+        "kas": 1,
+        "mus": 2,
+        "myg": 2,
+        "nab": 1,
+        "pol": 1,
+        "tat": 2,
+        "uta": 2,
+        "yav": 1
+      },
+      "fleets": {
+        "Fixed": {
+          "cor": 2,
+          "hot": 1
+        }
+      }
+    },
+    "all": {
+      "id": "all",
+      "era": "gcw",
+      "human_teams": [
+        1
+      ],
+      "ownership": {
+        "cor": 2,
+        "dag": 1,
+        "end": 2,
+        "fel": 2,
+        "hot": 1,
+        "kas": 2,
+        "mus": 2,
+        "myg": 2,
+        "nab": 2,
+        "pol": 2,
+        "tat": 2,
+        "uta": 2,
+        "yav": 1
+      },
+      "fleets": "RandomStartPlanet"
+    },
+    "imp": {
+      "id": "imp",
+      "era": "gcw",
+      "human_teams": [
+        2
+      ],
+      "ownership": {
+        "cor": 2,
+        "dag": 1,
+        "end": 2,
+        "fel": 1,
+        "hot": 1,
+        "kas": 1,
+        "mus": 2,
+        "myg": 1,
+        "nab": 1,
+        "pol": 1,
+        "tat": 1,
+        "uta": 1,
+        "yav": 1
+      },
+      "fleets": "RandomStartPlanet"
+    }
+  },
+  "start_credits": [
+    100,
+    100
+  ],
+  "units": [
+    {
+      "id": "soldier",
+      "cost": 0,
+      "classes": {}
+    },
+    {
+      "id": "pilot",
+      "cost": 0,
+      "classes": {}
+    },
+    {
+      "id": "assault",
+      "cost": 100,
+      "classes": {}
+    },
+    {
+      "id": "sniper",
+      "cost": 100,
+      "classes": {}
+    },
+    {
+      "id": "engineer",
+      "cost": 100,
+      "classes": {}
+    },
+    {
+      "id": "marine",
+      "cost": 80,
+      "classes": {}
+    },
+    {
+      "id": "officer",
+      "cost": 180,
+      "classes": {}
+    },
+    {
+      "id": "special",
+      "cost": 180,
+      "classes": {}
+    }
+  ],
+  "bonuses": [
+    {
+      "id": "adrenaline",
+      "effect": "energy_boost",
+      "research_cost": 100,
+      "apply_cost": 20,
+      "hints": [
+        [
+          "ctf$",
+          3.0
+        ],
+        [
+          "^dea",
+          1.0
+        ],
+        [
+          "^pol",
+          1.0
+        ],
+        [
+          "^spa",
+          1.0
+        ],
+        [
+          "^tan",
+          1.0
+        ],
+        [
+          ".*",
+          2.0
+        ]
+      ]
+    },
+    {
+      "id": "supply_cache",
+      "effect": "supplies",
+      "research_cost": 100,
+      "apply_cost": 20,
+      "hints": [
+        [
+          "^tan",
+          2.0
+        ],
+        [
+          "^pol",
+          2.0
+        ],
+        [
+          "^dea",
+          2.0
+        ],
+        [
+          "^kam",
+          2.0
+        ],
+        [
+          "^mus",
+          2.0
+        ],
+        [
+          "^nab",
+          2.0
+        ],
+        [
+          ".*",
+          1.0
+        ]
+      ]
+    },
+    {
+      "id": "reinforcement",
+      "effect": "garrison",
+      "research_cost": 100,
+      "apply_cost": 20,
+      "hints": [
+        [
+          "con$",
+          3.0
+        ],
+        [
+          ".*",
+          0.0
+        ]
+      ]
+    },
+    {
+      "id": "defense_grid",
+      "effect": "autoturrets",
+      "research_cost": 100,
+      "apply_cost": 40,
+      "hints": [
+        [
+          "con$",
+          3.0
+        ],
+        [
+          "^dea",
+          2.0
+        ],
+        [
+          "^pol",
+          2.0
+        ],
+        [
+          "^spa",
+          2.0
+        ],
+        [
+          "^tan",
+          2.0
+        ],
+        [
+          ".*",
+          1.0
+        ]
+      ]
+    },
+    {
+      "id": "bacta_refinery",
+      "effect": "bacta_tanks",
+      "research_cost": 100,
+      "apply_cost": 40,
+      "hints": [
+        [
+          "^spa",
+          1.0
+        ],
+        [
+          "con$",
+          3.0
+        ],
+        [
+          ".*",
+          2.0
+        ]
+      ]
+    },
+    {
+      "id": "advanced_armor",
+      "effect": "combat_shielding",
+      "research_cost": 100,
+      "apply_cost": 40,
+      "hints": [
+        [
+          "^spa",
+          2.0
+        ],
+        [
+          ".*",
+          3.0
+        ]
+      ]
+    },
+    {
+      "id": "espionage",
+      "effect": "sabotage",
+      "research_cost": 100,
+      "apply_cost": 60,
+      "hints": [
+        [
+          "^spa",
+          3.0
+        ],
+        [
+          "^geo",
+          2.0
+        ],
+        [
+          "^hot",
+          2.0
+        ],
+        [
+          "^kas",
+          2.0
+        ],
+        [
+          "^uta",
+          2.0
+        ],
+        [
+          "^fel",
+          1.0
+        ],
+        [
+          "^end",
+          1.0
+        ],
+        [
+          "^nab",
+          1.0
+        ],
+        [
+          "^yav",
+          1.0
+        ],
+        [
+          ".*",
+          0.0
+        ]
+      ]
+    },
+    {
+      "id": "blaster_amplification",
+      "effect": "advanced_blasters",
+      "research_cost": 100,
+      "apply_cost": 60,
+      "hints": [
+        [
+          "^spa",
+          2.0
+        ],
+        [
+          ".*",
+          3.0
+        ]
+      ]
+    },
+    {
+      "id": "leadership",
+      "effect": "leader",
+      "research_cost": 100,
+      "apply_cost": 80,
+      "hints": [
+        [
+          "^spa",
+          0.0
+        ],
+        [
+          "con$",
+          3.0
+        ],
+        [
+          ".*",
+          2.0
+        ]
+      ]
+    }
+  ],
+  "bonus_slots": 3,
+  "bonuses_start_researched": true,
+  "fleet_costs": [
+    0,
+    100,
+    200,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300
+  ],
+  "ai": {
+    "turncount": 5.0,
+    "fleetscore": 15.0,
+    "enemyvaluescale": 0.5,
+    "threatscale": 0.5,
+    "aggression": 1.0
+  }
+}
