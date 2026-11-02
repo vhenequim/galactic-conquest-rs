@@ -555,8 +555,7 @@ moves the cursor and is not part of the AI.
 each step) and returns it one action at a time: `BuyUnit` / `SlotBonus` /
 `ResearchBonus`, `BuildFleet`, then `MoveFleet` or `EndTurn`; then
 `StartBattle`, `AutoResolve` and `EndTurn`. The rest of the plan is kept in
-the state's RNG word with a check on the state, so it survives a save and
-load. Differences, all documented in the module: `f64` instead of 32-bit
+`GameState::ai_plan`, so it survives a save and load. Differences, all documented in the module: `f64` instead of 32-bit
 floats and the engine's RNG instead of `rand()`; the purchase walk order is
 a random shuffle; moves into contested nodes are left out (the rules refuse
 them); the screen timers are not modelled.
