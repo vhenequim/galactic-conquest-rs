@@ -178,6 +178,7 @@ name = "gc-data"
 version = "0.1.0"
 dependencies = [
  "gc-core",
+ "serde",
  "serde_json",
  "swbf-assets",
  "thiserror",
@@ -201,6 +202,7 @@ dependencies = [
  "clap",
  "gc-data",
  "png",
+ "serde",
  "serde_json",
  "swbf-assets",
  "ucfb",

@@ -13,3 +13,4 @@ swbf-assets.workspace = true
 png.workspace = true
 gc-data.workspace = true
 serde_json.workspace = true
+serde.workspace = true

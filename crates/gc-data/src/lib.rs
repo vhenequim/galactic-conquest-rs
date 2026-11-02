@@ -30,6 +30,8 @@
 //! an error, as is any missing or malformed value: nothing falls back to
 //! built-in numbers.
 
+pub mod mission;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
