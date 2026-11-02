@@ -349,6 +349,30 @@ fn instruction_budget_stops_infinite_loop() {
 }
 
 #[test]
+fn concat_respects_the_string_limit() {
+    // local s = "aaaaaaaa"; s = s .. s (22 times, unrolled): 32 MiB, past the limit.
+    // A loop doing this would double the string every few instructions, faster
+    // than the instruction budget can stop it.
+    let mut code = vec![abx(LoadK, 0, 0)];
+    for _ in 0..22 {
+        code.extend([abc(Move, 1, 0, 0), abc(Move, 2, 0, 0), abc(Concat, 0, 1, 2)]);
+    }
+    code.push(abc(Return, 0, 2, 0));
+    let f = main_fn(3, vec![s("aaaaaaaa")], vec![], code);
+    let Err(e) = Vm::new().exec(&f, "concat") else { panic!("32 MiB string accepted") };
+    assert!(e.to_string().contains("too large"), "{e}");
+    // 21 doublings (16 MiB) are still allowed.
+    let mut code = vec![abx(LoadK, 0, 0)];
+    for _ in 0..21 {
+        code.extend([abc(Move, 1, 0, 0), abc(Move, 2, 0, 0), abc(Concat, 0, 1, 2)]);
+    }
+    code.push(abc(Return, 0, 2, 0));
+    let f = main_fn(3, vec![s("aaaaaaaa")], vec![], code);
+    let r = run(&f);
+    assert_eq!(r[0].as_str().map(str::len), Some(16 << 20));
+}
+
+#[test]
 fn call_depth_limit_stops_recursion() {
     // function rec() rec() end; rec()
     let rec = func(

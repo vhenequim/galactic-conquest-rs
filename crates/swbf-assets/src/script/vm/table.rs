@@ -177,6 +177,9 @@ impl Table {
             if v.is_nil() {
                 break;
             }
+            // The key now lives in the array part: forget its hash slot, so
+            // `next` resumes in the array part (not after this slot).
+            self.index.remove(&k);
             self.dead += 1;
             self.arr.push(v);
         }
@@ -308,6 +311,26 @@ mod tests {
         assert_eq!(seen, ["a", "b", "c", "d"]);
         assert!(t.pairs().is_empty());
         assert!(t.next(&Value::str("zz")).is_err());
+    }
+
+    #[test]
+    fn next_survives_clearing_migrated_array_keys() {
+        // `t.x = 1; t[2] = "b"; t[1] = "a"`: 2 goes to the hash part after x, then
+        // migrates into the array part when 1 arrives. Clearing 1 and 2 during the
+        // walk shrinks the array part; x must still be visited.
+        let mut t = Table::new();
+        t.set(Value::str("x"), n(1.0)).unwrap();
+        t.set(n(2.0), Value::str("b")).unwrap();
+        t.set(n(1.0), Value::str("a")).unwrap();
+        let mut seen = vec![];
+        let mut k = Value::Nil;
+        while let Some((nk, _)) = t.next(&k).unwrap() {
+            seen.push(nk.to_display());
+            t.set(nk.clone(), Value::Nil).unwrap();
+            k = nk;
+        }
+        assert_eq!(seen, ["1", "2", "x"]);
+        assert!(t.pairs().is_empty());
     }
 
     #[test]

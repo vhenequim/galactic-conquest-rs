@@ -28,6 +28,9 @@ pub const CUSTOM_CREDITS_MAX: i32 = 1000;
 pub const CUSTOM_CREDITS_STEP: i32 = 10;
 /// Swaps of the random custom layout shuffle (`start_custom: Start`).
 pub const CUSTOM_SHUFFLE_SWAPS: usize = 100;
+/// Most bonus slots [`Rules::bonus_slots`] may ask for (the game has 3);
+/// bounds a value from a user-edited rules file.
+pub const MAX_BONUS_SLOTS: usize = 16;
 
 /// How to start a game.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,9 +103,13 @@ pub enum SetupError {
 /// Checks the parts of `rules` the engine relies on for `era`, so that play
 /// never meets missing data: every planet has a ground mission and is in
 /// the lane map, bases and start planets are planets, lanes point to known
-/// nodes, there is a space mission and every bonus hint is a valid pattern.
+/// nodes, there is a space mission, every bonus hint is a valid pattern and
+/// there are at most [`MAX_BONUS_SLOTS`] bonus slots.
 pub fn validate_rules(rules: &Rules, era: &Era) -> Result<(), SetupError> {
     let bad = |m: String| Err(SetupError::BadRules(m));
+    if rules.bonus_slots > MAX_BONUS_SLOTS {
+        return bad(format!("{} bonus slots (at most {MAX_BONUS_SLOTS})", rules.bonus_slots));
+    }
     if era.planets.is_empty() {
         return bad(format!("era {} has no planets", era.id));
     }

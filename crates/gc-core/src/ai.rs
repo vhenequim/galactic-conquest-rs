@@ -62,9 +62,8 @@
 //!   by fresh closures, an order set by memory addresses; the engine draws
 //!   a random order instead ([`choice::choose_purchase`]). The other picks
 //!   do not depend on the walk order and use a fixed one.
-//! * Moves into a contested node, which the original would offer but the
-//!   rules refuse, are left out, and a unit class costing 0 (owned from the
-//!   start in GC) is never offered (the original would divide by zero).
+//! * A unit class costing 0 (owned from the start in GC) is never offered
+//!   (the original would divide by zero).
 //! * The screen timers (`displayTime`: 2 s before the build and the move,
 //!   1 s after it, `autoaccept`, skipping them with accept) are not
 //!   modelled; they change nothing in the game.

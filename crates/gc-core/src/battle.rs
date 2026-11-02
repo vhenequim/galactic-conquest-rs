@@ -54,6 +54,20 @@ pub fn battle_kind(state: &GameState, node: &str) -> BattleKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownPlanet(pub String);
 
+/// Whether [`apply_battle_result`] can run at `node`: a ground battle needs
+/// the node and every team-owned planet (the income walk) in `era`, which a
+/// hand-edited save may break. A space battle reads neither.
+pub fn check_battle_result(era: &Era, state: &GameState, node: &str) -> Result<(), UnknownPlanet> {
+    if battle_kind(state, node) == BattleKind::Space {
+        return Ok(());
+    }
+    let owned = state.owners.iter().filter(|(_, o)| matches!(o, Owner::Team(_))).map(|(p, _)| p.as_str());
+    match std::iter::once(node).chain(owned).find(|p| !era.is_planet(p)) {
+        Some(p) => Err(UnknownPlanet(p.to_string())),
+        None => Ok(()),
+    }
+}
+
 /// `main: ApplyBattleResult(planet, winner)`. Returns the events; the state
 /// is untouched when it fails.
 ///

@@ -7,8 +7,9 @@ use super::{Vm, VmError, native, rt};
 
 /// `print` keeps at most this many lines.
 const MAX_PRINTED: usize = 100_000;
-/// Largest string `string.rep` / `table.concat` / `string.format` may build.
-const MAX_STRING: usize = 16 << 20;
+/// Largest string `string.rep` / `table.concat` / `string.format` and the
+/// `CONCAT` opcode may build.
+pub(crate) const MAX_STRING: usize = 16 << 20;
 /// Most values `unpack` may return.
 const MAX_UNPACK: usize = 10_000;
 /// Largest table `table.sort` accepts.
@@ -470,6 +471,9 @@ fn str_format(_: &mut Vm, args: &[Value]) -> NativeResult {
     let mut argi = 1;
     let mut i = 0;
     while i < fmt.len() {
+        if out.len() > MAX_STRING {
+            return Err(rt("resulting string too large"));
+        }
         let c = fmt[i];
         i += 1;
         if c != b'%' {
@@ -605,6 +609,9 @@ fn str_format(_: &mut Vm, args: &[Value]) -> NativeResult {
         if out.len() > MAX_STRING {
             return Err(rt("resulting string too large"));
         }
+    }
+    if out.len() > MAX_STRING {
+        return Err(rt("resulting string too large"));
     }
     Ok(vec![Value::Str(LuaStr::from(out))])
 }
@@ -787,5 +794,24 @@ mod tests {
         assert!(str_format(&mut vm, &[s("%d")]).is_err());
         assert!(str_format(&mut vm, &[s("%y"), n(1.0)]).is_err());
         assert!(str_format(&mut vm, &[s("%123d"), n(1.0)]).is_err());
+    }
+
+    #[test]
+    fn format_respects_the_string_limit() {
+        // %s, %q and %c write straight into the result, which is still bounded.
+        let mut vm = Vm::new();
+        let big = Value::str("a".repeat(MAX_STRING / 2 + 1));
+        for f in ["%s%s", "%q%q"] {
+            let Err(e) = str_format(&mut vm, &[s(f), big.clone(), big.clone()]) else { panic!("{f} accepted") };
+            assert!(e.to_string().contains("too large"), "{f}: {e}");
+        }
+        let mut args = vec![Value::str(format!("%s{}", "%c".repeat(4)))];
+        args.push(Value::str("a".repeat(MAX_STRING - 1)));
+        args.extend((0..4).map(|_| n(65.0)));
+        let Err(e) = str_format(&mut vm, &args) else { panic!("%c accepted") };
+        assert!(e.to_string().contains("too large"), "{e}");
+        // Exactly at the limit is still allowed.
+        let r = str_format(&mut vm, &[s("%s"), Value::str("a".repeat(MAX_STRING))]).unwrap();
+        assert_eq!(r[0].as_str().unwrap().len(), MAX_STRING);
     }
 }

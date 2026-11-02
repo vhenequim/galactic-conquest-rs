@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use common::*;
 use gc_core::rules::FleetSetup;
-use gc_core::setup::{CUSTOM_SCENARIO, random_layout};
+use gc_core::setup::{CUSTOM_SCENARIO, MAX_BONUS_SLOTS, random_layout};
 use gc_core::{
     Controller, CustomSetup, CustomVictory, FleetSlot, GameSetup, Owner, Phase, Rng, SetupError, SetupMode, Team,
     VictoryKind, new_game,
@@ -240,6 +240,26 @@ fn setup_errors() {
         new_game(&broken, &GameSetup { mode: SetupMode::Scenario("rep".into()), controllers: None, seed: 0 }),
         Err(SetupError::BadRules(_))
     ));
+}
+
+#[test]
+fn bonus_slot_count_is_bounded() {
+    // `bonus_slots` comes from a user-editable rules JSON: a huge value is refused,
+    // not a capacity-overflow panic or billions of slots to walk.
+    let r = rules();
+    let rep = GameSetup { mode: SetupMode::Scenario("rep".into()), controllers: None, seed: 0 };
+    for n in [MAX_BONUS_SLOTS + 1, 1_000_000_000, usize::MAX] {
+        let mut big = r.clone();
+        big.bonus_slots = n;
+        let json = serde_json::to_string(&big).unwrap();
+        let big: gc_core::Rules = serde_json::from_str(&json).unwrap();
+        let res = std::panic::catch_unwind(|| new_game(&big, &rep).map(|_| ()));
+        assert!(matches!(res, Ok(Err(SetupError::BadRules(_)))), "{n} slots: {res:?}");
+    }
+    let mut most = r.clone();
+    most.bonus_slots = MAX_BONUS_SLOTS;
+    let s = new_game(&most, &rep).unwrap().0;
+    assert_eq!(s.bonus_slots[0].len(), MAX_BONUS_SLOTS);
 }
 
 #[test]

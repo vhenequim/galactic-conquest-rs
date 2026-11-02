@@ -185,6 +185,48 @@ fn every_phase_has_its_answer() {
     assert_eq!(next_action(&rules, &mut s), None);
 }
 
+#[test]
+fn battle_results_listed_only_when_apply_accepts_them() {
+    // A hand-edited save: an owner entry for a planet the era lacks. A ground
+    // result walks every owned planet (income), so apply refuses it; legal_actions
+    // must not list it. A space result does not read the owners.
+    let rules = rules();
+    let mut s = new_game(
+        &rules,
+        &GameSetup { mode: SetupMode::Scenario("cw".into()), controllers: Some([Controller::Human; 2]), seed: 1 },
+    )
+    .unwrap()
+    .0;
+    let enemy = Owner::Team(s.active_team.other());
+    let node = s.owners.iter().find(|(_, o)| **o == enemy).map(|(p, _)| p.clone()).unwrap();
+    let mission = rules.era(&s.era).unwrap().planet(&node).unwrap().missions["con"][0].clone();
+    s.phase = Phase::Battle { node: node.clone(), kind: gc_core::BattleKind::Ground, mission };
+    let applies = |s: &GameState, a: &Action| apply(&rules, &mut s.clone(), a.clone()).is_ok();
+    // A neutral entry is not counted for income: still fine.
+    s.owners.insert("zzz".into(), Owner::Neutral);
+    let legal = legal_actions(&rules, &s);
+    assert_eq!(legal.len(), 3, "{legal:?}");
+    assert!(legal.iter().all(|a| applies(&s, a)));
+    s.owners.insert("zzz".into(), enemy);
+    let legal = legal_actions(&rules, &s);
+    assert!(legal.is_empty(), "{legal:?}");
+    assert!(!applies(&s, &Action::AutoResolve));
+    assert!(validate(&rules, &s, &Action::ResolveBattle { winner: Team::One }).is_err());
+    // A ground battle on a node that is not a planet.
+    let star = rules.era(&s.era).unwrap().lanes.keys().find(|n| n.starts_with("star")).unwrap().clone();
+    s.owners.remove("zzz");
+    s.phase = Phase::Battle { node: star.clone(), kind: gc_core::BattleKind::Ground, mission: "x".into() };
+    assert!(!applies(&s, &Action::AutoResolve));
+    assert_eq!(legal_actions(&rules, &s), vec![]);
+    // A space battle there is fine.
+    s.owners.insert("zzz".into(), enemy);
+    s.fleets.insert(star.clone(), FleetSlot::Contested);
+    s.phase = Phase::Battle { node: star, kind: gc_core::BattleKind::Space, mission: "x".into() };
+    let legal = legal_actions(&rules, &s);
+    assert_eq!(legal.len(), 3, "{legal:?}");
+    assert!(legal.iter().all(|a| applies(&s, a)));
+}
+
 /// One AI half-turn's actions, from its Command phase to `EndTurn`.
 fn half_turn(rules: &Rules, s: &mut GameState) -> Vec<Action> {
     let team = s.active_team;

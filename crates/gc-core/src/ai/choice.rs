@@ -217,13 +217,14 @@ pub fn choose_build(options: &BuildOptions, rng: &mut Rng) -> Option<NodeId> {
 }
 
 /// `ai: CalculateMoveFleet` `[4]`-`[50]`: for every node holding the team's
-/// fleet (alone, not contested), every lane to a node without the team's
-/// fleet, weight `2^(0.2 * (planetValue[to] - planetValue[from]))`.
+/// fleet (alone, not contested), every lane to a node where `planetFleet`
+/// is not the team (`[26]`), weight
+/// `2^(0.2 * (planetValue[to] - planetValue[from]))`.
 ///
-/// The original also offers lanes into a contested node (`planetFleet == 0`
-/// is not the team); the rules refuse such a move, so the engine leaves
-/// them out. Contested nodes only arise when a fleet is built under an
-/// enemy fleet, which this AI never does.
+/// So a contested node (`planetFleet == 0`) is a target, as `fleet:
+/// IsValidMove` allows; the move starts a space battle there. Contested
+/// nodes only last into a half-turn when a human builds a fleet under an
+/// enemy fleet on an own planet, which normal play does not produce.
 pub fn move_options(era: &Era, state: &GameState, team: Team, weights: &Weights) -> Vec<((NodeId, NodeId), f64)> {
     let mut moves = Vec::new();
     for (node, &slot) in &state.fleets {
@@ -232,7 +233,7 @@ pub fn move_options(era: &Era, state: &GameState, team: Team, weights: &Weights)
         }
         let from = weights.value(node);
         for to in era.neighbours(node) {
-            if state.fleet(to).is_some_and(|f| f.has(team)) {
+            if state.fleet(to) == Some(FleetSlot::Team(team)) {
                 continue;
             }
             let w = 2f64.powf(VALUE_EXPONENT * (weights.value(to) - from));

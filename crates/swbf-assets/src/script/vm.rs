@@ -35,8 +35,10 @@
 //!   [`SeededRandom`] by default).
 //!
 //! A run is bounded by an instruction budget, a call depth limit, a limit
-//! on nested native-to-Lua re-entries and a stack size limit ([`Limits`]);
-//! exceeding any is an error, never a hang, a panic or a stack overflow.
+//! on nested native-to-Lua re-entries and a stack size limit ([`Limits`]),
+//! and no string may grow past 16 MiB (`..`, `string.rep`, `string.format`,
+//! `table.concat`); exceeding any is an error, never a hang, a panic or a
+//! stack overflow.
 //! Lua-to-Lua calls do not recurse on the Rust stack (the interpreter keeps
 //! its own frame stack); only calls made from Rust (natives, `__index`
 //! functions, generic `for` iterators written in Lua) re-enter it.

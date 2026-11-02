@@ -297,6 +297,16 @@ espionage never on cor, dag, kam, mus, myg, pol or tat.
   `playerTeam`): 0, 100, 200, ... 1300 for `n` = 0..13. The first fleet is free.
 * Building where an enemy fleet sits marks the node contested
   (`main: CreateFleet` sets `planetFleet[p] = 0`).
+* Accepting on an own planet that is already contested still builds:
+  `fleet: Input_Accept` tries `SelectFleet` (needs `planetFleet[p] == team`,
+  so it fails), then `IsValidBuild` (only `planetTeam[p] == team`), then
+  `BuildFleet`, which calls `SpendResources(team, fleetCost)` and
+  `main: CreateFleet`, which leaves 0 at 0. The player pays the fleet price
+  for nothing. **C** `gc_core` refuses this build instead
+  (`ActionError::Contested`). Normal play cannot reach it: a contested node
+  lasts past a battle only after such a build under an enemy fleet on an
+  own planet, and no move leaves an enemy fleet on an own planet without a
+  battle. **I**
 
 ## 5. Turns, fleets and movement
 
@@ -304,9 +314,12 @@ espionage never on cor, dag, kam, mus, myg, pol or tat.
   there: contested). Moving or building into a node held by the enemy fleet
   sets 0; leaving a contested node gives it back to the enemy
   (`main: MoveFleet`, `CreateFleet`, `DestroyFleet`). **C**
-* A move is valid only along a lane (`to` in `planetDestination[from]`) and not
-  onto a node that already holds your own fleet (`fleet: IsValidMove`). So at
-  most one fleet per team per node. **C**
+* A move is valid only along a lane (`to` in `planetDestination[from]`) and is
+  refused only onto a node whose `planetFleet` equals the team
+  (`fleet: IsValidMove` [18]-[25]). So at most one fleet per team per node,
+  except that a contested node (0) is accepted: `main: MoveFleet` leaves it
+  at 0 (the moving fleet merges with the team's fleet there) and the move
+  starts a space battle (next point). **C** `gc_core` allows it too.
 * After a move (`fleet: AttemptMove`): if the destination is owned by the
   enemy, or is now contested (`planetFleet == 0`), the next screen is
   `ifs_freeform_battle`; otherwise `ifs_freeform_summary`, which ends the turn
@@ -527,8 +540,8 @@ credits and fleets as left by the earlier steps, but `planetValue` from
 
 * Candidates: every node with `planetFleet == playerTeam` (the new fleet
   included; not contested ones), every neighbour with
-  `planetFleet ~= playerTeam` (which lets a contested neighbour through;
-  `fleet: IsValidMove` would refuse it), weight
+  `planetFleet ~= playerTeam` (`[26]`; a contested neighbour passes, as in
+  `fleet: IsValidMove`), weight
   `2^(0.2 * (planetValue[to] - planetValue[from]))`.
 * `r = random() * total`: a move is **always** made when one exists, a bad
   one only less often. The AI has no "hold" option; it ends its turn
@@ -557,8 +570,8 @@ each step) and returns it one action at a time: `BuyUnit` / `SlotBonus` /
 `StartBattle`, `AutoResolve` and `EndTurn`. The rest of the plan is kept in
 `GameState::ai_plan`, so it survives a save and load. Differences, all documented in the module: `f64` instead of 32-bit
 floats and the engine's RNG instead of `rand()`; the purchase walk order is
-a random shuffle; moves into contested nodes are left out (the rules refuse
-them); the screen timers are not modelled.
+a random shuffle; a unit class costing 0 is never offered; the screen
+timers are not modelled.
 
 Measured with the fixture rules and auto-resolved battles
 (`cargo test --release -p gc-core --test ai_soak -- --ignored --nocapture`):

@@ -423,6 +423,43 @@ fn no_move_onto_an_own_fleet() {
 }
 
 #[test]
+fn moving_into_a_contested_node_starts_a_space_battle() {
+    // Section 5: `fleet: IsValidMove` refuses only `planetFleet[to] == team`, so a
+    // contested node (0) is a valid target; `main: MoveFleet` leaves it at 0 and
+    // `fleet: AttemptMove` opens the battle screen. The AI offers the move too
+    // (section 9, `ai: CalculateMoveFleet`).
+    let r = rules();
+    let mut s = blank_cw(&r);
+    put_fleet(&mut s, "kam", One);
+    s.fleets.insert("star12".into(), FleetSlot::Contested);
+    let move_in = mv("kam", "star12");
+    assert!(legal_actions(&r, &s).contains(&move_in));
+    let era = r.era("cw").unwrap();
+    let w = gc_core::ai::calculate_weights(&r, era, &s, One).unwrap();
+    let options = gc_core::ai::choice::move_options(era, &s, One, &w);
+    assert!(options.iter().any(|((from, to), _)| from == "kam" && to == "star12"), "{options:?}");
+    act(&r, &mut s, move_in);
+    assert_eq!(s.fleet("kam"), None);
+    assert_eq!(s.fleet("star12"), Some(FleetSlot::Contested));
+    assert!(matches!(&s.phase, Phase::BattlePending { node, .. } if node == "star12"));
+    let ev = act(&r, &mut s, Action::StartBattle);
+    assert!(ev.iter().any(|e| matches!(e, Event::BattleStarted { kind: BattleKind::Space, .. })));
+}
+
+#[test]
+fn no_build_on_an_own_contested_planet() {
+    // Engine deviation (section 4): the original's fleet screen charges the fleet price
+    // for a build that changes nothing here (`main: CreateFleet` leaves 0 at 0); the
+    // engine refuses it.
+    let r = rules();
+    let mut s = custom_fixed(&r);
+    s.credits = [500, 500];
+    s.fleets.insert("kam".into(), FleetSlot::Contested);
+    assert_eq!(apply(&r, &mut s, Action::BuildFleet { node: "kam".into() }), Err(ActionError::Contested("kam".into())));
+    assert!(!legal_actions(&r, &s).contains(&Action::BuildFleet { node: "kam".into() }));
+}
+
+#[test]
 fn the_ai_cannot_undo() {
     let r = rules();
     let mut s = start(&r, "cw", 1, Some([Controller::Ai, Controller::Human]));

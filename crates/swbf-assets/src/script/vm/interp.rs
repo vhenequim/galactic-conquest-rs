@@ -598,6 +598,9 @@ pub(crate) fn concat(vals: &[Value]) -> Result<Value, VmError> {
             Some(b) => out.extend_from_slice(&b),
             None => return Err(rt(format!("attempt to concatenate a {} value", v.type_name()))),
         }
+        if out.len() > super::stdlib::MAX_STRING {
+            return Err(rt("resulting string too large"));
+        }
     }
     Ok(Value::str(out))
 }

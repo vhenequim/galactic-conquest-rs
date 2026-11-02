@@ -7,7 +7,7 @@
 //! 1. [`Phase::Command`] (`ifs_freeform_fleet` and its tabs): any number of
 //!    unit purchases, bonus research and slotting, and fleet builds; then
 //!    either one fleet move or [`Action::EndTurn`] without moving.
-//! 2. A move onto an enemy planet or an enemy fleet leads to
+//! 2. A move onto an enemy planet, an enemy fleet or a contested node leads to
 //!    [`Phase::BattlePending`] (`ifs_freeform_battle`); any other move to
 //!    [`Phase::Moved`] (`ifs_freeform_summary`). A human can undo the move
 //!    from both (`fleet: AttemptUndo`), back to `Command`, and move again.
@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::autoresolve;
-use crate::battle::{ai_pick_card, apply_battle_result, battle_kind, bonus_weight, slotted_cards};
+use crate::battle::{
+    UnknownPlanet, ai_pick_card, apply_battle_result, battle_kind, bonus_weight, check_battle_result, slotted_cards,
+};
 use crate::event::Event;
 use crate::rules::{Era, NodeId, Rules, Team};
 use crate::state::{BattleKind, Controller, FleetSlot, GameState, MoveRecord, Owner, Phase};
@@ -45,9 +47,12 @@ pub enum Action {
     /// Paying and cancelling refunds in the original (`purchase_tech: Exit`),
     /// so it is not an action here.
     SlotBonus { bonus: String, slot: usize },
-    /// Build a fleet on an own planet (`fleet: BuildFleet`).
+    /// Build a fleet on an own planet (`fleet: BuildFleet`). Refused on an own
+    /// planet that is contested, where the original charges the price for a
+    /// build that changes nothing.
     BuildFleet { node: NodeId },
-    /// Move a fleet one lane (`fleet: AttemptMove`). One move per half-turn.
+    /// Move a fleet one lane (`fleet: AttemptMove`) to a node without the
+    /// team's own fleet; a contested node is allowed. One move per half-turn.
     MoveFleet { from: NodeId, to: NodeId },
     /// Take back this half-turn's move (`fleet: AttemptUndo`); human only.
     UndoMove,
@@ -96,6 +101,7 @@ pub enum ActionError {
     NotOwnPlanet(String),
     #[error("a fleet of the acting team is already at {0:?}")]
     FleetAlreadyThere(String),
+    /// Building on an own contested planet (an engine deviation, see [`Action::BuildFleet`]).
     #[error("node {0:?} is contested")]
     Contested(String),
     #[error("no more fleets can be built (fleet cost list exhausted)")]
@@ -139,6 +145,10 @@ fn action_name(a: &Action) -> &'static str {
         Action::ResolveBattle { .. } => "ResolveBattle",
         Action::AutoResolve => "AutoResolve",
     }
+}
+
+fn unknown_planet(e: UnknownPlanet) -> ActionError {
+    ActionError::BadRules(format!("unknown planet {}", e.0))
 }
 
 fn era<'r>(rules: &'r Rules, state: &GameState) -> Result<&'r Era, ActionError> {
@@ -248,6 +258,8 @@ pub fn validate(rules: &Rules, state: &GameState, action: &Action) -> Result<(),
             }
             match state.fleet(node) {
                 Some(FleetSlot::Team(t)) if t == team => return Err(ActionError::FleetAlreadyThere(node.clone())),
+                // Deviation: the original's fleet screen charges `fleetCost` here and
+                // `main: CreateFleet` changes nothing (0 stays 0); refused instead.
                 Some(FleetSlot::Contested) => return Err(ActionError::Contested(node.clone())),
                 _ => {}
             }
@@ -266,9 +278,10 @@ pub fn validate(rules: &Rules, state: &GameState, action: &Action) -> Result<(),
             if !era.neighbours(from).contains(to) {
                 return Err(ActionError::NoLane { from: from.clone(), to: to.clone() });
             }
+            // `fleet: IsValidMove` refuses only `planetFleet[to] == team`: a contested
+            // node (0) is a valid target, and the move starts a space battle there.
             match state.fleet(to) {
                 Some(FleetSlot::Team(t)) if t == team => Err(ActionError::FleetAlreadyThere(to.clone())),
-                Some(FleetSlot::Contested) => Err(ActionError::Contested(to.clone())),
                 _ => Ok(()),
             }
         }
@@ -307,10 +320,10 @@ pub fn validate(rules: &Rules, state: &GameState, action: &Action) -> Result<(),
             Phase::BonusCard { .. } => Ok(()),
             _ => Err(wrong()),
         },
-        Action::ResolveBattle { .. } | Action::AutoResolve => match state.phase {
-            Phase::Battle { .. } => Ok(()),
-            _ => Err(wrong()),
-        },
+        Action::ResolveBattle { .. } | Action::AutoResolve => {
+            let Phase::Battle { node, .. } = &state.phase else { return Err(wrong()) };
+            check_battle_result(era, state, node).map_err(unknown_planet)
+        }
     }
 }
 
@@ -540,8 +553,7 @@ fn resolve(
     // The shell reloads its saved state after every mission, which installs a
     // fresh victory closure (`main: LoadState` -> `start_<scenario>`).
     state.mark_reloaded();
-    let applied = apply_battle_result(era, state, &node, winner, auto)
-        .map_err(|e| ActionError::BadRules(format!("unknown planet {}", e.0)))?;
+    let applied = apply_battle_result(era, state, &node, winner, auto).map_err(unknown_planet)?;
     events.extend(applied);
     // `result: Input_Accept`: the attacker holds the node and it is still
     // enemy-owned -> the ground battle follows.

@@ -13,6 +13,7 @@
 //! Not supported (rejected by [`validate`]): captures `(` `)` and `%b`, `%f`,
 //! back-references `%1`-`%9`.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use thiserror::Error;
@@ -26,18 +27,23 @@ pub enum PatternError {
     MissingBracket,
     #[error("unsupported pattern item {0:?} (captures, %b, %f and back-references are not implemented)")]
     Unsupported(String),
+    /// The match recursed through more than 200 quantified items or took
+    /// more than a million steps (bounds a hint from a rules file).
     #[error("pattern too complex for this subject")]
     TooComplex,
 }
 
 const ESC: u8 = b'%';
-const MAX_DEPTH: usize = 2000;
+/// Nesting of quantified items (`*`, `+`, `-`, `?`) a match may recurse through.
+const MAX_DEPTH: usize = 200;
+/// Matching steps allowed per `find` (exponential backtracking guard).
+const MAX_STEPS: u64 = 1_000_000;
 
 /// `string.find(subject, pattern)` without captures: the byte range of the
 /// first match, or `None`.
 pub fn find(subject: &str, pattern: &str) -> Result<Option<Range<usize>>, PatternError> {
     validate(pattern)?;
-    let m = Matcher { s: subject.as_bytes(), p: pattern.as_bytes() };
+    let m = Matcher { s: subject.as_bytes(), p: pattern.as_bytes(), steps: Cell::new(0) };
     let anchor = m.p.first() == Some(&b'^');
     let p0 = usize::from(anchor);
     let mut s1 = 0;
@@ -165,6 +171,7 @@ fn match_bracket_class(c: u8, p: &[u8], open: usize, close: usize) -> bool {
 struct Matcher<'a> {
     s: &'a [u8],
     p: &'a [u8],
+    steps: Cell<u64>,
 }
 
 impl Matcher<'_> {
@@ -180,40 +187,41 @@ impl Matcher<'_> {
     }
 
     /// Lua's `match`: the end of a match of `p[pi..]` starting at `s[si]`.
-    fn do_match(&self, si: usize, pi: usize, depth: usize) -> Result<Option<usize>, PatternError> {
+    fn do_match(&self, mut si: usize, mut pi: usize, depth: usize) -> Result<Option<usize>, PatternError> {
         if depth > MAX_DEPTH {
             return Err(PatternError::TooComplex);
         }
         let (s, p) = (self.s, self.p);
-        if pi >= p.len() {
-            return Ok(Some(si));
-        }
-        if p[pi] == b'$' && pi + 1 == p.len() {
-            return Ok((si == s.len()).then_some(si));
-        }
-        let ep = class_end(p, pi)?;
-        let m = self.single_match(si, pi, ep);
-        match p.get(ep) {
-            Some(b'?') => {
-                if m && let Some(r) = self.do_match(si + 1, ep + 1, depth + 1)? {
-                    return Ok(Some(r));
-                }
-                self.do_match(si, ep + 1, depth + 1)
+        loop {
+            self.steps.set(self.steps.get() + 1);
+            if self.steps.get() > MAX_STEPS {
+                return Err(PatternError::TooComplex);
             }
-            Some(b'*') => self.max_expand(si, pi, ep, depth),
-            Some(b'+') => {
-                if m {
-                    self.max_expand(si + 1, pi, ep, depth)
-                } else {
-                    Ok(None)
-                }
+            if pi >= p.len() {
+                return Ok(Some(si));
             }
-            Some(b'-') => self.min_expand(si, pi, ep, depth),
-            _ => {
-                if m {
-                    self.do_match(si + 1, ep, depth + 1)
-                } else {
-                    Ok(None)
+            if p[pi] == b'$' && pi + 1 == p.len() {
+                return Ok((si == s.len()).then_some(si));
+            }
+            let ep = class_end(p, pi)?;
+            let m = self.single_match(si, pi, ep);
+            match p.get(ep) {
+                Some(b'?') => {
+                    if m && let Some(r) = self.do_match(si + 1, ep + 1, depth + 1)? {
+                        return Ok(Some(r));
+                    }
+                    pi = ep + 1;
+                }
+                Some(b'*') => return self.max_expand(si, pi, ep, depth),
+                Some(b'+') => return if m { self.max_expand(si + 1, pi, ep, depth) } else { Ok(None) },
+                Some(b'-') => return self.min_expand(si, pi, ep, depth),
+                _ => {
+                    if !m {
+                        return Ok(None);
+                    }
+                    // Lua's `goto init`: a plain item does not recurse.
+                    si += 1;
+                    pi = ep;
                 }
             }
         }
@@ -348,8 +356,39 @@ mod tests {
         assert_eq!(find(&s, "a*").unwrap(), Some(0..5000));
         assert_eq!(find(&s, "b"), Ok(None));
         assert_eq!(find(&s, "^aa*b"), Ok(None));
-        // A literal walk deeper than the limit reports TooComplex instead of crashing.
+        // A literal walk does not recurse (Lua's `goto init`), so any length matches.
         let p = "a".repeat(MAX_DEPTH + 10);
+        assert_eq!(find(&s, &p), Ok(Some(0..MAX_DEPTH + 10)));
+        let p = ".".repeat(4999) + "a$";
+        assert_eq!(find(&s, &p), Ok(Some(0..5000)));
+        // Nested quantifiers deeper than the limit report TooComplex instead of crashing.
+        let p = "a?".repeat(MAX_DEPTH + 10);
         assert_eq!(find(&s, &p), Err(PatternError::TooComplex));
+    }
+
+    #[test]
+    fn long_literal_patterns_fit_a_small_stack() {
+        // The Windows main thread has 1 MiB of stack; gc runs the engine there.
+        let h = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let s = "a".repeat(1999);
+                (find(&s, &".".repeat(1999)), find(&s, &"a?".repeat(MAX_DEPTH)))
+            })
+            .unwrap();
+        let (dots, optional) = h.join().expect("no stack overflow");
+        assert_eq!(dots, Ok(Some(0..1999)));
+        assert_eq!(optional, Ok(Some(0..MAX_DEPTH)));
+    }
+
+    #[test]
+    fn backtracking_is_bounded() {
+        // `.-.-...X` against a mission name backtracks exponentially without a step limit.
+        let t = std::time::Instant::now();
+        let p = ".-".repeat(14) + "X";
+        assert_eq!(find("tat2c_con_abcdefgh", &p), Err(PatternError::TooComplex));
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        // An ordinary hint still matches.
+        assert_eq!(find("tat2c_con_abcdefgh", ".-.-c_.-$"), Ok(Some(0..18)));
     }
 }
