@@ -1,0 +1,6 @@
+/target
+# Extracted game assets belong to their owners and must never be committed.
+/out
+*.png
+*.dds
+*.lvl

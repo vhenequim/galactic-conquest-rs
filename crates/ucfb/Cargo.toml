@@ -1,0 +1,9 @@
+[package]
+name = "ucfb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Zero-copy reader for the UCFB chunk format used by Star Wars Battlefront II (2005) munged files"
+
+[dependencies]
+thiserror.workspace = true
