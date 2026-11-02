@@ -1,3 +1,4 @@
+pub mod galaxy;
 pub mod inspect;
 pub mod models;
 pub mod rules;

@@ -188,6 +188,7 @@ dependencies = [
 name = "gc-scene"
 version = "0.1.0"
 dependencies = [
+ "gc-data",
  "swbf-assets",
  "thiserror",
  "ucfb",
@@ -199,7 +200,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gc-core",
  "gc-data",
+ "gc-scene",
  "png",
  "serde_json",
  "swbf-assets",
