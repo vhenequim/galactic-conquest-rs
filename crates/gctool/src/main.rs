@@ -24,6 +24,8 @@ enum Cmd {
     Scripts(cmd::scripts::Args),
     /// Export models.
     Models(cmd::models::Args),
+    /// Decode collision meshes and primitives; export OBJ and previews.
+    Collision(cmd::collision::Args),
     /// Load the Galactic Conquest rules from the shell scripts and print them as JSON.
     Rules(cmd::rules::Args),
 }
@@ -36,6 +38,7 @@ fn main() -> Result<()> {
         Cmd::Scripts(a) => cmd::scripts::run(a),
         Cmd::Models(a) => cmd::models::run(a),
         Cmd::Rules(a) => cmd::rules::run(a),
+        Cmd::Collision(a) => cmd::collision::run(a),
     }
 }
 
