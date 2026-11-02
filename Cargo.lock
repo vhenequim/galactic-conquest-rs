@@ -185,6 +185,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gc-scene"
+version = "0.1.0"
+dependencies = [
+ "swbf-assets",
+ "thiserror",
+ "ucfb",
+]
+
+[[package]]
 name = "gctool"
 version = "0.1.0"
 dependencies = [

@@ -17,3 +17,4 @@ ucfb = { path = "crates/ucfb" }
 swbf-assets = { path = "crates/swbf-assets" }
 gc-core = { path = "crates/gc-core" }
 gc-data = { path = "crates/gc-data" }
+gc-scene = { path = "crates/gc-scene" }
