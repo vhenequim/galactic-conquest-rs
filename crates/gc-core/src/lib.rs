@@ -26,6 +26,7 @@
 //! }
 //! ```
 
+pub mod ai;
 pub mod autoresolve;
 pub mod battle;
 pub mod engine;
