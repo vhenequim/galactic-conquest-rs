@@ -152,6 +152,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gc-cli"
+version = "0.1.0"
+dependencies = [
+ "anstyle",
+ "anstyle-query",
+ "anyhow",
+ "clap",
+ "gc-core",
+ "gc-data",
+ "serde_json",
+]
+
+[[package]]
 name = "gc-core"
 version = "0.1.0"
 dependencies = [
