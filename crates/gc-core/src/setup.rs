@@ -259,6 +259,7 @@ pub fn new_game(rules: &Rules, setup: &GameSetup) -> Result<(GameState, Vec<Even
         phase: Phase::Command,
         controllers,
         rng,
+        ai_plan: None,
     };
     Ok((state, events))
 }

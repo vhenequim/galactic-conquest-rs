@@ -471,6 +471,7 @@ fn next_turn(rules: &Rules, state: &mut GameState, events: &mut Vec<Event>) {
     state.turn = state.turn.saturating_add(1);
     state.active_team = state.active_team.other();
     state.launch_mission = None;
+    state.ai_plan = None;
     state.active_bonus = [None, None];
     state.phase = Phase::Command;
     events.push(Event::TurnStarted { team: state.active_team, turn: state.turn });

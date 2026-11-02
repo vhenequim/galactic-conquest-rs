@@ -50,7 +50,7 @@
 //!
 //! The whole Command-phase plan is computed on the first call of the
 //! half-turn, from the state at that point; the steps still to come are
-//! carried to the next calls in the state's RNG word (module `ai::memory`).
+//! kept in [`GameState::ai_plan`], so saves made mid-plan continue exactly.
 //!
 //! # Differences from the original
 //!
@@ -68,12 +68,8 @@
 //! * The screen timers (`displayTime`: 2 s before the build and the move,
 //!   1 s after it, `autoaccept`, skipping them with accept) are not
 //!   modelled; they change nothing in the game.
-//! * After a plan of more than one action the RNG is reseeded from the
-//!   stored plan and the state (see `ai::memory`); the game stays
-//!   reproducible from its seed and from any save.
 
 pub mod choice;
-mod memory;
 pub mod weights;
 
 use thiserror::Error;
@@ -84,8 +80,7 @@ use crate::battle::{ai_pick_card, slotted_cards};
 use crate::engine::{Action, apply, legal_actions, validate};
 use crate::rng::Rng;
 use crate::rules::{Era, NodeId, Rules};
-use crate::state::{GameState, Phase};
-use memory::Pending;
+use crate::state::{AiPlan, GameState, Phase};
 
 /// Why the AI could not decide. [`next_action`] falls back to a legal
 /// action instead; [`try_next_action`] reports it.
@@ -211,50 +206,37 @@ pub fn try_next_action(rules: &Rules, state: &mut GameState) -> Result<Option<Ac
     Ok(Some(action))
 }
 
-/// The next step of the Command-phase plan: continue the stored plan if
-/// there is one for this exact state, else plan the half-turn now.
+/// The next step of the Command-phase plan: continue the stored plan if it
+/// belongs to this half-turn and its next step is still valid, else plan the
+/// half-turn now.
 fn command_action(rules: &Rules, state: &mut GameState) -> Result<Action, AiError> {
-    let era = era(rules, state)?;
-    if let Some(pending) = memory::recall(era, state) {
-        let carry = state.rng.state();
-        let (action, rest) = match pending.build {
-            Some(node) => (Action::BuildFleet { node }, Some(Pending { build: None, finish: pending.finish })),
-            None => (finish_action(&pending.finish), None),
-        };
-        if validate(rules, state, &action).is_ok() {
-            state.rng = match rest {
-                Some(rest) => {
-                    let expected = simulate(rules, state, &action)?;
-                    memory::remember(era, &expected, &rest, carry).unwrap_or_else(|| memory::release(state))
-                }
-                None => memory::release(state),
-            };
+    let team = state.acting_team();
+    if let Some(plan) = state.ai_plan.take()
+        && plan.turn == state.turn
+        && plan.team == team
+    {
+        let mut rest = plan.remaining.into_iter();
+        if let Some(action) = rest.next()
+            && validate(rules, state, &action).is_ok()
+        {
+            let remaining: Vec<Action> = rest.collect();
+            if !remaining.is_empty() {
+                state.ai_plan = Some(AiPlan { turn: state.turn, team, remaining });
+            }
             return Ok(action);
         }
-        // A stale plan (should not happen once the check matched): plan afresh.
     }
 
     let mut rng = state.rng.clone();
     let plan = plan_half_turn(rules, state, &mut rng)?;
-    let first = match (&plan.purchase, &plan.build) {
-        (Some(purchase), _) => purchase.clone(),
-        (None, Some(node)) => Action::BuildFleet { node: node.clone() },
-        (None, None) => finish_action(&plan.finish),
-    };
-    let rest = match (&plan.purchase, &plan.build) {
-        (Some(_), build) => Some(Pending { build: build.clone(), finish: plan.finish.clone() }),
-        (None, Some(_)) => Some(Pending { build: None, finish: plan.finish.clone() }),
-        (None, None) => None,
-    };
-    state.rng = match rest {
-        Some(rest) => {
-            let carry = rng.next_u64();
-            let expected = simulate(rules, state, &first)?;
-            // Without room for the plan, the next call plans again (see `memory::remember`).
-            memory::remember(era, &expected, &rest, carry).unwrap_or(rng)
-        }
-        None => rng,
-    };
+    state.rng = rng;
+    let mut actions = plan.actions().into_iter();
+    // `actions()` always ends with the move or EndTurn, so it is never empty.
+    let first = actions.next().unwrap_or(Action::EndTurn);
+    let remaining: Vec<Action> = actions.collect();
+    if !remaining.is_empty() {
+        state.ai_plan = Some(AiPlan { turn: state.turn, team, remaining });
+    }
     Ok(first)
 }
 

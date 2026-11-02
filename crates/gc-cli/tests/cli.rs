@@ -224,7 +224,12 @@ fn ai_vs_ai_runs_to_completion() {
     let o = gc_fixture(&["new", "--era", "cw", "--victory", "turns:5", "--ai-vs-ai", "--seed", "11", "--no-color"], "");
     let out = assert_ok(&o);
     assert!(out.contains("GAME OVER: "), "{out}");
-    assert!(!out.contains("> "), "an AI-only game asks nothing:\n{out}");
+    // A prompt is a line starting with a team code, e.g. "rep> " or "rep defending> "
+    // (AI move lines such as "tat -> geo" also contain "> ").
+    let prompt = out
+        .lines()
+        .find(|l| l.split_once("> ").is_some_and(|(head, _)| !head.contains(' ') || head.ends_with(" defending")));
+    assert!(prompt.is_none(), "an AI-only game asks nothing, but printed {prompt:?}:\n{out}");
 }
 
 #[test]

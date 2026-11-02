@@ -227,6 +227,22 @@ pub struct GameState {
     /// Who plays each team, `[team 1, team 2]`.
     pub controllers: [Controller; 2],
     pub rng: Rng,
+    /// The rest of an AI half-turn decided at `ai: Enter` (see
+    /// [`crate::ai`]); `None` otherwise. Older saves load with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_plan: Option<AiPlan>,
+}
+
+/// The actions an AI team still has to take this half-turn. The original
+/// AI decides its purchase, fleet build and move all at once when its
+/// screen opens, then carries them out one by one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiPlan {
+    /// The half-turn the plan belongs to ([`GameState::turn`]).
+    pub turn: u32,
+    pub team: Team,
+    /// Remaining actions, next first.
+    pub remaining: Vec<crate::Action>,
 }
 
 impl GameState {

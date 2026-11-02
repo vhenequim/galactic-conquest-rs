@@ -43,5 +43,5 @@ pub use event::Event;
 pub use rng::Rng;
 pub use rules::{Rules, Team};
 pub use setup::{CustomSetup, CustomVictory, GameSetup, SetupError, SetupMode, new_game};
-pub use state::{BattleKind, Controller, FleetSlot, GameState, MoveRecord, Owner, Phase, Victory, VictoryKind};
+pub use state::{AiPlan, BattleKind, Controller, FleetSlot, GameState, MoveRecord, Owner, Phase, Victory, VictoryKind};
 pub use victory::check_victory;

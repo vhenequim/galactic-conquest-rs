@@ -299,7 +299,7 @@ fn ai_games_are_reproducible_and_survive_save_load() {
 }
 
 #[test]
-fn a_changed_state_drops_the_stored_plan() {
+fn the_stored_plan_continues_unless_stale() {
     let rules = rules();
     let mut found = 0;
     for game in 0..40u64 {
@@ -313,13 +313,19 @@ fn a_changed_state_drops_the_stored_plan() {
             let a = next_action(&rules, &mut s).unwrap();
             apply(&rules, &mut s, a.clone()).unwrap();
             if is_purchase(&a) && s.phase == Phase::Command {
-                // The plan continues from here; change the state under it.
                 found += 1;
-                let mut edited = s.clone();
-                edited.credits[edited.active_team.index()] += 1;
-                let expect = plan_half_turn(&rules, &edited, &mut edited.rng.clone()).unwrap().actions()[0].clone();
-                let got = check_ai(&rules, &edited).unwrap();
-                assert_eq!(got, expect, "an edited state is planned afresh");
+                // Mid-plan: the next action is the stored one.
+                let plan = s.ai_plan.clone().expect("a purchase leaves the build or move pending");
+                assert_eq!(plan.turn, s.turn);
+                assert_eq!(check_ai(&rules, &s).unwrap(), plan.remaining[0], "the plan continues");
+
+                // A plan left over from another half-turn is ignored and the AI plans afresh.
+                let mut stale = s.clone();
+                stale.ai_plan.as_mut().unwrap().turn -= 1;
+                let mut fresh = stale.clone();
+                fresh.ai_plan = None;
+                let expect = plan_half_turn(&rules, &fresh, &mut fresh.rng.clone()).unwrap().actions()[0].clone();
+                assert_eq!(check_ai(&rules, &stale).unwrap(), expect, "a stale plan is replaced");
             }
         }
     }
