@@ -12,4 +12,6 @@ ucfb.workspace = true
 swbf-assets.workspace = true
 png.workspace = true
 gc-data.workspace = true
+gc-core.workspace = true
+gc-scene.workspace = true
 serde_json.workspace = true

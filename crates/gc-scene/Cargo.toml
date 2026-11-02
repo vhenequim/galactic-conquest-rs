@@ -9,3 +9,6 @@ description = "The Galactic Conquest galaxy map scene (planets, ships, sky) load
 thiserror.workspace = true
 ucfb.workspace = true
 swbf-assets.workspace = true
+
+[dev-dependencies]
+gc-data.workspace = true
