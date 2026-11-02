@@ -22,7 +22,7 @@ one map with infantry only.
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | |
 | S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
-| M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | In progress |
+| M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
 | S5 Vehicles and space | Ground vehicles, then space battles | 2 to 4 months | |
 | M4 HD textures | Upscaled textures from the export manifest | 1 to 2 weeks | |
@@ -95,13 +95,15 @@ unit sides (`side/*.lvl`):
 - Battle setup from GC (planet, sides, units bought, bonus played) and the
   winner sent back with `ResolveBattle`.
 
-## M2 Galaxy map client (in progress)
+## M2 Galaxy map client (first version)
 
-
-- Bevy app that reads `gal/gal1.lvl` directly. It does not depend on the `out/` exports.
-- Planet positions come from the `wrld` instances in `gal1.lvl`.
-- Orbit camera, planet and fleet selection, lanes drawn between planets.
-- Screens for buying units, bonuses and fleets, and for the battle summary.
+- `gc-scene` loads `gal/gal1.lvl`: 40 nodes, 26 models, 47 textures, planet spin
+  animations, in about 50 ms.
+- `gc-map` (Bevy 0.20, egui) draws the real galaxy with lanes, owners and fleets,
+  and plays a full game with menus for buying, moving and battles.
+- Known issues: planets are too small to see in the overview (they need a
+  scale-up or icons); a black disc near the centre (an untextured prop, probably
+  the Death Star); effects such as system halos are not loaded.
 
 ## M4 HD textures
 
