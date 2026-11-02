@@ -1,21 +1,35 @@
 # Roadmap
 
-A playable Galactic Conquest strategy layer with auto-resolved battles is about
-3 to 5 weeks away. The full version, with real battles in the original game and
-HD textures, is about 2 to 3 months of part-time work. The biggest unknown is the
-battle bridge (M3).
+The core of the project is the battles: our own first-person shooter with good
+gunplay and good bot AI, played on the original maps, with Galactic Conquest
+around it. A first playable battle (Mos Eisley, infantry, bots playing Conquest)
+is about 6 to 8 weeks away. A strong version on all Galactic Conquest maps, with
+vehicles and space battles, is 6 to 12 months of part-time work.
 
-Estimates assume working sessions like the first one plus your own play-testing.
-They are calendar time, not effort.
+Estimates are calendar time for working sessions like the first ones plus your
+own play-testing. Gunplay feel and AI quality need many play-test rounds, so the
+shooter estimates are the least certain.
+
+Decided 2026-11-02: first-person only; a fully modern shooter (aim down sights,
+recoil patterns, sprint, slide) themed by the original data; the first slice is
+one map with infantry only.
 
 | Milestone | What you get | Estimate | Status |
 | --- | --- | --- | --- |
 | M0 Importers | Read textures, models and Lua scripts from your install; `gctool` CLI | 1 day | Done 2026-11-02 |
-| M1 Rules engine (`gc-core`) | The full GC turn loop, played headless in a terminal, with auto-resolved battles | 1 to 2 weeks | Done 2026-11-02 |
-| M2 Galaxy map client | 3D galaxy map using the game's own planet and ship models, with menus for buying and moving | 2 to 3 weeks | Next |
-| M3 Battle bridge | Each battle runs in the original `BattlefrontII.exe` and its result comes back | 1 to 3 weeks | Highest risk |
-| M4 HD textures | Upscaled textures from the export manifest, loaded in place of the originals | 1 to 2 weeks | |
-| M5 Polish | Localized text, sound and music, settings, a packaged build | 2 to 4 weeks | |
+| M1 Rules engine | The full GC turn loop with the original AI, playable in a terminal | 1 to 2 weeks | Done 2026-11-02 |
+| S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | In progress |
+| S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | |
+| S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | |
+| S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
+| M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | In progress |
+| S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
+| S5 Vehicles and space | Ground vehicles, then space battles | 2 to 4 months | |
+| M4 HD textures | Upscaled textures from the export manifest | 1 to 2 weeks | |
+| M5 Polish | Localized text, music, settings, packaged build | 2 to 4 weeks | |
+
+The old M3 (launching the original `BattlefrontII.exe` for each battle) is
+dropped. Auto-resolve stays as the fallback for battles not yet playable.
 
 ## M0 Importers (done)
 
@@ -41,20 +55,53 @@ They are calendar time, not effort.
   `gc_core::autoresolve`, close to a coin flip, so AI-vs-AI games run long
   (median 442 half-turns). Tune it once there is a graphical client to play with.
 
-## M2 Galaxy map client
+## S0 Battle data (in progress)
+
+Importers for what a battle needs, verified on Mos Eisley (`tat/tat2.lvl`) and the
+unit sides (`side/*.lvl`):
+
+- Terrain (`tern`): heights, texture layers and blend weights, cut-outs.
+- World (`wrld`): placed objects, capture regions, barriers, spawn paths, and the
+  AI navigation graph (`plan`).
+- Collision (`coll`, `prim`): meshes and primitive shapes per model.
+- Unit, weapon and ordnance stats (the munged ODF properties).
+- Soldier animations (`zaa_`, `zaf_`).
+- Mission setup: run `tat2g_con` in the Lua VM to get teams, classes,
+  reinforcements and command posts.
+
+## S1 Shooter core
+
+- Bevy app with physics, a first-person character controller that feels modern
+  (acceleration, sprint, slide, crouch, jump, mantle if needed).
+- The Mos Eisley terrain, buildings and collision.
+- One rifle: hitscan or fast projectiles, aim down sights, recoil patterns, spread,
+  hit markers, impact effects. Tuned until it feels good.
+- Target dummies to test against.
+
+## S2 Bots and Conquest
+
+- Navigation from the original planning graph, with a generated navmesh as backup.
+- Combat AI: perception (sight, hearing), target choice, human-like aim with
+  reaction time and error, cover, flanking, squads, difficulty levels.
+- Objectives: capture and defend command posts, spawn at owned posts, tickets,
+  win and loss.
+
+## S3 Playable battle
+
+- Classes and weapons from the original data: rifleman, rocketeer, sniper,
+  engineer; grenades.
+- Soldiers animated with the original animations.
+- HUD, minimap, kill feed, sound.
+- Battle setup from GC (planet, sides, units bought, bonus played) and the
+  winner sent back with `ResolveBattle`.
+
+## M2 Galaxy map client (in progress)
+
 
 - Bevy app that reads `gal/gal1.lvl` directly. It does not depend on the `out/` exports.
 - Planet positions come from the `wrld` instances in `gal1.lvl`.
 - Orbit camera, planet and fleet selection, lanes drawn between planets.
 - Screens for buying units, bonuses and fleets, and for the battle summary.
-
-## M3 Battle bridge (highest risk)
-
-The original game has no documented way to start a single mission from outside and report who won.
-
-- First, find how the shell starts a mission (the `ifs_freeform_battle*` scripts) and what it reads back (`ApplyBattleResult`).
-- Then pick a bridge: launch arguments, a save file, or a small mod script.
-- The auto-resolve from M1 stays as the fallback, so the game is playable even if this fails.
 
 ## M4 HD textures
 
