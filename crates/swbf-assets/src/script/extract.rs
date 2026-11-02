@@ -36,6 +36,8 @@ pub struct Extraction {
     pub names: BTreeMap<ProtoPath, String>,
     /// Number of statements emitted.
     pub statements: usize,
+    /// True when `text` hit the size budget and later statements were dropped.
+    pub truncated: bool,
 }
 
 /// Extract literal data from a chunk's main function and all nested ones.
@@ -53,15 +55,20 @@ fn walk(f: &Function, path: &mut ProtoPath, upvals: Vec<Val>, ex: &mut Extractio
     sim.run();
     let mut captures = std::mem::take(&mut sim.captures);
     let stmts = sim.finish();
-    if !stmts.is_empty() {
+    if !stmts.is_empty() && !ex.truncated {
         let line = if f.line_defined > 0 { format!(" line {}", f.line_defined) } else { String::new() };
         ex.text.push_str(&format!("-- function {name} [{}]{line}\n", path_str(path)));
         for s in &stmts {
+            if ex.text.len() + s.len() > MAX_TEXT_BYTES {
+                ex.text.push_str(&format!("-- extraction stopped: output passed {MAX_TEXT_BYTES} bytes\n"));
+                ex.truncated = true;
+                break;
+            }
             ex.text.push_str(s);
             ex.text.push('\n');
+            ex.statements += 1;
         }
         ex.text.push('\n');
-        ex.statements += stmts.len();
     }
     for (i, p) in f.protos.iter().enumerate() {
         path.push(i);
@@ -147,6 +154,15 @@ struct Sim<'f, 'n> {
 }
 
 const MAX_RENDER_DEPTH: usize = 24;
+
+/// Longest symbolic place (`a.b.c`) that is extended by another field. Every
+/// `GETTABLE` on a name appends to it, so without a cap a crafted chain makes
+/// the output grow with the square of the code size.
+const MAX_NAME_LEN: usize = 256;
+
+/// Text budget for one script's extraction; past it, statements are dropped
+/// and a note says so. Retail scripts stay far below it.
+const MAX_TEXT_BYTES: usize = 16 << 20;
 
 impl<'f, 'n> Sim<'f, 'n> {
     fn new(f: &'f Function, path: ProtoPath, upvals: Vec<Val>, names: &'n mut BTreeMap<ProtoPath, String>) -> Self {
@@ -553,8 +569,8 @@ impl<'f, 'n> Sim<'f, 'n> {
             }
         }
         match base {
-            Val::Name(n) => Val::Name(field_path(n, &self.render(key, 0), key)),
-            Val::Unknown => Val::Unknown,
+            Val::Name(n) if n.len() <= MAX_NAME_LEN => Val::Name(field_path(n, &self.render(key, 0), key)),
+            Val::Name(_) | Val::Unknown => Val::Unknown,
             other => {
                 let text = field_path(&self.operand(other), &self.render(key, 0), key);
                 Val::Expr { text, atom: true }
@@ -583,6 +599,7 @@ impl<'f, 'n> Sim<'f, 'n> {
                 if let Val::Table(c) = v
                     && self.tables[c].declared.is_none()
                     && let Some(parent) = self.tables[t].declared.clone()
+                    && parent.len() <= MAX_NAME_LEN
                 {
                     self.tables[c].declared = Some(field_path(&parent, &key_text, &key));
                 }
@@ -591,11 +608,13 @@ impl<'f, 'n> Sim<'f, 'n> {
                     Some(slot) => slot.1 = v.clone(),
                     None => hash.push((key.clone(), v.clone())),
                 }
-                if let Some(parent) = self.tables[t].declared.clone() {
+                if let Some(parent) = self.tables[t].declared.clone()
+                    && parent.len() <= MAX_NAME_LEN
+                {
                     self.assign(pc, field_path(&parent, &key_text, &key), v);
                 }
             }
-            Val::Name(n) => self.assign(pc, field_path(&n, &key_text, &key), v),
+            Val::Name(n) if n.len() <= MAX_NAME_LEN => self.assign(pc, field_path(&n, &key_text, &key), v),
             Val::Call { slot: Some(s), .. } => {
                 // Assigning into a call result: keep its `local` and use it.
                 if let Some(st) = self.stmts.get_mut(s) {
@@ -616,18 +635,23 @@ impl<'f, 'n> Sim<'f, 'n> {
     fn record_names(&mut self, vals: &[Val], place: &str) {
         let mut seen = HashSet::new();
         for v in vals {
-            self.name_val(v, place, &mut seen);
+            self.name_val(v, place, &mut seen, 0);
         }
     }
 
-    fn name_val(&mut self, v: &Val, place: &str, seen: &mut HashSet<usize>) {
+    /// Recurses once per nested table, so it stops at the render depth cap
+    /// (a crafted chain of tables would otherwise overflow the stack).
+    fn name_val(&mut self, v: &Val, place: &str, seen: &mut HashSet<usize>, depth: usize) {
+        if depth > MAX_RENDER_DEPTH {
+            return;
+        }
         match v {
             Val::Closure(p) => {
                 self.names.entry(p.clone()).or_insert_with(|| place.to_owned());
             }
             Val::Call { args, .. } => {
                 for a in args.iter() {
-                    self.name_val(a, place, seen);
+                    self.name_val(a, place, seen, depth + 1);
                 }
             }
             Val::Table(t) => {
@@ -637,11 +661,11 @@ impl<'f, 'n> Sim<'f, 'n> {
                 let entries: Vec<(Val, Val)> = self.tables[*t].hash.clone();
                 for (k, v) in entries {
                     let kt = self.render(&k, 0);
-                    self.name_val(&v, &field_path(place, &kt, &k), seen);
+                    self.name_val(&v, &field_path(place, &kt, &k), seen, depth + 1);
                 }
                 let arr: Vec<(u32, Val)> = self.tables[*t].array.clone();
                 for (j, v) in arr {
-                    self.name_val(&v, &format!("{place}[{j}]"), seen);
+                    self.name_val(&v, &format!("{place}[{j}]"), seen, depth + 1);
                 }
             }
             _ => {}
@@ -851,5 +875,51 @@ mod tests {
         assert!(ex.text.contains("gc.tat.bonus = -1\n"), "{}", ex.text);
         assert!(ex.text.contains("AddPlanet(\"nab\", 3)\n"), "{}", ex.text);
         assert!(ex.text.contains("y = 1  --?"), "{}", ex.text);
+    }
+
+    fn chunk_of(constants: &[&str], max_stack: u8, code: Vec<u32>) -> super::super::lua50::Chunk {
+        let mut f = sample();
+        f.protos.clear();
+        f.max_stack = max_stack;
+        f.constants = constants.iter().map(|x| Constant::String(x.as_bytes().to_vec())).collect();
+        f.code = code;
+        super::super::lua50::parse(&super::super::lua50::tests::dump(&f)).unwrap()
+    }
+
+    #[test]
+    fn long_table_chain_does_not_overflow_the_stack() {
+        use OpCode::*;
+        // t0.k = t1, t1.k = t2, ... then g = t0: naming closures used to
+        // recurse once per link.
+        let k = |n: u32| MAXSTACK + n;
+        let mut code =
+            vec![Instr { op: NewTable, a: 0, b: 0, c: 0 }.encode(), Instr { op: Move, a: 2, b: 0, c: 0 }.encode()];
+        for _ in 0..20_000 {
+            code.push(Instr { op: NewTable, a: 1, b: 0, c: 0 }.encode());
+            code.push(Instr { op: SetTable, a: 0, b: k(0), c: 1 }.encode());
+            code.push(Instr { op: Move, a: 0, b: 1, c: 0 }.encode());
+        }
+        code.push(Instr::abx(SetGlobal, 2, 1).encode());
+        code.push(Instr { op: Return, a: 0, b: 1, c: 0 }.encode());
+        let ex = extract(&chunk_of(&["k", "g"], 3, code).main);
+        assert!(ex.text.contains("g = "), "{}", ex.text);
+    }
+
+    #[test]
+    fn field_paths_stop_growing() {
+        use OpCode::*;
+        // g.k = "v"; r = g.k; r.k = "v"; r = r.k; ... used to write a path
+        // one `.k` longer per step (output quadratic in code size).
+        let k = |n: u32| MAXSTACK + n;
+        let mut code = vec![Instr::abx(GetGlobal, 0, 0).encode()];
+        for _ in 0..2000 {
+            code.push(Instr { op: SetTable, a: 0, b: k(1), c: k(2) }.encode());
+            code.push(Instr { op: GetTable, a: 0, b: 0, c: k(1) }.encode());
+        }
+        code.push(Instr { op: Return, a: 0, b: 1, c: 0 }.encode());
+        let ex = extract(&chunk_of(&["g", "k", "v"], 2, code).main);
+        assert!(ex.text.contains("g.k = \"v\"\n"), "{}", ex.text);
+        assert!(ex.text.lines().all(|l| l.len() <= MAX_NAME_LEN + 16), "a line is too long");
+        assert!(ex.text.len() < 1 << 20, "{} bytes", ex.text.len());
     }
 }

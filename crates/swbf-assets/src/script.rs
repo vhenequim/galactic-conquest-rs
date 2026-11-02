@@ -13,15 +13,18 @@ pub mod disasm;
 pub mod extract;
 pub mod lua50;
 
+use std::borrow::Cow;
+
 use ucfb::Chunk;
 
 pub use lua50::{Constant, Function, Instr, LuaError, OpCode, parse};
 
 /// One `scr_` asset found in a file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Script<'a> {
-    /// Script name from `NAME` (empty if missing).
-    pub name: &'a str,
+    /// Script name from `NAME` (empty if missing; non-UTF-8 names are read
+    /// as Latin-1).
+    pub name: Cow<'a, str>,
     /// The `INFO` payload (one byte in shipped files).
     pub info: &'a [u8],
     /// The Lua chunk from `BODY` (empty if missing).
@@ -32,18 +35,21 @@ pub struct Script<'a> {
     pub offset: usize,
 }
 
-/// Every script in a file, in file order, including those in sub-levels.
-pub fn scripts(root: Chunk<'_>) -> Vec<Script<'_>> {
-    crate::assets_of(root, b"scr_")
+/// Every script in a file, in file order, including those in sub-levels,
+/// plus the problems met walking the file (see [`crate::for_each_asset`]).
+pub fn scripts(root: Chunk<'_>) -> (Vec<Script<'_>>, Vec<crate::WalkError>) {
+    let (found, errors) = crate::assets_of(root, b"scr_");
+    let scripts = found
         .into_iter()
         .map(|(c, sublevel)| Script {
-            name: crate::asset_name(c).unwrap_or(""),
+            name: crate::asset_name(c).unwrap_or_default(),
             info: c.child(b"INFO").map(|i| i.data).unwrap_or(&[]),
             body: c.child(b"BODY").map(|b| b.data).unwrap_or(&[]),
             sublevel,
             offset: c.offset,
         })
-        .collect()
+        .collect();
+    (scripts, errors)
 }
 
 impl Script<'_> {

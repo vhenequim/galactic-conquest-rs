@@ -8,7 +8,8 @@
 //! counter-clockwise, the model is not mirrored and still faces +Z.
 //!
 //! Layout: one material per segment whose base color texture points at
-//! `../textures/<texture name lowercased>.png` (the texture exporter's naming),
+//! `../textures/<stem>.png`, where `<stem>` is [`crate::texture::file_stem`]
+//! (the texture exporter's naming),
 //! one mesh primitive per segment. With a skeleton, every `skel` node becomes
 //! a glTF node and rigid segments hang from their `BNAM` node; skinned
 //! segments are posed into model space and hang from the root. Skinning
@@ -24,21 +25,31 @@ pub fn to_gltf_space(p: [f32; 3]) -> [f32; 3] {
     [-p[0], p[1], p[2]]
 }
 
-/// A file name stem for a model: lowercased, unsafe characters replaced.
+/// A file name stem for a model: lowercased, other ASCII outside
+/// `[a-z0-9_.-]` replaced by `_`, and each byte of a non-ASCII character
+/// written as `~xx` hex so names that differ only outside ASCII stay distinct.
 pub fn file_stem(name: &str) -> String {
-    let s: String =
-        name.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '_' }
-            })
-            .collect();
+    let mut s = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+            s.push(c.to_ascii_lowercase());
+        } else if c.is_ascii() {
+            s.push('_');
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                let _ = write!(s, "~{b:02x}");
+            }
+        }
+    }
     if s.is_empty() { "unnamed".to_owned() } else { s }
 }
 
-/// The relative URI a material uses for a texture.
+/// The relative URI a material uses for a texture: the texture exporter's
+/// file name ([`crate::texture::file_stem`]), percent-encoded.
 pub fn texture_uri(texture: &str) -> String {
     let mut out = String::from("../textures/");
-    for b in texture.to_ascii_lowercase().bytes() {
+    for b in crate::texture::file_stem(texture).bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(char::from(b));
         } else {
@@ -519,5 +530,31 @@ mod tests {
     fn stems_and_uris() {
         assert_eq!(file_stem("Gal_Prp Yavin"), "gal_prp_yavin");
         assert_eq!(texture_uri("gal_prp_Yavin_clouds"), "../textures/gal_prp_yavin_clouds.png");
+        assert_ne!(file_stem("\u{e9}"), file_stem("\u{e0}"));
+    }
+
+    fn percent_decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn texture_uris_point_at_the_texture_exporters_files() {
+        for name in ["a:b", "A B", "", "Sky:Dome", "x<y>|z?*\"", "probe droid", "\u{e9}t\u{e9}"] {
+            let uri = texture_uri(name);
+            let file = uri.strip_prefix("../textures/").unwrap();
+            assert_eq!(percent_decode(file), format!("{}.png", crate::texture::file_stem(name)), "{name:?} -> {uri}");
+        }
     }
 }

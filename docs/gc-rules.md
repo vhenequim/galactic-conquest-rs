@@ -26,20 +26,34 @@ Scenario entry points are `start_<x>(this)`, which call `init_cw` or
 `init_gcw` with `REP/ALL = 1`, `CIS/IMP = 2`, then set `this.Start`. Every
 `Start` first calls `init_common: ifs_freeform_start_common`. **C**
 
-| Scenario | Script | Era init | Human controllers play | Menu entry (`pickscenario: Input_Accept`) |
+| Scenario | Script | Era init | Controller map (human side) | Menu entry (`pickscenario: Input_Accept`) |
 |---|---|---|---|---|
-| `all` | `start_all` | `init_gcw` | team 1 (Rebels) | button `"1"` |
-| `cis` | `start_cis` | `init_cw` | team 2 (CIS) | button `"2"` |
-| `rep` | `start_rep` | `init_cw` | team 1 (Republic) | button `"3"` |
-| `imp` | `start_imp` | `init_gcw` | team 2 (Empire) | button `"4"` |
-| `custom` | `start_custom` + `init_custom` | chosen era | controller 0 team 1, controller 1 team 2 | button `"custom"` (`customsetup`) |
-| `cw` | `start_cw` | `init_cw` | controller 0 team 1, controller 1 team 2 | none on PC (only via a save's `scenario`, `main: LoadState`) |
-| `gcw` | `start_gcw` | `init_gcw` | controller 0 team 1, controller 1 team 2 | none on PC |
+| `all` | `start_all` | `init_gcw` | all controllers team 1 (Rebels) | button `"1"` |
+| `cis` | `start_cis` | `init_cw` | all controllers team 2 (CIS) | button `"2"` |
+| `rep` | `start_rep` | `init_cw` | all controllers team 1 (Republic) | button `"3"` |
+| `imp` | `start_imp` | `init_gcw` | all controllers team 2 (Empire) | button `"4"` |
+| `custom` | `start_custom` + `init_custom` | chosen era | `{[0]=1,[1]=2,[2]=1,[3]=2}`: team 1 human; team 2 human only if a second controller is bound, else AI | button `"custom"` (`customsetup`) |
+| `cw` | `start_cw` | `init_cw` | same map as `custom` | none: unreachable (see below) |
+| `gcw` | `start_gcw` | `init_gcw` | same map as `custom` | none: unreachable |
 
 The controller map is the table passed to `init_common: ifs_freeform_controllers`
-(e.g. `{[0]=1,[1]=1,[2]=1,[3]=1}` in `start_rep`). A team with no bound
+(e.g. `{[0]=1,[1]=1,[2]=1,[3]=1}` in `start_rep`). That function records
+`controllerTeam[c] = map[c]` only for controllers where
+`ScriptCB_IsControllerBound(c + 1)` is true, sets `teamController[team]` to the
+lowest such `c`, then overwrites it with the secondary and finally the primary
+controller (`teamController[controllerTeam[primary]] = primary`). A team with no
 controller is played by the AI: `main: NextTurn` pushes `ifs_freeform_ai` when
-`this.joystick` (the active team's controller) is nil. **C**
+`this.joystick` (the active team's controller) is nil. **C** So with one
+controller on PC, team 2 in `custom` is AI. **I** (which controllers the engine
+reports as bound)
+
+`start_cw` / `start_gcw` (two-player hot seat) are dead code in this install.
+Nothing in `shell.lvl` calls them: `shell_interface` only loads them with
+`ScriptCB_DoFile` (main chunk [327], [336]), and `pickscenario: Input_Accept` /
+`ifs_sp_gc_main.Input_Accept` (in script `ifs_sp_campaign`) dispatch only to
+`start_all/cis/rep/imp`. The only writes of `scenario = "cw"` / `"gcw"` are inside those two functions
+(`start_cw` [1]), so no save can carry them into `main: LoadState`, which calls
+`_G["ifs_freeform_start_" .. scenario]`. **C**
 
 Common start state (`init_common: ifs_freeform_start_common`): **C**
 
@@ -151,9 +165,13 @@ star06-uta, star07-star10, star10-star12, star10-tat, star15-yav.
 
 ## 3. Economy
 
-* Credits live in `this.teamResources[team]`. `main: AddResources`,
-  `SpendResources` (returns nil and spends nothing if the cost exceeds the
-  balance) and `EnoughResources` are the only accessors. **C**
+* Credits live in `this.teamResources[team]`. During play they change only
+  through `main: AddResources` and `SpendResources` (returns nil and spends
+  nothing if the cost is nil or exceeds the balance). `GetResources` and
+  `EnoughResources` are the usual reads. The AI (`ifs_freeform_ai`), the
+  `CheckVictory` closures of `SetVictoryResourceLimit` and `SetVictoryTurnLimit`,
+  and `main: SaveState` read `teamResources` directly; `init_common` and
+  `main: LoadState` assign the whole table. **C**
 * **Credits are only earned in `main: ApplyBattleResult`** (besides cheats and
   refunds): no script adds credits at turn start. **C**
 * After a **ground** battle on planet `p`: winner gets
@@ -163,8 +181,11 @@ star06-uta, star07-star10, star10-star12, star10-tat, star15-yav.
 * After a **space** battle: winner gets `spaceValue.victory` (30), loser
   `spaceValue.defeat` (10); no planet income is added
   (`planetResources[team]` stays 0 on that path). **C**
-* Example: winning a ground battle on Tatooine while owning 7 ordinary planets
-  pays 50 + 7 x 3 = 71; the loser with 6 planets gets 20 + 6 x 3 = 38. **I**
+* Each era has 13 planets: 11 with `turn = 3` and the 2 bases with `turn = 10`
+  (CW geo/kam, GCW end/hot; `init_cw: Setup`, `init_gcw: Setup`). **C**
+* Example: a team wins a ground battle on Tatooine (`victory` 50) and afterwards
+  owns 7 planets, its base among them: it gets 50 + 6 x 3 + 10 = 78. The loser
+  owns the other 6, its base among them, and gets 20 + 5 x 3 + 10 = 45. **I**
   (arithmetic from the confirmed formula)
 * Credits colour: `main: GetCreditsColor` returns yellow `255,255,32` when
   affordable, red `255,32,32` otherwise. **C**
@@ -176,7 +197,20 @@ star06-uta, star07-star10, star10-star12, star10-tat, star15-yav.
 Bought once per team, then owned for the rest of the game
 (`ifs_purchase_unit_owned[team][type] = true` in `Input_Accept`, after
 `main: SpendResources`). Owned units are passed to the battle through
-`ScriptCB_SaveMissionSetup({units = ..., world = ...})` (`main: SaveMissionSetup`).
+`ScriptCB_SaveMissionSetup({units = ..., world = ...})` (`main: SaveMissionSetup`;
+`units[<team code>] = ifs_purchase_unit_owned[team]`). **C**
+
+The mission scripts read it back with `ScriptCB_LoadMissionSetup()`
+(`mission.lvl`): **C**
+
+* `setup_teams: SetupTeams` adds each class the mission defines (soldier, pilot,
+  assault, sniper, marine, engineer, officer, special) only if no setup is saved
+  (`ScriptCB_IsMissionSetupSaved`), `units[<team code>]` is missing, or
+  `units[<team code>][class]` is set ([12]-[72]). The hero class is added
+  either way ([75]-[82]).
+* Space missions read `.world` as the `spa_sky.lvl` variant
+  (`spa1g_ass` [230]-[243], default `"yav"`; also `spa3c_ass` and
+  `spa6c/7c/8g/9g_cmn`).
 
 | Type | Class name key | Cost |
 |---|---|---|
@@ -224,10 +258,35 @@ when the card is not yet owned ("research"), `cost[true]` when it is owned
   and empties that slot (`using[team][slot] = 0`). The attacker picks first,
   then the defender (`battle_card: Next`, `defending` flag). `main: NextTurn`
   clears `activeBonus`. **C**
-* Each bonus has `hints = {{pattern, weight}, ...}` matched with `string.find`
-  against `launchMission` (e.g. `reinforcement`: `{"con$", 3}`, else 0); used to
-  rank bonuses for the AI side of the battle card (`battle_card: Enter`). **C**
-  (that it only drives AI choice: **I**)
+* Each bonus has `hints = {{pattern, weight}, ...}`. The first pattern that
+  matches `launchMission` (the bare mission name, e.g. `tat2c_con`,
+  `spa3c_ass`; `main: SetLaunchMission`) with `string.find` gives the card's
+  weight for that battle (`battle_card: Enter`). **C**
+* A weight-0 bonus cannot be played in that battle by either side. The human
+  cannot select it: the default selection is the first card with weight > 0,
+  `Input_GeneralLeft/Right` skip it, `HandleMouse` drops it as rollover, and it
+  is drawn at alpha 0.125 instead of 0.5 (`battle_card: Enter`). **C**
+* The AI side does not rank: with `S` = sum of slotted weights it picks card `i`
+  with probability `weight_i / (2 + S)` and plays nothing with probability
+  `2 / (2 + S)` (`battle_card: Enter` [166]-[197]); with no selection
+  `AcceptBonus` only sets `displayTimer = 0.5`. **C**
+* Effective weights in GC (ground missions all end in `_con`, space missions
+  start with `spa`; `purchase_tech` main chunk [61]-[331]): **C**
+
+| Bonus | Hints (in order) | Ground | Space |
+|---|---|---|---|
+| adrenaline | `ctf$` 3, `^dea` 1, `^pol` 1, `^spa` 1, `^tan` 1, `.*` 2 | 2 (pol 1) | 1 |
+| supply_cache | `^tan`, `^pol`, `^dea`, `^kam`, `^mus`, `^nab` 2, `.*` 1 | 1 (kam, mus, nab, pol 2) | 1 |
+| reinforcement | `con$` 3, `.*` 0 | 3 | **0** |
+| defense_grid | `con$` 3, `^dea`, `^pol`, `^spa`, `^tan` 2, `.*` 1 | 3 | 2 |
+| bacta_refinery | `^spa` 1, `con$` 3, `.*` 2 | 3 | 1 |
+| advanced_armor | `^spa` 2, `.*` 3 | 3 | 2 |
+| espionage | `^spa` 3, `^geo`, `^hot`, `^kas`, `^uta` 2, `^fel`, `^end`, `^nab`, `^yav` 1, `.*` 0 | geo, hot, kas, uta 2; end, fel, nab, yav 1; cor, dag, kam, mus, myg, pol, tat **0** | 3 |
+| blaster_amplification | `^spa` 2, `.*` 3 | 3 | 2 |
+| leadership | `^spa` 0, `con$` 3, `.*` 2 | 3 | **0** |
+
+So reinforcement and leadership can never be played in space battles, and
+espionage never on cor, dag, kam, mus, myg, pol or tat.
 
 ### Fleets (`fleet`) **C**
 
@@ -266,9 +325,14 @@ when the card is not yet owned ("research"), `cost[true]` when it is owned
   available modes are `spaceMission` (space battle), else
   `planetMission[planet]` (ground). Moving onto an empty `starNN` node with an
   enemy fleet gives a space battle; `main: SaveMissionSetup` sends
-  `world = planet` if the node has an owner, else `"spa"`. **C**
-* Launch (`battle_card: Next`): `main: SaveState`, `main: SaveMissionSetup`,
-  then `ScriptCB_EnterMission()`. **C**
+  `world = planet` if `planetTeam[planet]` is set (0 included: 0 is truthy in
+  Lua), else `"spa"`. **C**
+* Launch (`battle_card: Next`): the first call shows the defender's card
+  (`defending = true`, `SetActiveTeam(3 - playerTeam)`, pushes a second
+  `ifs_freeform_battle_card`). The second call clears `defending`, switches the
+  team back, calls `ScriptCB_SetSplitscreen(wasSplit)`, `main: SaveState` and
+  `main: SaveMissionSetup`, then `ScriptCB_EnterMission()`
+  (`ScriptCB_LaunchDemo(launchMission)` in `soakMode`). **C**
 * On return, the shell reads the winner with `ScriptCB_GetLastBattleVictory()`
   (team number; 0 or less means no result) and calls
   `ApplyBattleResult(planetNext, winner)`, then shows `ifs_freeform_result`
@@ -276,13 +340,18 @@ when the card is not yet owned ("research"), `cost[true]` when it is owned
 * `main: ApplyBattleResult(planet, winner)`, loser = `3 - winner`: **C**
   * `fleetBattle = (planetFleet[planet] == 0)`.
   * Ground battle: `planetTeam[planet] = winner`, **except** when the planet is
-    the loser's base (`planetBase[loser]`), which becomes `0` (neutral,
-    out of play for good: no battle is ever triggered on a team-0 planet and
-    nothing sets it back).
+    the loser's base (`planetBase[loser]`), which becomes `0` (neutral, and
+    nobody can own it again). No ground battle is triggered there, because
+    `fleet: AttemptMove` (and the AI's `UpdateMoveFleet`) only fight on an
+    enemy-owned or contested node. A space battle still happens if both
+    fleets meet on it, and changes no ownership. Only the debug cheat menu
+    (`cheat: Input_Accept`, "Set as Player/Enemy Planet") can reassign it.
   * Credits as in section 3.
   * The loser's fleet at that node is destroyed (`DestroyFleet(loser, planet)`).
-  * `recentPlanets` keeps the last three planets fought over (newest first),
-    read by the AI.
+  * `recentPlanets` keeps the last three battle locations that are owned
+    (`planetTeam > 0`) after the result, newest first, duplicates allowed
+    ([113]-[128]). Space battles on unowned star nodes and a base that just
+    turned neutral are not recorded. Read by the AI.
 * Space win at an enemy planet chains into the ground battle: if after the
   result the attacker's fleet holds the node and the planet is still enemy
   owned, `result: Input_Accept` pushes `ifs_freeform_battle` again instead of
@@ -296,20 +365,25 @@ the start of `main: NextTurn` and a non-nil result opens `ifs_freeform_end`. **C
 | Setter | Used by | Rule |
 |---|---|---|
 | `SetVictoryPlanetLimit(limit)` | all fixed scenarios (`init_cw`/`init_gcw` call it with nil), custom type 1 | see below **C** |
-| `SetVictoryBaseCapture()` | custom type 2 | team 2 wins if `planetTeam[planetBase[1]] ~= 1`, team 1 wins if `planetTeam[planetBase[2]] ~= 2` **C** |
-| `SetVictoryTurnLimit(n)` (default 10) | custom type 3 | when `turnNumber >= 2n`: more planets wins, tie broken by more credits; if still tied, the planet rule decides **C** |
-| `SetVictoryResourceLimit(n)` (default 1000) | custom type 4 | first team with `teamResources >= n` wins, else the planet rule **C** |
+| `SetVictoryBaseCapture()` | custom type 2 (unreachable: `customsetup: fnAdjustValue` steps over type 2 and nothing else sets it) | team 2 wins if `planetTeam[planetBase[1]] ~= 1`, team 1 wins if `planetTeam[planetBase[2]] ~= 2` **C** |
+| `SetVictoryTurnLimit(n)` (n = `iVictoryTurn`; fallback 10) | custom type 3 | once `turnNumber >= 2n`: more planets wins, a tie goes to more credits, then the planet rule. Before that turn only the planet rule applies (tail-called every check), so a conquest win is possible on any turn **C** |
+| `SetVictoryResourceLimit(n)` (n = `iVictoryCredits`, default 200; the function's own fallback of 1000 is never used) | custom type 4 | first team with raw `teamResources >= n` wins, else the planet rule **C** |
 
 Planet rule (`main: SetVictoryPlanetLimit`, closure `CheckVictory`) with
 `limit = nil`: on its first call it counts the planets with an owner
 (`planetTeam > 0`) into `limit` and that call requires a team to own all of
 them **and** the enemy to have no fleet left (`fleetPtr[3 - team]` empty). The
 counted `limit` is kept in the upvalue, so later calls only require
-`count >= limit`, with no fleet test. **C** Because `main: LoadState` re-runs
-`ifs_freeform_start_<scenario>` (and so `SetVictoryPlanetLimit(nil)`) every
-time the shell is re-entered after a battle, the effective rule is: own every
-planet that still has an owner, and destroy all enemy fleets. **I** A
-captured base turns neutral and drops out of that count.
+`count >= limit`, with no fleet test. **C** A fresh closure is installed only
+when the shell is re-entered forward with a saved state (after a battle):
+`main: Enter` returns at once on a non-forward entry ([5]-[6]), and
+`OneTimeInit` calls `LoadState` only when `ScriptCB_IsMetagameStateSaved()`;
+`LoadState` re-runs `ifs_freeform_start_<scenario>` and so
+`SetVictoryPlanetLimit(nil)`. **C** The effective rule is therefore: own every
+planet that still has an owner. Enemy fleets only block the first victory check
+after each battle reload; if the next half-turn has no battle, the following
+check passes without the fleet test. **I** A captured base turns neutral and
+drops out of that count.
 
 ## 8. Custom setup (`customsetup`, `init_custom`, `start_custom`) **C**
 
@@ -339,9 +413,17 @@ Tuning constants (main chunk): `turncount = 5`, `fleetscore = 15`,
   `0.5 * (victory + turn * turncount) + 0.5 * (defeat - fleetscore)`.
 * If a fleet sits there: `0.5 * (spaceVictory + fleetscore * enemyvaluescale + v) + 0.5 * (spaceDefeat - fleetscore)`.
 * Planets in `recentPlanets` at position `i` are scaled by `2^(i - 4)`.
-* Values spread to neighbours with `SpreadWeightFromPlanet` (halving per lane),
-  into `defenseValue[node][own?]`; enemy fleets add
-  `threatscale * defenseValue[node][not own]` around them.
+* Only positive values (`value > 0`) spread to neighbours, through the
+  precomputed `weightScale` (from `SpreadWeightFromPlanet`, halving per lane),
+  into `defenseValue[node][side]`. `side` is whether the node's fleet, or if it
+  has none its owner, is the AI's team; a contested node (`planetFleet == 0`)
+  counts as enemy. Team-0 planets get no base term but still get the fleet term.
+* Then every fleet, the AI's own included, adds
+  `threatscale * defenseValue[node][not side]` around it (scaled by
+  `weightScale`) into `defenseValue[n][side]`, where `side` is true for the AI's
+  own fleets and false for enemy or contested ones. So an enemy fleet raises
+  enemy-side value around itself in proportion to the AI's own value at its
+  node. All threat terms are computed before any is added ([109]-[154]).
 * Final `planetValue[node] = defense[enemy] * aggression + defense[own] * (1 - aggression)`;
   with `aggression = 1` only enemy-held value counts.
 
@@ -362,15 +444,14 @@ writes the global `fleet` (an undeclared local in the original source). **C**
 
 ## Open questions
 
-1. How the engine applies purchased units and `team_bonus_*` inside a mission
-   (`ScriptCB_SaveMissionSetup`, `ActivateBonus` are engine callbacks; no
-   mission script references them).
+1. How the engine applies `team_bonus_*` inside a mission: `ActivateBonus` is
+   an engine callback, and none of the 134 `mission.lvl` scripts references it
+   or `team_bonus_`. (Purchased units are applied by script: see section 4,
+   Units.)
 2. Exact reload sequence after a battle (`main: Enter` -> `LoadState`) was read
    but not traced for every branch (`curScreen` values like `battle_card_1`).
-3. Whether `start_cw` / `start_gcw` (two-player hot seat) are reachable on PC
-   at all; no shell script calls them directly.
-4. Full AI purchase decision (`ai: CalculatePurchaseItem`, 170 instructions)
+3. Full AI purchase decision (`ai: CalculatePurchaseItem`, 170 instructions)
    and fleet-build trigger thresholds.
-5. Whether the "research" price (`cost[false] = 100`) can ever apply in GC.
-6. What `ifs_freeform_sides` changes for the fixed scenarios (it is pushed when
+4. Whether the "research" price (`cost[false] = 100`) can ever apply in GC.
+5. What `ifs_freeform_sides` changes for the fixed scenarios (it is pushed when
    `setupSides` is set).

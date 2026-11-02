@@ -242,7 +242,9 @@ impl Ctx<'_> {
             SetUpval => format!("{} := {ra}", self.upval(b)),
             SetTable => format!("{} := {}", self.index(&named(known, a), b), self.rk(c)),
             NewTable => {
-                let arr = (b & 7) << (b >> 3);
+                // Lua 5.0's fb2int: B is 9 bits, so the shift reaches 63.
+                // u128 holds the exact size (at most 7 << 63) without overflow.
+                let arr = u128::from(b & 7) << (b >> 3);
                 let hash = if c == 0 { 0 } else { 1u32 << (c - 1).min(30) };
                 format!("{ra} := {{}}  (array {arr}, hash {hash})")
             }
@@ -415,6 +417,20 @@ mod tests {
         assert!(text.contains("closure F0 f"), "{text}");
         assert!(text.contains("; function f [main/0]"), "{text}");
         assert!(text.contains("R0(x)"), "{text}");
+    }
+
+    #[test]
+    fn newtable_with_largest_size_field() {
+        use super::super::lua50::{Instr, OpCode};
+        // B = 511 shifted a u32 by 63, which panicked in debug builds.
+        let mut f = sample();
+        f.protos.clear();
+        f.code = vec![
+            Instr { op: OpCode::NewTable, a: 0, b: 511, c: 511 }.encode(),
+            Instr { op: OpCode::Return, a: 0, b: 1, c: 0 }.encode(),
+        ];
+        let text = disassemble(&f, &BTreeMap::new());
+        assert!(text.contains("(array 64563604257983430656, hash 1073741824)"), "{text}");
     }
 
     #[test]

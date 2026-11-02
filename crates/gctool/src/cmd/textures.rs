@@ -3,17 +3,24 @@
 //! Output naming (`<out>` defaults to `out/textures`):
 //!
 //! - `<name>.png`: best format ([`texture::choose_best`]), mip 0. `<name>` is
-//!   the texture NAME lowercased, with characters Windows forbids in file
-//!   names replaced by `_`. Models reference textures by this same name.
+//!   [`texture::file_stem`]: the texture NAME lowercased, with characters
+//!   Windows forbids in file names replaced by `_` and non-ASCII bytes
+//!   written as `~xx`. Models reference textures by this same name.
 //! - Cubemaps write one file per face, `<name>_face<i>.png`, in D3D face
 //!   order: +X, -X, +Y, -Y, +Z, -Z.
 //! - The volume texture writes its depth slices stacked top to bottom.
 //! - `--all-formats` adds `<name>__<format>[...].png` for every stored
 //!   format (the best one included); `--all-mips` adds `_mip<m>` files.
 //!
-//! All PNGs are 8-bit RGBA. Duplicate names (the same texture munged into
-//! several files or sub-levels) are decoded from their first occurrence in
-//! sorted file order only.
+//! All PNGs are 8-bit RGBA. Duplicates (the same texture munged into several
+//! files or sub-levels) are found by output file name, so two names that map
+//! to the same file count as duplicates rather than overwrite each other. Only
+//! the first occurrence in sorted file order that parses and decodes is
+//! written; one that fails leaves the next occurrence to be the kept one.
+//!
+//! The run exits with an error when anything failed: a file that is not
+//! UCFB, a truncated chunk list, or a texture that does not parse, decode or
+//! write.
 //!
 //! `<out>/manifest.csv` is always written, even with `--list`. It has one row
 //! per `tex_` occurrence (duplicates and failures included) in sorted file
@@ -25,8 +32,8 @@
 //! | `file` | output PNG stem (lowercased, sanitised); cubemaps add `_face<i>` |
 //! | `source_lvl` | `.lvl` path relative to `_lvl_pc` (or to the input), `/` separated |
 //! | `sublevel_hash` | FNV-1a hash of the `lvl_` sub-level, 8 hex digits, empty at top level |
-//! | `kept` | 1 for the first occurrence of a name (the one decoded), 0 for duplicates |
-//! | `duplicates` | on kept rows, how many other occurrences share the name |
+//! | `kept` | 1 for the occurrence that was written, 0 for duplicates and failures |
+//! | `duplicates` | on kept rows, how many other decodable occurrences share the file name |
 //! | `chosen_format` | format picked by `choose_best` |
 //! | `width`, `height`, `depth`, `mips`, `faces`, `kind` | of the chosen format |
 //! | `alpha` | `opaque`, `binary` (only 0 and 255) or `blended`, from mip 0 of the chosen format |
@@ -41,14 +48,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use swbf_assets::texture::{self, Format, Image, Kind, Texture, TextureFormat};
 use ucfb::Chunk;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// A .lvl file or a folder of them.
-    pub input: PathBuf,
+    /// A .lvl file or a folder of them [default: the install's _lvl_pc].
+    pub input: Option<PathBuf>,
     /// Output folder for PNGs and manifest.csv.
     #[arg(long, default_value = "out/textures")]
     pub out: PathBuf,
@@ -71,6 +78,8 @@ pub struct Args {
 struct Row {
     name: String,
     stem: String,
+    /// Dedupe key: the output stem before any cubemap `_face0` suffix.
+    key: String,
     source: String,
     sublevel: Option<u32>,
     kept: bool,
@@ -96,16 +105,20 @@ struct Totals {
     pngs: usize,
     by_chosen: BTreeMap<Format, usize>,
     by_stored: BTreeMap<Format, usize>,
+    /// Problems with whole files (not UCFB, truncated chunk lists).
+    file_errors: Vec<String>,
 }
 
 pub fn run(args: Args) -> Result<()> {
     let start = Instant::now();
-    let files = crate::lvl_files(&args.input)?;
-    let base = source_base(&args.input);
+    let input = crate::input_or_install(args.input.clone())?;
+    let files = crate::lvl_files(&input)?;
+    let base = source_base(&input);
     let filter = args.filter.as_deref().map(str::to_ascii_lowercase);
     std::fs::create_dir_all(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
 
     let mut rows: Vec<Row> = Vec::new();
+    // Dedupe key -> row index of the kept occurrence.
     let mut first: HashMap<String, usize> = HashMap::new();
     let mut totals = Totals { files: files.len(), ..Totals::default() };
 
@@ -115,11 +128,12 @@ pub fn run(args: Args) -> Result<()> {
         let root = match Chunk::root(&bytes) {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("skip {source}: {e}");
+                totals.file_errors.push(format!("{source}: {e}"));
                 continue;
             }
         };
-        let texes = swbf_assets::assets_of(root, b"tex_");
+        let (texes, walk_errors) = swbf_assets::assets_of(root, b"tex_");
+        totals.file_errors.extend(walk_errors.iter().map(|e| format!("{source}: {e}")));
         if !texes.is_empty() {
             totals.files_with_tex += 1;
         }
@@ -128,41 +142,69 @@ pub fn run(args: Args) -> Result<()> {
             let mut row = Row { source: source.clone(), sublevel, ..Row::default() };
             let parsed = Texture::parse(chunk);
             row.name = match &parsed {
-                Ok(t) => t.name.to_owned(),
-                Err(_) => swbf_assets::asset_name(chunk).unwrap_or("").to_owned(),
+                Ok(t) => t.name.clone().into_owned(),
+                Err(_) => swbf_assets::asset_name(chunk).unwrap_or_default().into_owned(),
             };
             if filter.as_ref().is_some_and(|f| !row.name.to_ascii_lowercase().contains(f)) {
                 continue;
             }
             totals.occurrences += 1;
-            row.stem = file_stem(&row.name);
-            let key = row.name.to_ascii_lowercase();
-            row.kept = match first.get(&key) {
-                Some(&i) => {
-                    rows[i].duplicates += 1;
-                    false
-                }
-                None => {
-                    first.insert(key, rows.len());
-                    true
+            row.stem = texture::file_stem(&row.name);
+            row.key = row.stem.clone();
+            let decoded = match parsed {
+                Ok(t) => match describe(&t, &mut row, &mut totals) {
+                    Ok(img) => Some((t, img)),
+                    Err(e) => {
+                        row.error = Some(format!("{e:#}"));
+                        None
+                    }
+                },
+                Err(e) => {
+                    row.error = Some(e.to_string());
+                    None
                 }
             };
-            match parsed {
-                Ok(t) => match describe(&t, &mut row, &mut totals) {
-                    Ok(img) if row.kept && !args.list => jobs.push(Job { row: rows.len(), tex: t, mip0: img }),
-                    Ok(_) => {}
-                    Err(e) => row.error = Some(format!("{e:#}")),
-                },
-                Err(e) => row.error = Some(e.to_string()),
+            // Only an occurrence that decodes can be the kept one; a failed
+            // one leaves the name free for a later, good copy.
+            if let Some((t, img)) = decoded {
+                match first.get(&row.key) {
+                    Some(&i) => {
+                        rows[i].duplicates += 1;
+                        if !rows[i].name.eq_ignore_ascii_case(&row.name) {
+                            eprintln!(
+                                "note: {:?} in {source} writes the same file as {:?} in {}; kept the first",
+                                row.name, rows[i].name, rows[i].source
+                            );
+                        }
+                    }
+                    None => {
+                        first.insert(row.key.clone(), rows.len());
+                        row.kept = true;
+                        if !args.list {
+                            jobs.push(Job { row: rows.len(), tex: t, mip0: img });
+                        }
+                    }
+                }
             }
             rows.push(row);
         }
         for (row, result) in export_all(jobs, &args) {
             match result {
                 Ok(n) => totals.pngs += n,
-                Err(e) => rows[row].error = Some(format!("{e:#}")),
+                Err(e) => {
+                    // Not written after all: let a later file supply it.
+                    let r = &mut rows[row];
+                    r.error = Some(format!("{e:#}"));
+                    r.kept = false;
+                    if first.get(&r.key) == Some(&row) {
+                        first.remove(&r.key);
+                    }
+                }
             }
         }
+    }
+    for e in &totals.file_errors {
+        eprintln!("FAIL {e}");
     }
     for r in rows.iter().filter(|r| r.error.is_some()) {
         eprintln!("FAIL {} in {}: {}", r.name, r.source, r.error.as_deref().unwrap_or(""));
@@ -173,7 +215,8 @@ pub fn run(args: Args) -> Result<()> {
     }
     let manifest = args.out.join("manifest.csv");
     write_manifest(&manifest, &rows)?;
-    print_summary(&rows, &totals, start, &manifest);
+    let failures = print_summary(&rows, &totals, start, &manifest);
+    ensure!(failures == 0, "{failures} failures");
     Ok(())
 }
 
@@ -238,7 +281,7 @@ fn export_all(jobs: Vec<Job<'_>>, args: &Args) -> Vec<(usize, Result<usize>)> {
 fn export(job: Job<'_>, args: &Args) -> Result<usize> {
     let t = &job.tex;
     let best = t.best().context("texture has no formats")?;
-    let stem = file_stem(t.name);
+    let stem = texture::file_stem(&t.name);
     let mut n = write_format(best, &args.out, &stem, args.all_mips, Some(job.mip0))?;
     if args.all_formats {
         for tf in &t.formats {
@@ -311,19 +354,6 @@ fn content_hash(tf: &TextureFormat<'_>) -> u64 {
         }
     }
     h
-}
-
-/// Lowercased texture name, safe as a file name on Windows.
-fn file_stem(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c.to_ascii_lowercase(),
-        })
-        .collect();
-    if s.is_empty() { "_unnamed".to_owned() } else { s }
 }
 
 /// Folder that manifest paths are relative to: the install's `_lvl_pc` if the
@@ -402,7 +432,8 @@ fn print_table(rows: &[Row]) {
     }
 }
 
-fn print_summary(rows: &[Row], t: &Totals, start: Instant, manifest: &Path) {
+/// Print the end-of-run report; returns the number of failures.
+fn print_summary(rows: &[Row], t: &Totals, start: Instant, manifest: &Path) -> usize {
     let unique = rows.iter().filter(|r| r.kept).count();
     let failures: Vec<&Row> = rows.iter().filter(|r| r.error.is_some()).collect();
     println!(
@@ -418,24 +449,21 @@ fn print_summary(rows: &[Row], t: &Totals, start: Instant, manifest: &Path) {
         |m: &BTreeMap<Format, usize>| m.iter().map(|(f, n)| format!("{f} {n}")).collect::<Vec<_>>().join(", ");
     println!("chosen format (all occurrences): {}", fmt_counts(&t.by_chosen));
     println!("stored formats (all occurrences): {}", fmt_counts(&t.by_stored));
-    println!("failures: {}", failures.len());
+    println!("failures: {}", failures.len() + t.file_errors.len());
+    for e in &t.file_errors {
+        println!("  {e}");
+    }
     for r in &failures {
         println!("  {} in {}: {}", r.name, r.source, r.error.as_deref().unwrap_or(""));
     }
     println!("manifest: {}", manifest.display());
     println!("wall time: {:.2}s", start.elapsed().as_secs_f64());
+    failures.len() + t.file_errors.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stems_are_lowercase_and_safe() {
-        assert_eq!(file_stem("Gal_Prp_Tatooine"), "gal_prp_tatooine");
-        assert_eq!(file_stem("a:b/c*d"), "a_b_c_d");
-        assert_eq!(file_stem(""), "_unnamed");
-    }
 
     #[test]
     fn csv_quotes_only_when_needed() {

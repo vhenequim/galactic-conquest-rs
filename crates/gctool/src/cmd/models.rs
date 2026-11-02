@@ -1,17 +1,24 @@
 //! `gctool models`: list, check and export models to glTF.
+//!
+//! Models are deduplicated by output file name ([`model::gltf::file_stem`]),
+//! so two names that map to the same file count as duplicates rather than
+//! overwrite each other. The first occurrence that exports is the kept one; a
+//! failed export leaves the name to a later copy. The run exits with an error
+//! when anything failed.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use swbf_assets::model::{self, Model, Skeleton, Transform, vbuf};
 use ucfb::Chunk;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// A .lvl file or a folder of them (sound/ and movies/ are skipped).
-    pub input: PathBuf,
+    /// A .lvl file or a folder of them (sound/ and movies/ are skipped)
+    /// [default: the install's _lvl_pc].
+    pub input: Option<PathBuf>,
     /// Output folder for .gltf/.bin (and preview .png) files.
     #[arg(long, default_value = "out/models")]
     pub out: PathBuf,
@@ -81,8 +88,10 @@ pub fn run(args: Args) -> Result<()> {
     let start = Instant::now();
     let filter = args.filter.as_deref().map(str::to_ascii_lowercase);
     let mut report = Report::default();
-    let mut seen = HashSet::new();
-    let files: Vec<PathBuf> = crate::lvl_files(&args.input)?.into_iter().filter(|p| !skipped(p)).collect();
+    // Output stems already written (or listed), with the model name.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let input = crate::input_or_install(args.input.clone())?;
+    let files: Vec<PathBuf> = crate::lvl_files(&input)?.into_iter().filter(|p| !skipped(p)).collect();
     if !args.list {
         std::fs::create_dir_all(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
     }
@@ -98,7 +107,7 @@ pub fn run(args: Args) -> Result<()> {
         report.files += 1;
         let mut skels = Skeletons::new();
         let mut modls = Vec::new();
-        swbf_assets::for_each_asset(root, &mut |c, lvl| {
+        let walk_errors = swbf_assets::for_each_asset(root, &mut |c, lvl| {
             if c.id == b"skel" {
                 match model::parse_skeleton(c) {
                     Ok(s) => {
@@ -110,8 +119,9 @@ pub fn run(args: Args) -> Result<()> {
                 modls.push((c, lvl));
             }
         });
+        report.failures.extend(walk_errors.iter().map(|e| format!("{}: {e}", path.display())));
         for (c, lvl) in modls {
-            let name = swbf_assets::asset_name(c).unwrap_or("").to_owned();
+            let name = swbf_assets::asset_name(c).unwrap_or_default().into_owned();
             if filter.as_ref().is_some_and(|f| !name.to_ascii_lowercase().contains(f)) {
                 continue;
             }
@@ -129,20 +139,32 @@ pub fn run(args: Args) -> Result<()> {
             if args.check {
                 check_model(&mut report.check, c, &m, skel);
             }
-            if !seen.insert(key) {
+            let stem = model::gltf::file_stem(&m.name);
+            if let Some(kept) = seen.get(&stem) {
+                if !kept.eq_ignore_ascii_case(&m.name) {
+                    eprintln!(
+                        "note: {:?} in {} writes the same file as {kept:?}; kept the first",
+                        m.name,
+                        path.display()
+                    );
+                }
                 report.duplicates += 1;
                 continue;
             }
             if args.list {
                 print_line(&m, skel);
             } else if let Err(e) = export(&args, &m, skel) {
+                // Not written: leave the name free for a later copy.
                 report.failures.push(format!("{} {name}: export: {e:#}", path.display()));
+                continue;
             } else {
                 report.exported += 1;
             }
+            seen.insert(stem, m.name.clone());
         }
     }
     print_report(&report, args.check, start.elapsed().as_secs_f64());
+    ensure!(report.failures.is_empty(), "{} failures", report.failures.len());
     Ok(())
 }
 

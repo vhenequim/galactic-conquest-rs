@@ -3,22 +3,25 @@
 //!
 //! For each script it writes `<name>.asm` (disassembly) and
 //! `<name>.tables.lua` (extracted literals) under `--out`, plus `<name>.luac`
-//! with `--raw`. Scripts that share a name across files are written once per
-//! distinct body; later duplicates get a `@<file stem>` suffix. A parse or
-//! validation failure is reported and counted, never fatal.
+//! with `--raw`. Scripts that share a name (compared as the case-insensitive
+//! file name) are written once per distinct body; later bodies get a
+//! `@<file stem>` suffix, plus `~2`, `~3`, ... when that is taken too, so no
+//! output overwrites another. A file that is not UCFB, a truncated chunk list
+//! or a script that fails to parse is reported and counted, and makes the run
+//! exit with an error once everything else is written.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use swbf_assets::script::{self, disasm, extract};
 use ucfb::Chunk;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// A .lvl file or a folder of them.
-    pub input: PathBuf,
+    /// A .lvl file or a folder of them [default: the install's _lvl_pc].
+    pub input: Option<PathBuf>,
     /// Output folder.
     #[arg(long, default_value = "out/scripts")]
     pub out: PathBuf,
@@ -48,26 +51,29 @@ struct Totals {
 
 pub fn run(a: Args) -> Result<()> {
     let started = Instant::now();
-    let files = crate::lvl_files(&a.input)?;
+    let input = crate::input_or_install(a.input.clone())?;
+    let files = crate::lvl_files(&input)?;
     let filter = a.filter.as_ref().map(|f| f.to_ascii_lowercase());
     if !a.list {
         std::fs::create_dir_all(&a.out).with_context(|| format!("creating {}", a.out.display()))?;
     }
     let mut t = Totals::default();
-    // Name -> list of (body hash, output stem) already written.
+    // Lowercased file-safe name -> list of (body hash, output stem) written.
     let mut seen: HashMap<String, Vec<(u64, String)>> = HashMap::new();
+    // Lowercased output stems already written (Windows ignores case).
+    let mut used: HashSet<String> = HashSet::new();
 
     for path in &files {
         let bytes = crate::read_file(path)?;
         let root = match Chunk::root(&bytes) {
             Ok(r) => r,
             Err(e) => {
-                // Not every .lvl in the install is a UCFB file we care about.
-                eprintln!("skip {}: {e}", path.display());
+                t.failures.push(format!("{}: {e}", path.display()));
                 continue;
             }
         };
-        let list = script::scripts(root);
+        let (list, walk_errors) = script::scripts(root);
+        t.failures.extend(walk_errors.iter().map(|e| format!("{}: {e}", path.display())));
         if list.is_empty() {
             continue;
         }
@@ -92,7 +98,7 @@ pub fn run(a: Args) -> Result<()> {
                     s.body.len(),
                     s.info,
                     status,
-                    rel(path, &a.input)
+                    rel(path, &input)
                 );
             }
             let chunk = match parsed {
@@ -110,18 +116,19 @@ pub fn run(a: Args) -> Result<()> {
             }
 
             let hash = fnv64(s.body);
-            let entries = seen.entry(s.name.to_owned()).or_default();
+            let base = sanitize(if s.name.is_empty() { "unnamed" } else { &s.name });
+            let entries = seen.entry(base.to_ascii_lowercase()).or_default();
             if entries.iter().any(|(h, _)| *h == hash) {
                 t.duplicates += 1;
                 continue;
             }
-            let base = sanitize(if s.name.is_empty() { "unnamed" } else { s.name });
-            let stem = if entries.is_empty() {
-                base
-            } else {
-                let file_stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                format!("{base}@{}", sanitize(&file_stem))
-            };
+            let file_stem = sanitize(&path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            let mut stem = if entries.is_empty() { base.clone() } else { format!("{base}@{file_stem}") };
+            let mut n = 2;
+            while !used.insert(stem.to_ascii_lowercase()) {
+                stem = format!("{base}@{file_stem}~{n}");
+                n += 1;
+            }
             entries.push((hash, stem.clone()));
 
             let ex = extract::extract(&chunk.main);
@@ -129,12 +136,12 @@ pub fn run(a: Args) -> Result<()> {
             let header = format!(
                 "-- {} from {}{}\n-- extracted literals (best effort; `--?` marks statements inside branches or loops)\n\n",
                 s.name,
-                rel(path, &a.input),
+                rel(path, &input),
                 s.sublevel.map(|h| format!(" (sub-level {h:08x})")).unwrap_or_default()
             );
             write(&a.out.join(format!("{stem}.tables.lua")), format!("{header}{}", ex.text).as_bytes())?;
             let asm = disasm::disassemble(&chunk.main, &ex.names);
-            let asm_header = format!("; {} from {}  ({} bytes)\n\n", s.name, rel(path, &a.input), s.body.len());
+            let asm_header = format!("; {} from {}  ({} bytes)\n\n", s.name, rel(path, &input), s.body.len());
             write(&a.out.join(format!("{stem}.asm")), format!("{asm_header}{asm}").as_bytes())?;
             if a.raw {
                 write(&a.out.join(format!("{stem}.luac")), s.body)?;
@@ -165,6 +172,7 @@ pub fn run(a: Args) -> Result<()> {
         eprintln!("  FAIL {f}");
     }
     eprintln!("took {:.1}s", started.elapsed().as_secs_f32());
+    ensure!(t.failures.is_empty(), "{} failures", t.failures.len());
     Ok(())
 }
 

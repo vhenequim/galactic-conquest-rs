@@ -34,6 +34,7 @@
 //! 8x2 or 2x8, which hold one block instead of two. Such bodies are accepted
 //! and the missing blocks repeat the stored ones (see [`Format::mip_size`]).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use ucfb::Chunk;
@@ -318,7 +319,8 @@ pub struct TextureFormat<'a> {
 /// A parsed `tex_`.
 #[derive(Clone, Debug)]
 pub struct Texture<'a> {
-    pub name: &'a str,
+    /// `NAME` as stored; non-UTF-8 names are read as Latin-1.
+    pub name: Cow<'a, str>,
     /// Formats in the order the file stores them (the munger's order).
     pub formats: Vec<TextureFormat<'a>>,
 }
@@ -332,6 +334,30 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// The file name stem the texture exporter writes a texture under, and that
+/// model materials reference: the name lowercased, with the characters
+/// Windows forbids in file names (and control characters) replaced by `_`,
+/// and each byte of a non-ASCII character written as `~xx` hex (so names that
+/// differ only outside ASCII stay distinct on case-insensitive file systems).
+/// An empty name becomes `_unnamed`.
+pub fn file_stem(name: &str) -> String {
+    let mut s = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => s.push('_'),
+            c if c.is_control() => s.push('_'),
+            c if c.is_ascii() => s.push(c.to_ascii_lowercase()),
+            c => {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).bytes() {
+                    s.push_str(&format!("~{b:02x}"));
+                }
+            }
+        }
+    }
+    if s.is_empty() { "_unnamed".to_owned() } else { s }
+}
+
 /// Size of mip `mip` of a `width x height x depth` texture.
 pub fn mip_dims(tf: &TextureFormat<'_>, mip: usize) -> (u32, u32, u32) {
     let shift = mip.min(31) as u32;
@@ -343,7 +369,7 @@ pub fn mip_dims(tf: &TextureFormat<'_>, mip: usize) -> (u32, u32, u32) {
 impl<'a> Texture<'a> {
     /// Parse a `tex_` chunk, validating structure and every body size.
     pub fn parse(tex: Chunk<'a>) -> Result<Self> {
-        let name = tex.child(b"NAME").ok_or(Error::Missing("NAME"))?.as_cstr();
+        let name = tex.child(b"NAME").ok_or(Error::Missing("NAME"))?.as_cstr_lossy();
         let info = tex.child(b"INFO").ok_or(Error::Missing("INFO"))?;
         let mut r = info.reader();
         let count = r.u32()? as usize;
@@ -492,12 +518,36 @@ pub fn decode(tf: &TextureFormat<'_>, face: usize, mip: usize) -> Result<Image> 
         mips: usize::from(tf.mip_count),
     })?;
     let (w, h, d) = mip_dims(tf, mip);
-    let rgba = decode_pixels(tf.format, w, h * d, body).map_err(|e| match e {
+    let size_err = |e| match e {
         Error::DataSize { expected, actual, .. } => {
             Error::DataSize { format: tf.format, face, mip, width: w, height: h, depth: d, expected, actual }
         }
         e => e,
-    })?;
+    };
+    if d == 1 {
+        let rgba = decode_pixels(tf.format, w, h, body).map_err(size_err)?;
+        return Ok(Image { width: w, height: h, rgba });
+    }
+    // Volume mips store each depth slice on its own (block formats never
+    // share a 4x4 block between slices), so decode them one at a time.
+    let (exact, short) = tf.format.mip_size(w, h, 1).ok_or(Error::Unsupported(tf.format))?;
+    let slice = if body.len() == exact * d as usize { exact } else { short };
+    if slice == 0 || body.len() != slice * d as usize {
+        return Err(Error::DataSize {
+            format: tf.format,
+            face,
+            mip,
+            width: w,
+            height: h,
+            depth: d,
+            expected: exact * d as usize,
+            actual: body.len(),
+        });
+    }
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * d as usize * 4);
+    for s in body.chunks_exact(slice) {
+        rgba.extend(decode_pixels(tf.format, w, h, s).map_err(size_err)?);
+    }
     Ok(Image { width: w, height: h * d, rgba })
 }
 
@@ -509,6 +559,10 @@ pub fn decode_pixels(format: Format, width: u32, height: u32, data: &[u8]) -> Re
     let size_err =
         |expected| Error::DataSize { format, face: 0, mip: 0, width, height, depth: 1, expected, actual: data.len() };
     let (exact, short) = format.mip_size(width, height, 1).ok_or(Error::Unsupported(format))?;
+    if width == 0 || height == 0 {
+        // An empty image; also keeps the bytes-per-pixel division below safe.
+        return if data.is_empty() { Ok(Vec::new()) } else { Err(size_err(0)) };
+    }
     let (w, h) = (width as usize, height as usize);
     let mut out = vec![0u8; w * h * 4];
 
@@ -543,7 +597,7 @@ pub fn decode_pixels(format: Format, width: u32, height: u32, data: &[u8]) -> Re
     if data.len() != exact {
         return Err(size_err(exact));
     }
-    let bpp = exact / (w * h);
+    let bpp = format.pixel_bytes().ok_or(Error::Unsupported(format))?;
     for (src, dst) in data.chunks_exact(bpp).zip(out.as_chunks_mut::<4>().0) {
         *dst = decode_pixel(format, src);
     }
@@ -815,6 +869,60 @@ mod tests {
         assert!(matches!(decode_pixels(Format::L8, 2, 2, &[0; 3]), Err(Error::DataSize { expected: 4, .. })));
         assert!(matches!(decode_pixels(Format::Dxt1, 8, 8, &[0; 24]), Err(Error::DataSize { expected: 32, .. })));
         assert!(matches!(decode_pixels(Format::Unknown(99), 1, 1, &[0]), Err(Error::Unsupported(_))));
+    }
+
+    #[test]
+    fn zero_size_images_do_not_panic() {
+        assert_eq!(decode_pixels(Format::L8, 0, 4, &[]).unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_pixels(Format::A8R8G8B8, 4, 0, &[]).unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_pixels(Format::Dxt1, 0, 0, &[]).unwrap(), Vec::<u8>::new());
+        assert!(matches!(decode_pixels(Format::L8, 0, 4, &[1]), Err(Error::DataSize { .. })));
+    }
+
+    fn volume(format: Format, w: u16, h: u16, d: u16, body: &[u8]) -> TextureFormat<'_> {
+        TextureFormat {
+            format,
+            width: w,
+            height: h,
+            depth: d,
+            mip_count: 1,
+            kind: Kind::Volume,
+            raw_type: 3,
+            faces: vec![vec![body]],
+        }
+    }
+
+    #[test]
+    fn volume_slices_decode_separately() {
+        // DXT1 4x2x2: one block per slice. Decoded as one 4x4 image this
+        // wanted a single block and failed.
+        let mut body = vec![0xff, 0xff, 0, 0, 0, 0, 0, 0]; // white
+        body.extend([0, 0, 0, 0, 0, 0, 0, 0]); // black (3-colour mode, index 0)
+        let img = decode(&volume(Format::Dxt1, 4, 2, 2, &body), 0, 0).unwrap();
+        assert_eq!((img.width, img.height), (4, 4));
+        let (top, bottom) = img.rgba.split_at(4 * 2 * 4);
+        assert!(top.iter().all(|&v| v == 255), "{top:?}");
+        assert!(bottom.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]), "{bottom:?}");
+        // Uncompressed slices stack top to bottom.
+        let img = decode(&volume(Format::L8, 2, 1, 3, &[1, 2, 3, 4, 5, 6]), 0, 0).unwrap();
+        assert_eq!((img.width, img.height), (2, 3));
+        assert_eq!(img.rgba.iter().step_by(4).copied().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+        // A body that is not a whole number of slices is a size error.
+        assert!(matches!(
+            decode(&volume(Format::Dxt1, 4, 2, 2, &body[..12]), 0, 0),
+            Err(Error::DataSize { expected: 16, actual: 12, .. })
+        ));
+    }
+
+    #[test]
+    fn file_stems_are_lowercase_and_safe() {
+        assert_eq!(file_stem("Gal_Prp_Tatooine"), "gal_prp_tatooine");
+        assert_eq!(file_stem("a:b/c*d"), "a_b_c_d");
+        assert_eq!(file_stem("probe droid"), "probe droid");
+        assert_eq!(file_stem(""), "_unnamed");
+        // Latin-1 names read from non-UTF-8 bytes stay distinct.
+        assert_eq!(file_stem("\u{e9}t\u{e9}"), "~c3~a9t~c3~a9");
+        assert_ne!(file_stem("\u{e9}"), file_stem("\u{e0}"));
     }
 
     #[test]

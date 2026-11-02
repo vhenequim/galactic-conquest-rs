@@ -333,7 +333,7 @@ pub fn parse_model(modl: Chunk<'_>) -> Result<Model> {
     for c in modl.children() {
         let c = c?;
         match &c.id.0 {
-            b"NAME" => m.name = c.as_cstr().to_owned(),
+            b"NAME" => m.name = c.as_cstr_lossy().into_owned(),
             b"NODE" => m.node = c.as_cstr().to_owned(),
             b"INFO" => {
                 let mut r = c.reader();
@@ -581,7 +581,7 @@ pub fn parse_lod_group(gmod: Chunk<'_>) -> Result<LodGroup> {
     for c in gmod.children() {
         let c = c?;
         if c.id == b"NAME" {
-            g.name = c.as_cstr().to_owned();
+            g.name = c.as_cstr_lossy().into_owned();
         } else if c.id.0[..3] == *b"LOD" && c.id.0[3].is_ascii_digit() {
             let (name, rest) = cstr_prefix(c.data);
             let value = rest.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));

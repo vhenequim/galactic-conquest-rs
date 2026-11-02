@@ -36,6 +36,24 @@ fn main() -> Result<()> {
     }
 }
 
+/// The input path a command works on: the one given, or else the `_lvl_pc`
+/// folder of the install found by [`swbf_assets::install::find`] (`SWBF2_DIR`
+/// or the default Steam location).
+pub fn input_or_install(input: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = input {
+        return Ok(p);
+    }
+    let root = swbf_assets::install::find().with_context(|| {
+        format!(
+            "no input given and no install found; pass a .lvl file or folder, or set {} to the folder that holds GameData",
+            swbf_assets::install::ENV_VAR
+        )
+    })?;
+    let dir = swbf_assets::install::lvl_dir(&root);
+    eprintln!("input: {}", dir.display());
+    Ok(dir)
+}
+
 /// Read a whole munged file.
 pub fn read_file(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("reading {}", path.display()))

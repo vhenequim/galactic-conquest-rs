@@ -123,9 +123,27 @@ impl<'a> Chunk<'a> {
     }
 
     /// The payload as a NUL-terminated string (used by `NAME`, `TYPE`, ...).
+    /// Returns "" when the bytes are not UTF-8; see [`Chunk::as_cstr_lossy`].
     pub fn as_cstr(&self) -> &'a str {
+        std::str::from_utf8(self.cstr_bytes()).unwrap_or("")
+    }
+
+    /// The payload bytes before the first NUL.
+    pub fn cstr_bytes(&self) -> &'a [u8] {
         let end = self.data.iter().position(|&b| b == 0).unwrap_or(self.data.len());
-        std::str::from_utf8(&self.data[..end]).unwrap_or("")
+        &self.data[..end]
+    }
+
+    /// The payload as a NUL-terminated string that never comes back empty
+    /// for non-empty bytes: UTF-8 when valid, otherwise Latin-1 (one char per
+    /// byte). Latin-1 rather than U+FFFD replacement keeps names that differ
+    /// only in their non-UTF-8 bytes distinct.
+    pub fn as_cstr_lossy(&self) -> std::borrow::Cow<'a, str> {
+        let bytes = self.cstr_bytes();
+        match std::str::from_utf8(bytes) {
+            Ok(s) => std::borrow::Cow::Borrowed(s),
+            Err(_) => std::borrow::Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect()),
+        }
     }
 
     pub fn reader(&self) -> Reader<'a> {
@@ -252,6 +270,19 @@ mod tests {
         file[4..8].copy_from_slice(&root_size.to_le_bytes());
         let root = Chunk::root(&file).unwrap();
         assert!(matches!(root.children().next(), Some(Err(Error::Truncated { .. }))));
+    }
+
+    #[test]
+    fn lossy_cstr_keeps_non_utf8_names() {
+        let a = chunk(b"NAME", b"\xe9t\xe9\0");
+        let b = chunk(b"NAME", b"\xe0\0");
+        let a = ChunkIter::new(&a, 0).next().unwrap().unwrap();
+        let b = ChunkIter::new(&b, 0).next().unwrap().unwrap();
+        assert_eq!(a.as_cstr(), "");
+        assert_eq!(a.as_cstr_lossy(), "\u{e9}t\u{e9}");
+        assert_eq!(b.as_cstr_lossy(), "\u{e0}");
+        let c = chunk(b"NAME", b"plain\0junk");
+        assert_eq!(ChunkIter::new(&c, 0).next().unwrap().unwrap().as_cstr_lossy(), "plain");
     }
 
     #[test]

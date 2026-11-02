@@ -14,10 +14,15 @@ No game files are included in this repository, and none may be committed.
 
 ## Using gctool
 
-The tool finds the Steam install automatically, or reads `SWBF2_DIR` (the folder
-that holds `GameData`). Extracted files go under `out/`, which git ignores.
+`textures`, `scripts` and `models` take a `.lvl` file or a folder of them. Without
+one they read the whole `GameData/data/_lvl_pc` folder of your install, found
+through `SWBF2_DIR` (the folder that holds `GameData`) or else the default Steam
+location. `tree` and `stats` always need a file. Extracted files go under `out/`,
+which git ignores. A command exits with an error if any file or asset failed;
+the failures are listed at the end of its report.
 
 ```bash
+cargo run --release -p gctool -- textures        # every texture in the install
 cargo run -p gctool -- tree "<install>/GameData/data/_lvl_pc/gal/gal1.lvl" --depth 3
 cargo run -p gctool -- textures "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
 cargo run -p gctool -- scripts "<install>/GameData/data/_lvl_pc/shell.lvl" --filter freeform
