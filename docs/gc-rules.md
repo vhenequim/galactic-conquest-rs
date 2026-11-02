@@ -403,36 +403,177 @@ drops out of that count.
 
 ## 9. AI (`ifs_freeform_ai`)
 
+Read in full from `out/scripts/ifs_freeform_ai.asm` (all 17 functions) and
+the screens it hands over to. Ported in `gc_core::ai` (see the end of this
+section).
+
 Tuning constants (main chunk): `turncount = 5`, `fleetscore = 15`,
 `enemyvaluescale = 0.5`, `threatscale = 0.5`, `aggression = 1`,
-`autoaccept = true`. **C**
+`autoaccept = true`, `showvalues = false` (debug display of the weights,
+`DrawPlanetWeights`), `displayTime = 0`. **C** Constants written into the
+functions themselves: `0.2` and `2` (exponents), `0.75` (build reserve),
+`100` and `40` (purchase scales), `2^(i - 4)` (recent battles). **C**
 
-`ai: CalculateWeights(team)`: **C**
+### When the AI plays
 
-* Base value of an owned planet `p`:
-  `0.5 * (victory + turn * turncount) + 0.5 * (defeat - fleetscore)`.
-* If a fleet sits there: `0.5 * (spaceVictory + fleetscore * enemyvaluescale + v) + 0.5 * (spaceDefeat - fleetscore)`.
-* Planets in `recentPlanets` at position `i` are scaled by `2^(i - 4)`.
-* Only positive values (`value > 0`) spread to neighbours, through the
-  precomputed `weightScale` (from `SpreadWeightFromPlanet`, halving per lane),
-  into `defenseValue[node][side]`. `side` is whether the node's fleet, or if it
-  has none its owner, is the AI's team; a contested node (`planetFleet == 0`)
-  counts as enemy. Team-0 planets get no base term but still get the fleet term.
-* Then every fleet, the AI's own included, adds
-  `threatscale * defenseValue[node][not side]` around it (scaled by
-  `weightScale`) into `defenseValue[n][side]`, where `side` is true for the AI's
-  own fleets and false for enemy or contested ones. So an enemy fleet raises
-  enemy-side value around itself in proportion to the AI's own value at its
-  node. All threat terms are computed before any is added ([109]-[154]).
-* Final `planetValue[node] = defense[enemy] * aggression + defense[own] * (1 - aggression)`;
-  with `aggression = 1` only enemy-held value counts.
+* `main: NextTurn` pushes `ifs_freeform_ai` when the new active team has no
+  controller (`joystick` nil), else `ifs_freeform_fleet`. **C**
+* `main: Enter` calls `ai: Init` on every entry ([215]-[217]): it fills
+  `weightScale[node] = SpreadWeightFromPlanet(node, 1)` for every node of
+  `planetDestination`. When the shell is entered with a saved state and no
+  saved battle or result screen applies, it pushes `ifs_freeform_ai` again
+  for an AI team ([203]-[212]), so a game loaded during the AI's half-turn
+  restarts that half-turn. **C**
 
-Moves are a weighted random pick with weight `2^(0.2 * (value[to] - value[from]))`
-(`ai: CalculateMoveFleet`); fleet builds and unit/bonus purchases are also
-weighted random picks (`CalculateBuildFleet`, `CalculatePurchaseItem`, unit
-weight divided by `ifs_purchase_unit_cost`). **C** for the formulas shown,
-**I** for how the purchase weights are combined. Note: `CalculateWeights`
-writes the global `fleet` (an undeclared local in the original source). **C**
+### One half-turn (`ai: Enter` and the `Update` chain) **C**
+
+`Enter` runs `CalculateWeights(playerTeam)` once and sets
+`this.Update = CalculatePurchaseItem`. Every `Calculate*` step first points
+`Update` at the next step, then calls `self:Update(dt)` at its end, so the
+three decisions are all taken in the first frame, from the same weights,
+each exactly once per `Enter`:
+
+1. `CalculatePurchaseItem`: at most one purchase, then `CalculateBuildFleet`.
+2. `CalculateBuildFleet`: either `UpdateBuildFleet` (after `displayTime` 2 s
+   it calls `ifs_freeform_fleet:BuildFleet(team, planet)`, waits 1 s, then
+   `CalculateMoveFleet`) or straight to `CalculateMoveFleet`.
+3. `CalculateMoveFleet`: either `UpdateMoveFleet` (after 2 s
+   `main: MoveFleet`, then 1 s with `autoaccept`, else until
+   `Input_Accept` sets `displayTime = 0`; then it pushes
+   `ifs_freeform_battle` if `planetTeam[next]` is the enemy or
+   `planetFleet[next] == 0`, else `ifs_freeform_summary`), or `UpdateDone`,
+   which pushes the summary.
+4. `summary: Enter` calls `main: NextTurn` at once when `joystick` is nil.
+
+So per half-turn: one purchase (if anything is affordable), at most one new
+fleet, at most one move, and the turn ends. The build and the move read the
+credits and fleets as left by the earlier steps, but `planetValue` from
+`Enter`.
+
+### Weights (`CalculateWeights(team)`, `SpreadWeightFromPlanet`) **C**
+
+* `SpreadWeightFromPlanet(start, 1)` walks a FIFO queue and keeps the best
+  weight per node, halving per lane: `weightScale[a][b] = 2^-distance(a, b)`.
+* Pass over `pairs(planetTeam)` (planets only). Base value of an owned
+  planet `p` (owner `> 0`): `0.5 * (victory + turn * turncount) + 0.5 * (defeat - fleetscore)`,
+  e.g. 40 for Coruscant (60/20/3), 85 for a base (100/35/10). Its side is
+  "own" when `planetTeam[p] == team`. A neutral base gets no base term.
+* A fleet on `p` (any value of `planetFleet[p]`, 0 included) replaces it
+  with `0.5 * (spaceVictory + fleetscore * enemyvaluescale + v) + 0.5 * (spaceDefeat - fleetscore)`
+  (`16.25 + v / 2` with the GC numbers) and the side becomes "own" only when
+  `planetFleet[p] == team` (contested counts as enemy).
+* A planet at position `i` of `recentPlanets` (1 = newest; first match
+  only) is scaled by `2^(i - 4)`: 1/8, 1/4, 1/2. Recent battlegrounds are
+  worth less.
+* Only positive values spread: `defenseValue[n][side] += value * weightScale[p][n]`
+  for every node `n`.
+* Then every fleet, on any node, the AI's own included: `side` is whether
+  it is the team's fleet (contested: enemy); `threat = threatscale * defenseValue[node][not side]`,
+  all computed before any is added ([109]-[131]), then
+  `defenseValue[n][side] += threat * weightScale[node][n]`. A fleet on a
+  deep-space node acts only through this step.
+* `planetValue[n] = defenseValue[n][false] * aggression + defenseValue[n][true] * (1 - aggression)`;
+  with `aggression = 1` only enemy-side value counts: the AI is drawn
+  towards valuable enemy planets and enemy fleets that sit near its own
+  value.
+* `CalculateWeights` writes the global `fleet` (an undeclared local in the
+  original source).
+
+### Purchase (`CalculatePurchaseItem`, `PurchaseUnit`, `PurchaseTech`)
+
+* `funds = teamResources[playerTeam]`. **C**
+* Unit scale `= 100 +` the cost of every unit class the opponent owns
+  (`pairs(ifs_purchase_unit_owned[3 - team])`, true entries). Every class of
+  `ifs_purchase_unit_types` the team does not own with `cost <= funds` gets
+  weight `scale / cost` (assault 1.0 against an opponent with only the free
+  classes). **C**
+* Only if one of the team's three slots is empty (`using == 0`): tech
+  scale `= 40 +` the apply cost (`cost[true]`) of every card in the
+  opponent's slots; every card with `cost[cards[team][i]] <= funds` gets
+  weight `scale / price` (adrenaline 2.0 against empty enemy slots). A
+  card may be bought while the same card is already slotted. **C**
+* The draw is `r = math.random() * S` where `S` is the sum of the **unit**
+  weights only: the card weights are added to another register (`R9`,
+  [142]) than the total the draw uses (`R3`, [149]). The candidates are then
+  walked with `pairs` and the first for which `r - weight` (accumulated)
+  drops to `<= 0` is bought. **C** Consequences:
+  * Exactly one item is bought whenever any is affordable (the sum of all
+    weights is at least `S > r`). **C**
+  * With no affordable unit, `r = 0` and the first card of the walk is
+    bought. **C**
+  * The table is keyed by fresh closures, so the `pairs` order follows
+    their memory addresses: not knowable, and new on every call. Whether a
+    card or a unit is bought depends on that order. **I** (the engine draws
+    a uniformly random order).
+* `PurchaseUnit(team, type)`: `owned = true`, `SpendResources(cost)`.
+  `PurchaseTech(team, i)`: if the card is not researched, it is researched
+  for `cost[false]` and **not** slotted; otherwise it goes into the first
+  empty slot for `cost[true]`. **C**
+
+### Fleet build (`CalculateBuildFleet`, `UpdateBuildFleet`) **C**
+
+* Price from `ifs_freeform_fleet:UpdateFleetCost` (section 4). No build if
+  it is nil (list exhausted) or above `funds`.
+* Candidates: own planets with `planetFleet[p]` nil. The AI never builds
+  under an enemy fleet.
+* Pressure `c[p] = 1 + sum over fleets (+1 for enemy or contested, -1 for
+  own) * weightScale[fleetNode][p]`; weight `2^(0.2 * planetValue[p] + 2 * c[p])`.
+* Draw `r = random() * total * funds / (funds - 0.75 * cost)` (just
+  `total` when the fleet is free); no build when `r` passes the total. So a
+  fleet is built with probability `1 - 0.75 * cost / funds`, always when it
+  is free (the first fleet). **C** (formula), **I** (arithmetic)
+
+### Move (`CalculateMoveFleet`, `UpdateMoveFleet`) **C**
+
+* Candidates: every node with `planetFleet == playerTeam` (the new fleet
+  included; not contested ones), every neighbour with
+  `planetFleet ~= playerTeam` (which lets a contested neighbour through;
+  `fleet: IsValidMove` would refuse it), weight
+  `2^(0.2 * (planetValue[to] - planetValue[from]))`.
+* `r = random() * total`: a move is **always** made when one exists, a bad
+  one only less often. The AI has no "hold" option; it ends its turn
+  without moving only when it has no fleet or every lane is blocked by its
+  own fleets. **C** (code), **I** (wording)
+* It never backs out of a battle: `battle: Enter` sets
+  `allowBack = joystick and ScriptCB_IsScreenInStack("ifs_freeform_fleet")`,
+  nil for the AI, and names the accept button "next". Its bonus card is
+  drawn in `battle_card: Enter` (section 4). The battle and result screens
+  only advance on their own (`displayTimer = 5`) in `soakMode`. **C**
+
+### The human's suggested move
+
+`fleet: SelectFleet` sets the cursor's default destination with
+`fleet: GetSuggestedMove`: `CalculateWeights` for the human's team, then a
+random pick among neighbours without the team's own fleet with weight
+`2^(planetValue[to] - planetValue[from])` (no `0.2` factor). **C** It only
+moves the cursor and is not part of the AI.
+
+### Port (`gc_core::ai`)
+
+`next_action` plans the half-turn on its first call in the Command phase
+(`plan_half_turn`: weights, purchase, build, move, on the state left by
+each step) and returns it one action at a time: `BuyUnit` / `SlotBonus` /
+`ResearchBonus`, `BuildFleet`, then `MoveFleet` or `EndTurn`; then
+`StartBattle`, `AutoResolve` and `EndTurn`. The rest of the plan is kept in
+the state's RNG word with a check on the state, so it survives a save and
+load. Differences, all documented in the module: `f64` instead of 32-bit
+floats and the engine's RNG instead of `rand()`; the purchase walk order is
+a random shuffle; moves into contested nodes are left out (the rules refuse
+them); the screen timers are not modelled.
+
+Measured with the fixture rules and auto-resolved battles
+(`cargo test --release -p gc-core --test ai_soak -- --ignored --nocapture`):
+
+* AI against AI, 500 games over the six scenarios and six custom variants:
+  every game ended. Half-turns: median 428, 90th percentile 1794, maximum
+  5053. Battles per game: median 236, maximum 2747. Wins: team 1 227,
+  team 2 273. Two equal AIs with coin-flip battles trade planets back and
+  forth, and the planet rule also needs the loser to have no fleet after a
+  battle (section 7), hence the long tail. Turn-limit games end at their
+  limit and team 2, which plays the last half-turn before the check, won
+  34 of 41 of them; base capture ended within 125 half-turns.
+* AI against a player choosing uniformly random legal actions, 200 games,
+  sides alternating: the AI won 198 (99.0 %).
 
 ## 10. Other findings
 
@@ -450,8 +591,11 @@ writes the global `fleet` (an undeclared local in the original source). **C**
    Units.)
 2. Exact reload sequence after a battle (`main: Enter` -> `LoadState`) was read
    but not traced for every branch (`curScreen` values like `battle_card_1`).
-3. Full AI purchase decision (`ai: CalculatePurchaseItem`, 170 instructions)
-   and fleet-build trigger thresholds.
+3. Answered (section 9): the AI buys exactly one item per half-turn when
+   anything is affordable, drawing over the unit weights only, and builds
+   a fleet with probability `1 - 0.75 * cost / credits`. Still open: the
+   `pairs` order of the purchase table (closure addresses), which decides
+   between cards and units; the port draws a random order.
 4. Whether the "research" price (`cost[false] = 100`) can ever apply in GC.
 5. What `ifs_freeform_sides` changes for the fixed scenarios (it is pushed when
    `setupSides` is set).
