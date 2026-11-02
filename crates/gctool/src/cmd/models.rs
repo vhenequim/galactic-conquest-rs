@@ -152,7 +152,8 @@ type Skeletons = HashMap<(Option<u32>, String), Skeleton>;
 /// low-detail variants (`fooLOWD`, `foo_low1`) that ship without one, the
 /// full model's.
 fn find_skeleton<'a>(skels: &'a Skeletons, lvl: Option<u32>, key: &str) -> Option<&'a Skeleton> {
-    let lookup = |k: &str| skels.get(&(lvl, k.to_owned())).or_else(|| skels.iter().find(|(e, _)| e.1 == k).map(|(_, v)| v));
+    let lookup =
+        |k: &str| skels.get(&(lvl, k.to_owned())).or_else(|| skels.iter().find(|(e, _)| e.1 == k).map(|(_, v)| v));
     lookup(key).or_else(|| {
         let base = key.strip_suffix("lowd").or_else(|| {
             let (head, tail) = key.rsplit_once("_low")?;
@@ -313,7 +314,8 @@ fn check_model(c: &mut Check, modl: Chunk<'_>, m: &Model, skel: Option<&Skeleton
         let mut transposed = k.clone();
         for n in &mut transposed.nodes {
             let r = n.transform.rotation;
-            n.transform = Transform { rotation: std::array::from_fn(|i| std::array::from_fn(|j| r[j][i])), ..n.transform };
+            n.transform =
+                Transform { rotation: std::array::from_fn(|i| std::array::from_fn(|j| r[j][i])), ..n.transform };
         }
         c.bounds_tested += 1;
         let fits: [bool; 2] = [k, &transposed].map(|s| m.bounds.contains(&m.posed_bounds(Some(s)), tol));
@@ -322,10 +324,8 @@ fn check_model(c: &mut Check, modl: Chunk<'_>, m: &Model, skel: Option<&Skeleton
         }
         if !fits[0] && c.bounds_misfits.len() < 15 {
             let b = m.posed_bounds(Some(k));
-            c.bounds_misfits.push(format!(
-                "{} posed {:?}..{:?} info {:?}..{:?}",
-                m.name, b.min, b.max, m.bounds.min, m.bounds.max
-            ));
+            c.bounds_misfits
+                .push(format!("{} posed {:?}..{:?} info {:?}..{:?}", m.name, b.min, b.max, m.bounds.min, m.bounds.max));
         }
     }
 }
@@ -381,12 +381,7 @@ fn print_report(r: &Report, check: bool, secs: f64) {
         println!(
             "  compressed vs uncompressed ({} segments): pos err {:.5} of box ({} vertices > 0.1%), \
              normal err {:.4}, uv err {:.5} ({} UVs beyond +-16 skipped)",
-            c.compared_segments,
-            c.max_pos_err,
-            c.pos_over,
-            c.max_normal_err,
-            c.max_uv_err,
-            c.uv_out_of_range
+            c.compared_segments, c.max_pos_err, c.pos_over, c.max_normal_err, c.max_uv_err, c.uv_out_of_range
         );
         println!("  segments outside their BBOX: {}", c.bbox_misfits);
         println!(

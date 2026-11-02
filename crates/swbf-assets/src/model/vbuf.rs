@@ -295,7 +295,8 @@ mod tests {
         v.extend([0x10, 0x20, 0x30, 0x40]); // color BGRA
         v.extend(1024i16.to_le_bytes());
         v.extend((-2048i16).to_le_bytes());
-        let flags = POSITION | NORMAL | COLOR | TEXCOORD | POSITION_COMPRESSED | NORMAL_COMPRESSED | TEXCOORD_COMPRESSED;
+        let flags =
+            POSITION | NORMAL | COLOR | TEXCOORD | POSITION_COMPRESSED | NORMAL_COMPRESSED | TEXCOORD_COMPRESSED;
         let data = vbuf(flags, 20, &[&v]);
         let out = decode(&data, &bx).unwrap();
         assert_eq!(out.positions, vec![[2.0, 0.0, 0.0]]);

@@ -26,10 +26,12 @@ pub fn to_gltf_space(p: [f32; 3]) -> [f32; 3] {
 
 /// A file name stem for a model: lowercased, unsafe characters replaced.
 pub fn file_stem(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '_' })
-        .collect();
+    let s: String =
+        name.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '_' }
+            })
+            .collect();
     if s.is_empty() { "unnamed".to_owned() } else { s }
 }
 
@@ -346,8 +348,11 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
         }
         m.push('}');
         materials.push(m);
-        let prim =
-            format!("{{\"attributes\":{{{}}},\"indices\":{idx},\"material\":{},\"mode\":4}}", attrs.join(","), materials.len() - 1);
+        let prim = format!(
+            "{{\"attributes\":{{{}}},\"indices\":{idx},\"material\":{},\"mode\":4}}",
+            attrs.join(","),
+            materials.len() - 1
+        );
         match groups.iter_mut().find(|g| g.0 == attach) {
             Some(g) => g.1.push(prim),
             None => groups.push((attach, vec![prim])),
@@ -408,7 +413,8 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
     let _ = write!(j, "\"meshes\":[{}],", meshes.join(","));
     let _ = write!(j, "\"materials\":[{}],", materials.join(","));
     if !textures.is_empty() {
-        let images: Vec<String> = textures.iter().map(|t| format!("{{\"uri\":{}}}", json_str(&texture_uri(t)))).collect();
+        let images: Vec<String> =
+            textures.iter().map(|t| format!("{{\"uri\":{}}}", json_str(&texture_uri(t)))).collect();
         let tex: Vec<String> = (0..textures.len()).map(|i| format!("{{\"source\":{i},\"sampler\":0}}")).collect();
         let _ = write!(j, "\"images\":[{}],\"textures\":[{}],", images.join(","), tex.join(","));
         j.push_str("\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],");
@@ -425,7 +431,12 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
                 s.push_str(",\"normalized\":true");
             }
             if !a.min.is_empty() {
-                let _ = write!(s, ",\"min\":{},\"max\":{}", json_nums(a.min.iter().copied()), json_nums(a.max.iter().copied()));
+                let _ = write!(
+                    s,
+                    ",\"min\":{},\"max\":{}",
+                    json_nums(a.min.iter().copied()),
+                    json_nums(a.max.iter().copied())
+                );
             }
             s.push('}');
             s
@@ -435,7 +446,9 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
     let views: Vec<String> = buf
         .views
         .iter()
-        .map(|v| format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":{}}}", v.offset, v.length, v.target))
+        .map(|v| {
+            format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":{}}}", v.offset, v.length, v.target)
+        })
         .collect();
     let _ = write!(j, "\"bufferViews\":[{}],", views.join(","));
     let _ = write!(j, "\"buffers\":[{{\"byteLength\":{},\"uri\":{}}}]}}", buf.bin.len(), json_str(bin_uri));
@@ -449,7 +462,10 @@ mod tests {
 
     fn tri_model() -> Model {
         let seg = Segment {
-            material: Material { textures: ["Some Tex".into(), String::new(), String::new(), String::new()], ..Default::default() },
+            material: Material {
+                textures: ["Some Tex".into(), String::new(), String::new(), String::new()],
+                ..Default::default()
+            },
             node: Some("child".into()),
             positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]],
             normals: vec![[0.0, 0.0, 1.0]; 3],
@@ -465,7 +481,12 @@ mod tests {
         let skel = Skeleton {
             model: "tri".into(),
             nodes: vec![
-                SkelNode { name: "root".into(), parent: None, parent_name: String::new(), transform: Transform::IDENTITY },
+                SkelNode {
+                    name: "root".into(),
+                    parent: None,
+                    parent_name: String::new(),
+                    transform: Transform::IDENTITY,
+                },
                 SkelNode {
                     name: "child".into(),
                     parent: Some(0),

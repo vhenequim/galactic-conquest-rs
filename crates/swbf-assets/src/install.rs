@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 /// Environment variable that overrides install discovery.
 pub const ENV_VAR: &str = "SWBF2_DIR";
 
-const STEAM_DEFAULT: &str =
-    r"C:\Program Files (x86)\Steam\steamapps\common\Star Wars Battlefront II Classic";
+const STEAM_DEFAULT: &str = r"C:\Program Files (x86)\Steam\steamapps\common\Star Wars Battlefront II Classic";
 
 /// The install root (the folder that holds `GameData`), from `SWBF2_DIR` or
 /// the default Steam location.

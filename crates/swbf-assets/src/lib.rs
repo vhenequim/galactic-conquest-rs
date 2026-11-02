@@ -34,25 +34,18 @@ pub fn sublevel_hash(c: Chunk<'_>) -> Option<u32> {
 /// descending into `lvl_` sub-levels. `f` receives the asset and the hash of
 /// the sub-level it sits in, if any.
 pub fn for_each_asset<'a>(root: Chunk<'a>, f: &mut impl FnMut(Chunk<'a>, Option<u32>)) {
-    fn go<'a>(c: Chunk<'a>, level: Option<u32>, f: &mut impl FnMut(Chunk<'a>, Option<u32>)) {
-        for child in c.children().flatten() {
+    fn go<'a>(it: ucfb::ChunkIter<'a>, level: Option<u32>, f: &mut impl FnMut(Chunk<'a>, Option<u32>)) {
+        for child in it.flatten() {
             if child.id == b"lvl_" {
-                if let Some(it) = children(child) {
-                    let hash = sublevel_hash(child);
-                    for grandchild in it.flatten() {
-                        if grandchild.id == b"lvl_" {
-                            go(grandchild, hash, f);
-                        } else {
-                            f(grandchild, hash);
-                        }
-                    }
+                if let Some(inner) = children(child) {
+                    go(inner, sublevel_hash(child), f);
                 }
             } else {
                 f(child, level);
             }
         }
     }
-    go(root, None, f);
+    go(root.children(), None, f);
 }
 
 /// All assets with a given id, with their sub-level hash.

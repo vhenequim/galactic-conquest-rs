@@ -437,10 +437,7 @@ fn parse_segment(segm: Chunk<'_>, vertex_box: &Aabb) -> Result<Segment> {
         return Err(last_err.unwrap_or_else(|| Error::NoVbuf(formats.join(", "))));
     };
     if verts.positions.len() != vertex_count as usize {
-        return Err(Error::Invalid(format!(
-            "INFO says {vertex_count} vertices, VBUF has {}",
-            verts.positions.len()
-        )));
+        return Err(Error::Invalid(format!("INFO says {vertex_count} vertices, VBUF has {}", verts.positions.len())));
     }
     if verts.positions.iter().flatten().any(|x| !x.is_finite()) {
         return Err(Error::Invalid("non-finite vertex position".into()));
@@ -470,9 +467,8 @@ fn parse_segment(segm: Chunk<'_>, vertex_box: &Aabb) -> Result<Segment> {
             let node = if map.is_empty() {
                 u16::from(local)
             } else {
-                *map.get(usize::from(local)).ok_or_else(|| {
-                    Error::Invalid(format!("bone index {local} outside BMAP of {}", map.len()))
-                })?
+                *map.get(usize::from(local))
+                    .ok_or_else(|| Error::Invalid(format!("bone index {local} outside BMAP of {}", map.len())))?
             };
             bones.push(node);
         }
@@ -738,13 +734,9 @@ mod tests {
         let mut x = f32s(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
         // 90 degrees about Z (stored for row vectors), then move +1 in X.
         x.extend(f32s(&[0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]));
-        let skel = [
-            chunk(b"INFO", &info),
-            chunk(b"NAME", b"root\0child\0"),
-            chunk(b"PRNT", b"\0root\0"),
-            chunk(b"XFRM", &x),
-        ]
-        .concat();
+        let skel =
+            [chunk(b"INFO", &info), chunk(b"NAME", b"root\0child\0"), chunk(b"PRNT", b"\0root\0"), chunk(b"XFRM", &x)]
+                .concat();
         let bytes = chunk(b"ucfb", &chunk(b"skel", &skel));
         let root = Chunk::root(&bytes).unwrap();
         let sk = parse_skeleton(root.children().next().unwrap().unwrap()).unwrap();
