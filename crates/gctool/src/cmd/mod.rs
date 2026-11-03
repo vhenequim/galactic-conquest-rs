@@ -8,6 +8,7 @@ pub mod models;
 pub mod odf;
 pub mod rules;
 pub mod scripts;
+pub mod soldier;
 pub mod terrain;
 pub mod textures;
 pub mod world;
