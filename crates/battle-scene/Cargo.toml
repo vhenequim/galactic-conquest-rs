@@ -1,0 +1,13 @@
+[package]
+name = "battle-scene"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "A battle map (terrain, models, colliders, command posts, AI graph, unit stats) loaded from the player's install, renderer-independent"
+
+[dependencies]
+thiserror.workspace = true
+ucfb.workspace = true
+swbf-assets.workspace = true
+gc-data.workspace = true
+gc-scene.workspace = true

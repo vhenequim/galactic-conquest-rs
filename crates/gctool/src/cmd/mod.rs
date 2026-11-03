@@ -1,4 +1,5 @@
 pub mod anim;
+pub mod battle;
 pub mod collision;
 pub mod galaxy;
 pub mod inspect;

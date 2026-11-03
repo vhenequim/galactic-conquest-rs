@@ -40,6 +40,8 @@ enum Cmd {
     Anim(cmd::anim::Args),
     /// Run a mission script (e.g. tat2g_con) and print what it sets up.
     Mission(cmd::mission::Args),
+    /// Load a mission's battle map (models, colliders, posts, AI graph, unit stats), check it and draw it.
+    Battle(cmd::battle::Args),
 }
 
 fn main() -> Result<()> {
@@ -57,6 +59,7 @@ fn main() -> Result<()> {
         Cmd::Odf(a) => cmd::odf::run(a),
         Cmd::Anim(a) => cmd::anim::run(a),
         Cmd::Mission(a) => cmd::mission::run(a),
+        Cmd::Battle(a) => cmd::battle::run(a),
     }
 }
 
