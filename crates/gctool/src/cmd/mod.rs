@@ -1,3 +1,4 @@
+pub mod anim;
 pub mod inspect;
 pub mod models;
 pub mod rules;
