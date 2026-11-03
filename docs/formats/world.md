@@ -101,9 +101,13 @@ lands where the game puts it. Nothing is mirrored.
   are stored in engine space. `Pose::rotation` columns are the local axes
   (column vectors), the stored rows.
 - `path` positions are **not**: they keep the editor frame, whose Z is the
-  negation of the engine's. Converted as (x, y, z) -> (x, y, -z), and a
-  rotation `R` as `M R M` with `M = diag(1, 1, -1)`: the quaternion
-  (w, x, y, z) -> (w, -x, -y, z), so a turn about the vertical changes sign.
+  negation of the engine's. Converted as (x, y, z) -> (x, y, -z). A node's
+  facing (its local +Z turned by the stored rotation `R`) converts the same
+  way, so the engine rotation is `M R M Ry(180)` with `M = diag(1, 1, -1)`:
+  the quaternion (w, x, y, z) -> `[x, y, z, w]` = (-z, w, -x, y), and editor
+  yaw `t` becomes `180 - t`. Read as plain `M R M` (half a turn apart), most
+  retail conquest spawns face a nearby wall; read this way, most face open
+  ground (371 of 453 on 15 maps). Not yet compared with the game.
 - Every `BARR` XFRM has determinant -1 (a mirrored local X). The rectangle is
   symmetric, so the pose is made proper (`Pose::proper`) without moving it.
 - Sphere/cylinder sizes: the decoder takes radius = max(x, z) (and y for

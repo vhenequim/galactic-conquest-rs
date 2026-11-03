@@ -494,14 +494,15 @@ impl Canvas {
     }
 }
 
-/// View bases (right, up, toward the viewer): front, side, top, three-quarter.
+/// View bases (right, up, toward the viewer): front, side (from the model's
+/// right, which is -X as it faces +Z, like `gctool anim`), top, three-quarter.
 fn views() -> [[Vec3; 3]; 4] {
     let (yaw, pitch) = (35f32.to_radians(), 20f32.to_radians());
     let toward = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
     let right = normalize_or(cross([0.0, 1.0, 0.0], toward), [1.0, 0.0, 0.0]);
     [
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
         [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
         [right, cross(toward, right), toward],
     ]

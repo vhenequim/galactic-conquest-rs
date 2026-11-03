@@ -84,8 +84,8 @@ fn trimesh(vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<SharedShape>
 }
 
 /// The terrain as a parry heightfield, and the centre it is placed at.
-/// Cells are split like the render mesh (even rows from `(c + 1, r)` to
-/// `(c, r + 1)`, odd rows from `(c, r)` to `(c + 1, r + 1)`) and holes are
+/// Cells are split like the render mesh (even rows from `(c, r)` to
+/// `(c + 1, r + 1)`, odd rows from `(c + 1, r)` to `(c, r + 1)`) and holes are
 /// removed.
 pub fn heightfield(h: &Heightfield) -> Option<(SharedShape, Vec3)> {
     let (cols, rows) = (h.columns, h.rows);
@@ -108,7 +108,7 @@ pub fn heightfield(h: &Heightfield) -> Option<(SharedShape, Vec3)> {
             // Parry's default diagonal joins (c, r + 1) and (c + 1, r); the
             // zigzag one joins (c, r) and (c + 1, r + 1).
             let mut status =
-                if r % 2 == 0 { HeightFieldCellStatus::empty() } else { HeightFieldCellStatus::ZIGZAG_SUBDIVISION };
+                if r % 2 == 0 { HeightFieldCellStatus::ZIGZAG_SUBDIVISION } else { HeightFieldCellStatus::empty() };
             if hole {
                 status |= HeightFieldCellStatus::CELL_REMOVED;
             }
@@ -203,6 +203,44 @@ mod tests {
         // The hole: cell (column 2, row 1) covers x 14..16, z -2..0.
         let ray = avian3d::parry::query::Ray::new(Vec3::new(15.0, 50.0, -1.0), Vec3::NEG_Y);
         assert!(s.cast_ray(&pose, &ray, 100.0, true).is_none());
+    }
+
+    /// Height on the render mesh's triangles: even rows split from (c, r) to
+    /// (c + 1, r + 1), odd rows from (c + 1, r) to (c, r + 1).
+    fn mesh_height(h: &Heightfield, x: f32, z: f32) -> f32 {
+        let (fc, fr) = ((x - h.min[0]) / h.cell, (z - h.min[1]) / h.cell);
+        let (c, r) = (fc.floor() as usize, fr.floor() as usize);
+        let (tx, tz) = (fc - c as f32, fr - r as f32);
+        let at = |c: usize, r: usize| h.heights[r * h.columns + c];
+        let (h00, h10, h01, h11) = (at(c, r), at(c + 1, r), at(c, r + 1), at(c + 1, r + 1));
+        if r % 2 == 0 {
+            if tx >= tz { h00 + (h10 - h00) * tx + (h11 - h10) * tz } else { h00 + (h01 - h00) * tz + (h11 - h01) * tx }
+        } else if tx + tz <= 1.0 {
+            h00 + (h10 - h00) * tx + (h01 - h00) * tz
+        } else {
+            h11 + (h01 - h11) * (1.0 - tx) + (h10 - h11) * (1.0 - tz)
+        }
+    }
+
+    #[test]
+    fn heightfield_splits_cells_like_the_render_mesh() {
+        // One raised corner per cell, so the two diagonals give different heights.
+        let (cols, rows, cell) = (3usize, 3usize, 4.0f32);
+        let mut heights = vec![0.0f32; cols * rows];
+        heights[cols + 1] = 3.0; // the centre point
+        let h = Heightfield { columns: cols, rows, cell, min: [-6.0, 2.0], heights, holes: vec![false; 4] };
+        let c = collider(Shape::HeightField(h.clone()), Pose::IDENTITY, SceneBlocks::ALL);
+        let (s, rot, pos) = shape_of(&c).unwrap();
+        let pose = ParryPose::from_parts(pos, rot);
+        for ix in 1..16 {
+            for iz in 1..16 {
+                let (x, z) = (-6.0 + ix as f32 * 0.5, 2.0 + iz as f32 * 0.5);
+                let ray = avian3d::parry::query::Ray::new(Vec3::new(x, 50.0, z), Vec3::NEG_Y);
+                let t = s.cast_ray(&pose, &ray, 100.0, true).expect("ground below");
+                let want = mesh_height(&h, x, z);
+                assert!((50.0 - t - want).abs() < 1e-3, "({x}, {z}): {} vs {want}", 50.0 - t);
+            }
+        }
     }
 
     #[test]

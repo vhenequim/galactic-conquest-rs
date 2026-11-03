@@ -176,7 +176,17 @@ pub fn read_input(
     if mode.scripted {
         return;
     }
-    let Ok((_, mut cursor)) = windows.single_mut() else { return };
+    let Ok((window, mut cursor)) = windows.single_mut() else { return };
+    // Out of focus: free the cursor and drop every input, so held buttons
+    // stop and the click that brings the window back only captures it.
+    if !window.focused {
+        if cursor.grab_mode != CursorGrabMode::None {
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+        *intent = PlayerIntent::default();
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
@@ -346,8 +356,8 @@ pub fn simulate_player(
     let jump_pressed = std::mem::take(&mut intent.jump_pressed);
     let crouch_pressed = std::mem::take(&mut intent.crouch_pressed);
     let reload_pressed = std::mem::take(&mut intent.reload_pressed);
-    // Aiming or firing cancels a sprint.
-    let sprint = intent.sprint && !intent.fire && !intent.ads;
+    // Aiming, firing or reloading cancels a sprint.
+    let sprint = intent.sprint && !intent.fire && !intent.ads && !gun.0.holds_sprint(reload_pressed, &t.weapon);
     let input = MoveInput {
         wish: intent.wish,
         yaw: aim.aim.view_yaw().to_radians(),
@@ -482,6 +492,9 @@ pub fn player_health(
             }
         }
         Some(mut r) => {
+            if respawn_now {
+                r.0 = 0.0;
+            }
             r.0 -= dt;
             if r.0 <= 0.0 {
                 if let Some(next) = cycle.and_then(|mut c| c.take()) {
@@ -496,5 +509,96 @@ pub fn player_health(
                 interp.snap(spawn.feet);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    fn input_world(focused: bool) -> World {
+        let mut world = World::new();
+        world.insert_resource(InputMode::default());
+        world.insert_resource(ButtonInput::<KeyCode>::default());
+        world.insert_resource(ButtonInput::<MouseButton>::default());
+        world.insert_resource(AccumulatedMouseMotion::default());
+        world.insert_resource(TuningRes::default());
+        world.insert_resource(PlayerIntent { fire: true, ..default() });
+        world.insert_resource(Feel::default());
+        world.insert_resource(DebugOverlay::default());
+        world.spawn((
+            Window { focused, ..default() },
+            CursorOptions { grab_mode: CursorGrabMode::Locked, visible: false, ..default() },
+            PrimaryWindow,
+        ));
+        world
+    }
+
+    fn cursor(world: &mut World) -> CursorGrabMode {
+        world.query::<&CursorOptions>().single(world).unwrap().grab_mode
+    }
+
+    #[test]
+    fn losing_focus_frees_the_cursor_and_the_click_back_does_not_fire() {
+        let mut world = input_world(false);
+        world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        world.run_system_once(read_input).unwrap();
+        assert_eq!(cursor(&mut world), CursorGrabMode::None);
+        assert!(!world.resource::<PlayerIntent>().fire, "a held button stops firing");
+        // Focus comes back with a click: it captures the cursor only.
+        let mut q = world.query::<&mut Window>();
+        q.single_mut(&mut world).unwrap().focused = true;
+        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
+        buttons.release(MouseButton::Left);
+        buttons.clear();
+        buttons.press(MouseButton::Left);
+        world.run_system_once(read_input).unwrap();
+        assert_eq!(cursor(&mut world), CursorGrabMode::Locked);
+        assert!(!world.resource::<PlayerIntent>().fire);
+        // The next frame with the button held fires.
+        world.resource_mut::<ButtonInput<MouseButton>>().clear();
+        world.run_system_once(read_input).unwrap();
+        assert!(world.resource::<PlayerIntent>().fire);
+    }
+
+    fn dead_player(world: &mut World, respawn_pressed: bool) -> Entity {
+        let t = Tuning::default();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(TuningRes(t.clone()));
+        world.insert_resource(PlayerSpawn { feet: Vec3::new(5.0, 0.0, 5.0), yaw: 90.0 });
+        world.insert_resource(PlayerIntent { respawn_pressed, ..default() });
+        world.insert_resource(GodMode(false));
+        let mut health = Health::new(t.player.health);
+        health.current = 0.0;
+        world
+            .spawn((
+                Player,
+                health,
+                Mover(MoveState::new(Vec3::ZERO, &t.movement)),
+                Gun(WeaponState::new(&t.weapon, 1)),
+                PlayerAim::default(),
+                Interp::at(Vec3::ZERO),
+                Target { team: PLAYER_TEAM, hitboxes: Vec::new() },
+                Respawn(t.player.respawn_time.max(1.0)),
+            ))
+            .id()
+    }
+
+    use crate::tuning::Tuning;
+
+    #[test]
+    fn k_respawns_at_once_while_dead() {
+        let mut world = World::new();
+        let e = dead_player(&mut world, false);
+        world.run_system_once(player_health).unwrap();
+        assert!(world.get::<Respawn>(e).is_some(), "waits without K");
+        let mut world = World::new();
+        let e = dead_player(&mut world, true);
+        world.run_system_once(player_health).unwrap();
+        assert!(world.get::<Respawn>(e).is_none(), "K skips the wait");
+        assert!(!world.get::<Health>(e).unwrap().is_dead());
+        assert!(world.get::<Mover>(e).unwrap().0.feet.abs_diff_eq(Vec3::new(5.0, 0.0, 5.0), 1e-4));
     }
 }

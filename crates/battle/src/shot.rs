@@ -131,6 +131,8 @@ pub struct BenchResult {
     /// The frame rate of the slowest 1% of frames.
     pub low_fps: f32,
     pub worst_ms: f32,
+    /// When the worst frame ended, seconds after counting started.
+    pub worst_at: f32,
 }
 
 /// Frame rates from frame times (seconds).
@@ -139,6 +141,7 @@ pub fn bench_result(frame_times: &[f32]) -> Option<BenchResult> {
         return None;
     }
     let seconds: f32 = frame_times.iter().sum();
+    let worst = (0..frame_times.len()).max_by(|&a, &b| frame_times[a].total_cmp(&frame_times[b])).unwrap_or(0);
     let mut sorted = frame_times.to_vec();
     sorted.sort_by(|a, b| b.total_cmp(a));
     let n = (sorted.len() / 100).max(1);
@@ -149,12 +152,16 @@ pub fn bench_result(frame_times: &[f32]) -> Option<BenchResult> {
         mean_fps: frame_times.len() as f32 / seconds.max(1e-6),
         low_fps: 1.0 / slow.max(1e-6),
         worst_ms: sorted[0] * 1000.0,
+        worst_at: frame_times[..=worst].iter().sum(),
     })
 }
 
-/// Counts frames, turns the player, and exits with the result.
+/// Counts frames, turns the player, and exits with the result (with the
+/// GPU and present mode, since a laptop's power state changes the numbers).
 pub fn run_bench(
     time: Res<Time<Real>>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut bench: ResMut<Bench>,
     mut player: Query<&mut crate::player::PlayerAim, With<crate::player::Player>>,
     mut exit: MessageWriter<AppExit>,
@@ -175,9 +182,12 @@ pub fn run_bench(
     if bench.counting.is_some_and(|c| c.elapsed().as_secs_f32() >= bench.seconds)
         && let Some(r) = bench_result(&bench.frame_times)
     {
+        let gpu = adapter.map_or_else(|| "unknown GPU".into(), |a| format!("{} ({:?})", a.name, a.backend));
+        let present = windows.single().map_or_else(|_| "unknown".into(), |w| format!("{:?}", w.present_mode));
         println!(
-            "bench: {} frames in {:.1} s: mean {:.0} fps, 1% low {:.0} fps, worst frame {:.1} ms",
-            r.frames, r.seconds, r.mean_fps, r.low_fps, r.worst_ms
+            "bench: {} frames in {:.1} s: mean {:.0} fps, 1% low {:.0} fps, worst frame {:.1} ms at {:.1} s; \
+             {gpu}, present mode {present}",
+            r.frames, r.seconds, r.mean_fps, r.low_fps, r.worst_ms, r.worst_at
         );
         exit.write(AppExit::Success);
     }
@@ -195,6 +205,7 @@ mod tests {
         assert_eq!(r.frames, 100);
         assert!((r.seconds - 1.04).abs() < 1e-4);
         assert!((r.low_fps - 20.0).abs() < 1e-3 && (r.worst_ms - 50.0).abs() < 1e-3);
+        assert!((r.worst_at - 1.04).abs() < 1e-4);
         assert!(bench_result(&[]).is_none());
     }
 }

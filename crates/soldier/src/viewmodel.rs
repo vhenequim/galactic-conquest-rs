@@ -11,10 +11,13 @@
 //! `hp_camera` at the origin looking along +Z, +Y up).
 //!
 //! Layers: idle and run blended by speed (the run's rate follows speed;
-//! aiming steadies both), jump at takeoff and the landing clip on
-//! touchdown, reload (override, scaled to the weapon's reload time), shoot
-//! (additive kick relative to the clip's first frame, restarted per shot),
-//! and a procedural sprint pose (weapon lowered and canted).
+//! aiming steadies both), reload (override, scaled to the weapon's reload
+//! time), shoot (additive kick relative to the clip's first frame,
+//! restarted per shot), and procedural poses that move the arms as one
+//! piece about the shoulders: sprint (weapon lowered and canted), air (a
+//! slight lift) and a short landing dip. The jump and landing clips are not
+//! played: they swing the rifle off the screen for most of a second and
+//! pop between their last and first frames.
 
 use crate::clips::{ClipLibrary, FirstPersonClips};
 use crate::math::{QUAT_IDENTITY, Vec3, Xform, add, qaxis_angle, qconj, qmul, qnlerp, qnormalize, sub};
@@ -90,10 +93,8 @@ pub struct ViewmodelAnimator {
     aim_w: f32,
     sprint_w: f32,
     airborne: bool,
-    jump_time: Option<f32>,
     land_time: Option<f32>,
     air_w: f32,
-    land_w: f32,
     reloading: bool,
     reload_time: f32,
     reload_w: f32,
@@ -148,26 +149,16 @@ impl ViewmodelAnimator {
         self.run_phase = (self.run_phase + dt * rate / run_dur).rem_euclid(1.0);
 
         // Air.
-        if m.airborne && !self.airborne {
-            self.jump_time = Some(0.0);
+        if m.airborne {
             self.land_time = None;
-        }
-        if !m.airborne && self.airborne {
+        } else if self.airborne {
             self.land_time = Some(0.0);
-            self.jump_time = None;
-            self.land_w = 1.0;
         }
         self.airborne = m.airborne;
-        if let Some(t) = &mut self.jump_time {
-            *t += dt;
-        }
-        self.air_w = approach(self.air_w, if m.airborne { 1.0 } else { 0.0 }, 1.0 / 0.1, dt);
+        self.air_w = approach(self.air_w, if m.airborne { 1.0 } else { 0.0 }, 1.0 / 0.15, dt);
         if let Some(t) = &mut self.land_time {
             *t += dt;
-            if *t > 0.5 || speed > 1.0 {
-                self.land_w = approach(self.land_w, 0.0, 1.0 / 0.25, dt);
-            }
-            if self.land_w <= 0.0 {
+            if *t > LAND_TIME {
                 self.land_time = None;
             }
         }
@@ -204,16 +195,6 @@ impl ViewmodelAnimator {
                 run.sample_into(self.run_phase * run.duration(), true, &mut self.scratch);
                 lerp_all(&mut self.local, &self.scratch, w);
             }
-        }
-        if let (Some(t), Some(jump)) = (self.jump_time, c.jump.and_then(|i| rig.library.get(i))) {
-            bind(&mut self.scratch);
-            jump.sample_into(t, false, &mut self.scratch);
-            lerp_all(&mut self.local, &self.scratch, self.air_w);
-        }
-        if let (Some(t), Some(land)) = (self.land_time, c.jump_land.and_then(|i| rig.library.get(i))) {
-            bind(&mut self.scratch);
-            land.sample_into(t, false, &mut self.scratch);
-            lerp_all(&mut self.local, &self.scratch, self.land_w);
         }
         if self.reload_w > 0.0
             && let Some(reload) = c.reload.and_then(|i| rig.library.get(i))
@@ -261,21 +242,33 @@ impl ViewmodelAnimator {
             }
         }
 
-        // Sprint: lower and cant the weapon (about the shoulders).
+        // Sprint lowers and cants the weapon, air lifts it a little, a
+        // landing dips it (all about the shoulders; +X pitch lowers the muzzle).
+        let land = self.land_time.map_or(0.0, land_dip);
         if let Some(s) = rig.shoulders
-            && self.sprint_w > 0.0
+            && (self.sprint_w > 0.0 || self.air_w > 0.0 || land > 0.0)
         {
-            let w = self.sprint_w;
-            let pitch = qaxis_angle([1.0, 0.0, 0.0], 0.25 * w);
+            let (w, air) = (self.sprint_w, self.air_w);
+            let pitch = qaxis_angle([1.0, 0.0, 0.0], 0.25 * w - 0.04 * air + 0.07 * land);
             let roll = qaxis_angle([0.0, 0.0, 1.0], -0.25 * w);
             let l = &mut self.local[s];
             l.rotation = qnormalize(qmul(qmul(roll, pitch), l.rotation));
-            let drop: Vec3 = [0.0, -0.04 * w, -0.03 * w];
+            let drop: Vec3 = [0.0, -0.04 * w - 0.01 * air - 0.04 * land, -0.03 * w - 0.015 * land];
             l.translation = add(l.translation, drop);
         }
         rig.skeleton.model_transforms_into(&self.local, &mut self.model);
         &self.local
     }
+}
+
+/// Seconds the landing dip lasts.
+const LAND_TIME: f32 = 0.45;
+
+/// The landing dip `t` seconds after touchdown: 0 at touchdown, 1 at its
+/// deepest after 0.07 s, then easing back (about 3% left at the end).
+fn land_dip(t: f32) -> f32 {
+    let x = t / 0.07;
+    (x * (1.0 - x).exp()).clamp(0.0, 1.0)
 }
 
 fn lerp_all(dst: &mut [Xform], src: &[Xform], w: f32) {

@@ -19,7 +19,7 @@ one map with infantry only.
 | M0 Importers | Read textures, models and Lua scripts from your install; `gctool` CLI | 1 day | Done 2026-11-02 |
 | M1 Rules engine | The full GC turn loop with the original AI, playable in a terminal | 1 to 2 weeks | Done 2026-11-02 |
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
-| S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | In progress |
+| S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | |
 | S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
@@ -76,14 +76,45 @@ decode with root motion; the mission gives 28 units and 150 tickets per side.
 Every importer runs over the whole install with 0 failures. Format notes are in
 `docs/formats/`.
 
-## S1 Shooter core
+## S1 Shooter core (built, tuning left)
 
-- Bevy app with physics, a first-person character controller that feels modern
-  (acceleration, sprint, slide, crouch, jump, mantle if needed).
-- The Mos Eisley terrain, buildings and collision.
-- One rifle: hitscan or fast projectiles, aim down sights, recoil patterns, spread,
-  hit markers, impact effects. Tuned until it feels good.
-- Target dummies to test against.
+Goal: walk Mos Eisley in first person with one rifle that feels modern, and
+targets to shoot. Run it with `cargo run --release -p battle` (see the README's
+"Battle" section).
+
+Done (2026-11-03):
+
+- Bevy app with avian physics. A kinematic first-person controller: Source-style
+  acceleration and friction, sprint, crouch, slide, coyote time and jump
+  buffering, mantling onto ledges up to chest height, stairs and slopes.
+- Mos Eisley from the install: every model with its textures, the terrain with its
+  blended layers, the sky and the map's own lights; every collider as a static
+  collider (soldier and ordnance layers kept apart).
+- One rifle (the E-11 with the Imperial rifleman's original numbers): swept
+  600 m/s bolts, aim down sights, a deterministic recoil pattern, bloom and
+  first-shot accuracy, zoned damage, hit and kill markers, muzzle flash, impact
+  sparks and scorch marks, synthesized sounds.
+- The game's own first-person arms and rifle, animated by the original clips,
+  with procedural sprint, air and landing poses.
+- Rebel riflemen as targets: animated by the original clips, hit through capsules
+  fitted to their skeleton, standing, strafing, patrolling the AI graph, and
+  shooting back at the posts.
+- Every feel number in a hot-reloaded tuning file; script and screenshot modes for
+  reproducible checks; a frame-rate benchmark (about 180 fps at 1600x900 on an
+  RTX 3050 Laptop GPU; the map loads in under 0.3 s).
+- Review fixes: the terrain collider matches the drawn ground, spawns face the way
+  the game's spawn paths point, the rifle stays on screen through jumps and
+  landings, reload cancels a sprint, losing focus frees the mouse, no extra speed
+  from running along walls.
+
+Left:
+
+- Play-testing and tuning by hand: time to kill, hip and ADS spread, the shot
+  kick, jump height, the sight picture (a see-through scope or a reticle), the
+  framing of the first-person arms (the cut sleeve shows at the bottom left).
+- A visible reload (the original clip lowers the rifle out of view).
+- Darker interiors than the original's baked light.
+- Not yet compared with the original game: the sun direction and spawn facing.
 
 ## S2 Bots and Conquest
 

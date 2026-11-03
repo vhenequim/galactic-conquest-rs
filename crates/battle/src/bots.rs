@@ -34,6 +34,7 @@ use crate::patrol::{Route, plan_route, walk_points};
 use crate::physics::AvianWorld;
 use crate::player::{Player, PlayerSpawn};
 use crate::rig::{self, RigMeshes};
+use crate::tuning::MoveTuning;
 use crate::{SimSet, combat};
 
 /// Farthest a shooter fires from, metres.
@@ -184,6 +185,21 @@ pub struct Bot {
     /// Patrol progress: best distance to the waypoint and seconds since it improved.
     pub best: f32,
     pub stuck: f32,
+}
+
+impl Bot {
+    /// Back at its post with full health, facing its heading, its route
+    /// restarted and its patrol progress cleared.
+    pub fn respawn(&mut self, movement: &MoveTuning) {
+        self.dead = None;
+        self.mover = MoveState::new(self.home + Vec3::Y * 0.05, movement);
+        self.heading = self.home_heading;
+        self.heading_prev = self.heading;
+        self.route = self.route.take().map(|r| Route::new(r.points));
+        self.best = f32::INFINITY;
+        self.stuck = 0.0;
+        self.hit = None;
+    }
 }
 
 /// The joint entities of a drawn bot.
@@ -350,12 +366,8 @@ pub fn simulate_bots(
         if let Some(d) = bot.dead.as_mut() {
             *d += dt;
             if *d >= t.dummy.respawn_time.max(2.5) {
-                bot.dead = None;
+                bot.respawn(&t.movement);
                 *health = Health::new(t.dummy.health);
-                bot.mover = MoveState::new(bot.home + Vec3::Y * 0.05, &t.movement);
-                bot.heading = bot.home_heading;
-                bot.heading_prev = bot.heading;
-                bot.route = bot.route.take().map(|r| Route::new(r.points));
                 interp.snap(bot.mover.feet);
             } else {
                 let motion = SoldierMotion {
@@ -586,6 +598,39 @@ mod tests {
         let a = turn_toward(3.0, -3.0, 0.1);
         assert!(a > 3.0, "{a}");
         assert!((turn_toward(0.0, 0.05, 0.1) - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn respawn_restarts_the_route_and_clears_patrol_progress() {
+        let movement = MoveTuning::default();
+        let route = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 15.0), Vec3::new(10.0, 0.0, 15.0)];
+        let mut route_state = Route::new(route.clone());
+        route_state.advance();
+        let mut bot = Bot {
+            kind: BotKind::Patrol { run: false },
+            home: route[0],
+            home_heading: 0.0,
+            route: Some(route_state),
+            mover: MoveState::new(Vec3::new(9.0, 0.05, 14.0), &movement),
+            heading: 2.0,
+            heading_prev: 2.0,
+            animator: Animator::new(AnimatorConfig::default()),
+            clock: 0.0,
+            dead: Some(3.0),
+            shot_timer: 0.0,
+            shots: 0,
+            hit: Some(Vec3::X),
+            strafe_dir: 1.0,
+            best: 2.0,
+            stuck: 4.0,
+        };
+        bot.respawn(&movement);
+        assert!(bot.dead.is_none() && bot.hit.is_none());
+        assert_eq!(bot.best, f32::INFINITY);
+        assert_eq!(bot.stuck, 0.0);
+        assert_eq!(bot.heading, 0.0);
+        assert!(bot.mover.feet.abs_diff_eq(Vec3::Y * 0.05, 1e-4));
+        assert_eq!(bot.route.as_ref().and_then(|r| r.target()), Some(route[1]));
     }
 
     /// A two-joint skeleton: a root and a head joint 1.6 m up.

@@ -75,6 +75,8 @@ pub struct TuningWatch {
     pub path: Option<PathBuf>,
     pub modified: Option<SystemTime>,
     pub timer: f32,
+    /// The v-sync setting the file had at the last load.
+    pub file_vsync: bool,
 }
 
 /// Seconds between checks of the tuning file.
@@ -128,7 +130,12 @@ impl Plugin for BattlePlugin {
     fn build(&self, app: &mut App) {
         let modified = self.tuning_path.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
         app.insert_resource(TuningRes(self.tuning.clone()))
-            .insert_resource(TuningWatch { path: self.tuning_path.clone(), modified, timer: 0.0 })
+            .insert_resource(TuningWatch {
+                path: self.tuning_path.clone(),
+                modified,
+                timer: 0.0,
+                file_vsync: self.tuning.input.vsync,
+            })
             .insert_resource(TuningStatus { error: self.tuning_error.clone(), notice: None })
             .insert_resource(Time::<Fixed>::from_hz(self.tick_hz.clamp(10.0, 1000.0)))
             .insert_resource(InputMode { scripted: self.script.is_some() })
@@ -216,6 +223,9 @@ pub fn watch_tuning(
             {
                 level::apply_unit_stats(&mut t, &u.0);
             }
+            let file_vsync = t.input.vsync;
+            keep_runtime_settings(&mut t, &tuning.0, watch.file_vsync);
+            watch.file_vsync = file_vsync;
             tuning.0 = t;
             status.error = None;
             status.notice = Some(("tuning reloaded".into(), 0.0));
@@ -226,6 +236,15 @@ pub fn watch_tuning(
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
             status.error = Some(e.to_string().replace(&path.display().to_string(), &name));
         }
+    }
+}
+
+/// Keeps the settings changed while playing (F7's v-sync) in a freshly
+/// loaded tuning `new`, unless the file itself changed them since the last
+/// load (`file_vsync` is the file's v-sync then).
+pub fn keep_runtime_settings(new: &mut Tuning, old: &Tuning, file_vsync: bool) {
+    if new.input.vsync == file_vsync {
+        new.input.vsync = old.input.vsync;
     }
 }
 
@@ -290,7 +309,7 @@ pub fn run(opts: Options) -> AppExit {
     });
     if let Some(d) = &map
         && tuning.map.unit_stats
-        && let Some(unit) = d.player.as_ref().and_then(|p| d.scene.unit(&p.class))
+        && let Some(unit) = d.player_unit()
     {
         level::apply_unit_stats(&mut tuning, unit);
     }
@@ -340,7 +359,8 @@ pub fn run(opts: Options) -> AppExit {
     .insert_resource(EguiGlobalSettings { auto_create_primary_context: false, ..default() })
     .add_plugins(BattlePlugin {
         tuning,
-        tuning_path: Some(opts.tuning_path.clone()),
+        // A benchmark ignores edits to the file, so its numbers stay comparable.
+        tuning_path: bench.is_none().then(|| opts.tuning_path.clone()),
         tuning_error,
         tick_hz: opts.tick_hz,
         muted: opts.muted,
@@ -364,4 +384,25 @@ pub fn run(opts: Options) -> AppExit {
             .add_systems(First, shot::warm_up);
     }
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_keeps_the_v_sync_toggle_unless_the_file_changed_it() {
+        let mut old = Tuning::default();
+        old.input.vsync = false; // F7 turned it off; the file says on.
+        let mut new = Tuning::default();
+        new.input.vsync = true;
+        keep_runtime_settings(&mut new, &old, true);
+        assert!(!new.input.vsync);
+        // The file now says off where it said on: the file wins.
+        old.input.vsync = true;
+        let mut new = Tuning::default();
+        new.input.vsync = false;
+        keep_runtime_settings(&mut new, &old, true);
+        assert!(!new.input.vsync);
+    }
 }

@@ -137,6 +137,12 @@ impl WeaponState {
         self.reload.is_none() && self.sprint_block <= 0.0 && !input.sprinting && !input.blocked
     }
 
+    /// Whether the rifle keeps the player from sprinting: a reload is running,
+    /// or one is asked for (`reload_pressed`) and could start.
+    pub fn holds_sprint(&self, reload_pressed: bool, t: &WeaponTuning) -> bool {
+        self.reload.is_some() || (reload_pressed && self.clip < t.clip && self.reserve > 0)
+    }
+
     /// Advances the rifle by `dt` seconds.
     pub fn tick(&mut self, input: &WeaponInput, t: &WeaponTuning, dt: f32) -> WeaponEvents {
         let mut ev = WeaponEvents::default();
@@ -549,6 +555,32 @@ mod tests {
             }
         }
         assert!((time - t.sprint_to_fire).abs() <= dt * 1.5, "{time}");
+    }
+
+    #[test]
+    fn a_reload_request_holds_the_sprint_until_it_is_done() {
+        let t = tuning();
+        let mut w = WeaponState::new(&t, 1);
+        let dt = 1.0 / 120.0;
+        // A full rifle does not stop a sprint.
+        assert!(!w.holds_sprint(true, &t));
+        w.clip = 3;
+        assert!(!w.holds_sprint(false, &t));
+        assert!(w.holds_sprint(true, &t));
+        // The player then stops sprinting, as simulate_player does.
+        let sprinting = !w.holds_sprint(true, &t);
+        let ev = w.tick(&WeaponInput { reload: true, sprinting, ..Default::default() }, &t, dt);
+        assert!(ev.reload_started);
+        let mut time = dt;
+        while w.reload.is_some() {
+            let sprinting = !w.holds_sprint(false, &t);
+            assert!(!sprinting);
+            w.tick(&WeaponInput { sprinting, ..Default::default() }, &t, dt);
+            time += dt;
+            assert!(time < 10.0);
+        }
+        assert_eq!(w.clip, t.clip);
+        assert!(!w.holds_sprint(false, &t));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The real first-person viewmodel: the player class's arms (the soldier
 //! crate's `humanfp` rig) and high-resolution rifle, animated by its
-//! [`ViewmodelAnimator`] (idle, run, sprint pose, jump and landing,
+//! [`ViewmodelAnimator`] (idle, run, sprint, air and landing poses,
 //! reload, the shoot kick), drawn by the viewmodel camera.
 //!
 //! The animator's [`ViewmodelAnimator::camera_space`] puts `hp_camera` at

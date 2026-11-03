@@ -20,13 +20,19 @@
 //! the negation of the engine's (every retail spawn path lies 2 to 10 m from
 //! its command post with Z negated, 60 to 200 m away without). That frame is
 //! the engine's space mirrored in Z (`M = diag(1, 1, -1)`), so positions
-//! convert as (x, y, z) -> (x, y, -z) and a rotation `R` as `M R M`, which
-//! for a quaternion is (w, x, y, z) -> (w, -x, -y, z): a turn about the
-//! vertical changes sign. The quaternion is stored `w x y z`: spawn nodes,
-//! which only turn about the vertical, have their second and fourth
-//! components at zero, which only that order makes a yaw. That the editor's
-//! quaternion is a plain rotation of its frame is assumed (facing is not
-//! verified in game).
+//! convert as (x, y, z) -> (x, y, -z).
+//!
+//! A node faces its local +Z turned by the stored rotation `R`, in the
+//! editor frame, and that facing converts like a position: forward
+//! (x, y, z) -> (x, y, -z). As a rotation of engine-space models, which face
+//! +Z, that is `M R M Ry(180)`; for the quaternion, stored `w x y z`, it is
+//! (w, x, y, z) -> `[x, y, z, w]` = (-z, w, -x, y). A spawn node at editor
+//! yaw `t` faces engine yaw `180 - t`. The data shows it: read the other way
+//! (plain `M R M`, half a turn apart), about 82 of the 453 rotated conquest
+//! spawns of 15 maps face more open ground, and many face a wall at arm's
+//! length; read this way, 371 do. Spawn nodes, which only turn about the
+//! vertical, have their second and fourth components at zero, which only the
+//! `w x y z` order makes a yaw. Not yet compared with the game itself.
 
 use ucfb::{Chunk, fnv1a};
 
@@ -201,8 +207,8 @@ fn parse_path(e: &Entry, stored: String, layer_hash: u32, sublevel: Option<u32>)
         let g = |k: u32| n.child(k).and_then(Entry::f32).unwrap_or(0.0);
         nodes.push(PathNode {
             position: editor_to_world([x, y, z]),
-            // The same Z mirror applied to the rotation: M R M.
-            rotation: [-qx, -qy, qz, w],
+            // The facing converts like a position: M R M Ry(180).
+            rotation: [-qz, w, -qx, qy],
             time: g(key::TIME),
             pause_time: g(key::PAUSE_TIME),
             knot: g(key::KNOT),
@@ -293,10 +299,11 @@ mod tests {
         assert_eq!((p.name.as_str(), p.kind.as_deref(), p.spline.as_str()), ("CP1_SpawnPath", None, "Hermite"));
         assert_eq!(p.layer_hash, fnv1a("tat2"));
         assert_eq!(p.nodes[0].position, [1.0, 2.0, -3.0]);
-        // A stored quarter turn about +Y faces editor +X. The editor's +Z is
-        // the engine's -Z, so the model's forward is M Ry(90) M (0, 0, 1) =
-        // M Ry(90) (0, 0, -1) = (-1, 0, 0): a quarter turn the other way.
-        assert!((p.nodes[0].yaw() + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        // A stored quarter turn about +Y faces editor +X, which is engine +X
+        // too (only Z is negated): yaw 90 degrees.
+        assert!((p.nodes[0].yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        let f = crate::world::quat_rotate(p.nodes[0].rotation, [0.0, 0.0, 1.0]);
+        assert!((f[0] - 1.0).abs() < 1e-5 && f[1].abs() < 1e-5 && f[2].abs() < 1e-5, "{f:?}");
     }
 
     #[test]

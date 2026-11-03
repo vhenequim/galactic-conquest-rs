@@ -241,8 +241,16 @@ impl MoveState {
                     self.slide_cooldown = t.slide_cooldown;
                 }
             } else {
+                // Accelerating never takes the speed past the wish speed or
+                // what it already was: running into a wall at an angle, or
+                // turning, gains nothing.
+                let before = hvel.length();
                 hvel = friction(hvel, t.friction, t.stop_speed, dt);
                 hvel = accelerate(hvel, wish_dir, wish_speed, t.ground_accel, dt);
+                let (cap, after) = (before.max(wish_speed), hvel.length());
+                if after > cap && after > 0.0 {
+                    hvel *= cap / after;
+                }
             }
         } else {
             let before = hvel.length();
@@ -982,6 +990,27 @@ mod tests {
         assert!(s.feet.y > 2.99, "{:?}", s.feet);
         let s = try_mantle(3.5);
         assert!(s.feet.y < 0.1 && s.feet.x < 3.0, "{:?}", s.feet);
+    }
+
+    #[test]
+    fn running_along_a_wall_is_no_faster_than_running_free() {
+        let t = MoveTuning::default();
+        let mut w = floor();
+        // A long wall whose face is the plane z = 1.
+        w.add_box(Vec3::new(0.0, 2.0, 2.0), Vec3::new(50.0, 2.0, 1.0), Quat::IDENTITY);
+        for (deg, sprint) in [(15.0f32, false), (30.0, false), (60.0, false), (30.0, true)] {
+            let mut s = settle(&w, &t, Vec3::new(-20.0, 0.1, 0.0));
+            // Forward turned `deg` from +X toward +Z, into the wall.
+            let input = MoveInput { yaw: YAW_X - deg.to_radians(), ..forward(sprint) };
+            let mut top: f32 = 0.0;
+            for _ in 0..360 {
+                s.step(&input, &t, &w, DT);
+                top = top.max(s.speed());
+            }
+            let cap = if sprint { t.sprint_speed } else { t.run_speed };
+            assert!(s.feet.z > 1.0 - t.radius - 0.05, "{deg}: along the wall: {:?}", s.feet);
+            assert!(top <= cap + 1e-3, "{deg} degrees, sprint {sprint}: {top} m/s");
+        }
     }
 
     #[test]

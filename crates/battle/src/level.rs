@@ -83,6 +83,13 @@ pub fn side_class(scene: &BattleScene, side: &str) -> Option<String> {
 }
 
 impl MapData {
+    /// The player's class numbers. `None` when the player's soldier did not
+    /// load: then the tuning file's numbers are used, at start and after
+    /// every reload alike.
+    pub fn player_unit(&self) -> Option<&UnitData> {
+        self.player.as_ref().and_then(|p| self.scene.unit(&p.class))
+    }
+
     /// Loads mission `mission` from `lvl_dir` (the install's `_lvl_pc` when
     /// `None`): the battle scene, its lights and sky, and the two soldier
     /// classes, the soldiers on other threads.
@@ -262,9 +269,7 @@ impl Plugin for MapPlugin {
             .add_plugins(TerrainPlugin)
             .add_systems(Startup, (spawn_map, map_fog.after(crate::camera::spawn_rig)))
             .add_systems(Update, crate::scenery::follow_sky.after(crate::camera::update_camera));
-        if let Some(unit) =
-            self.data.player.as_ref().and_then(|p| scene.unit(&p.class)).or_else(|| scene.unit("imp_inf_rifleman"))
-        {
+        if let Some(unit) = self.data.player_unit() {
             app.insert_resource(UnitStats(unit.clone()));
         }
         crate::bots::add_targets(app, &self.data);

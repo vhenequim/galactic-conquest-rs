@@ -119,6 +119,11 @@ gunplay, and animated rebel soldiers to shoot. `--arena` plays a test arena
 instead, which needs no game files; so does a run that cannot find the
 install (it says so and falls back to the arena).
 
+To play Mos Eisley, build in release mode and run the binary from the
+repository root. The install is found the same way as everywhere else (the
+`SWBF2_DIR` variable or the default Steam folder) and is only read. Click in
+the window to capture the mouse.
+
 ```bash
 cargo run --release -p battle                       # Mos Eisley (click to capture the mouse)
 cargo run --release -p battle -- --arena            # the test arena
@@ -128,11 +133,23 @@ cargo run --release -p battle -- --tuning my.ron   # another tuning file
 cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then exit
 ```
 
-- Keys: `WASD` move, mouse look (raw counts, no smoothing), left button fire,
-  right button aim down sights, `Shift` sprint, `Ctrl`/`C` crouch (slide
-  when sprinting), `Space` jump (mantles a ledge up to chest height when you
-  hold forward), `Alt` walk, `R` reload, `K` respawn, `F3` debug overlay,
-  `F7` v-sync, `Esc` frees the mouse.
+- Controls:
+
+  | Input | Action |
+  | --- | --- |
+  | `W` `A` `S` `D` | Move |
+  | Mouse | Look (raw counts, no smoothing) |
+  | Left button | Fire (the first click only captures the mouse) |
+  | Right button | Aim down sights (hold) |
+  | `Shift` | Sprint (hold; firing, aiming or reloading stops it) |
+  | `Ctrl` or `C` | Crouch; slide when pressed while running fast |
+  | `Space` | Jump; hold forward to mantle a ledge up to chest height |
+  | `Alt` | Walk |
+  | `R` | Reload |
+  | `K` | Respawn at the next spawn (also skips the wait after dying) |
+  | `F3` | Debug overlay |
+  | `F7` | V-sync on or off (kept when the tuning file reloads) |
+  | `Esc` | Free the mouse (so does switching to another window) |
 - The map: every placed model with its textures (alpha-tested, blended and
   glowing parts as the model asks), the terrain with its texture layers
   blended by the per-vertex weights, a detail texture and the baked light,
@@ -146,14 +163,16 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   invisible `com_inv_col` walls stop the player and let bolts through.
   Building meshes are open shells: they block from both faces.
 - You play an Imperial rifleman (`imp_inf_rifleman`): you start at an Empire
-  command post spawn and every respawn takes the next one. Death regions and
+  command post spawn, facing the way its spawn path points, and every
+  respawn takes the next one. Death regions and
   falling under the map kill you. The rifle's rate, clip, reload and damage,
   your health, run and strafe speed, jump and eye heights come from the
   class's original data (`map: (unit_stats: true)` in the tuning file);
   sprint, ADS, spread, recoil and the 600 m/s bolts stay modern choices.
 - The first-person arms and E-11 are the game's own models, animated by the
-  original first-person clips (idle, run, sprint pose, jump and landing,
-  reload, the shot kick). Aiming down sights lines the eye up over the top of
+  original first-person clips (idle, run, reload, the shot kick) with
+  procedural sprint, air and landing poses (the original jump and landing
+  clips swing the rifle off the screen, so they are not played). Aiming down sights lines the eye up over the top of
   the scope (`viewmodel` in the tuning file: the rifle has no sight
   hardpoint). The muzzle flash sits at the rifle's `hp_fire`.
 - Targets are rebel riflemen (`all_inf_rifleman`) animated by the original

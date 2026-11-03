@@ -240,6 +240,32 @@ fn viewmodel_animator_runs() {
     }
 }
 
+/// Jumping and landing keep the rifle on the screen: `hp_weapons` stays
+/// within a few degrees of where it sits at idle (about 21 degrees off the
+/// view axis), and moves smoothly.
+#[test]
+fn viewmodel_keeps_the_rifle_in_view_through_a_jump() {
+    let a = need!("imp_inf_rifleman");
+    let fp = a.first_person.as_ref().unwrap();
+    let mut vm = ViewmodelAnimator::default();
+    let weapon = |vm: &ViewmodelAnimator| vm.camera_space(&fp.rig)[fp.rig.weapon.unwrap()].translation;
+    let off_axis = |p: Vec3| (p[0].hypot(p[1])).atan2(p[2]).to_degrees();
+    let dt = 1.0 / 60.0;
+    vm.update(&fp.rig, dt, &ViewmodelMotion::default());
+    let idle = off_axis(weapon(&vm));
+    let mut last = weapon(&vm);
+    // 0.8 s in the air, then 1.2 s on the ground.
+    for frame in 0..120 {
+        let m = ViewmodelMotion { airborne: frame < 48, ..Default::default() };
+        vm.update(&fp.rig, dt, &m);
+        let p = weapon(&vm);
+        assert!(p[2] > 0.4, "frame {frame}: {p:?}");
+        assert!((off_axis(p) - idle).abs() < 6.0, "frame {frame}: {:.1} vs idle {idle:.1}", off_axis(p));
+        assert!(length(sub(p, last)) < 0.05, "frame {frame}: jumps from {last:?} to {p:?}");
+        last = p;
+    }
+}
+
 /// Handedness pinned with real data. Scene space is right-handed with +Y
 /// up and soldiers face +Z, so a soldier's right is forward x up =
 /// (0, 0, 1) x (0, 1, 0) = (-1, 0, 0). In first person the eye looks along
