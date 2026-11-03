@@ -5,3 +5,4 @@ pub mod rules;
 pub mod scripts;
 pub mod terrain;
 pub mod textures;
+pub mod world;

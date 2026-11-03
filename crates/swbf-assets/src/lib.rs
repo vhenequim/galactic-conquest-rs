@@ -8,6 +8,7 @@ pub mod model;
 pub mod script;
 pub mod terrain;
 pub mod texture;
+pub mod world;
 
 use std::borrow::Cow;
 
