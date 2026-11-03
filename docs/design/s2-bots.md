@@ -167,6 +167,7 @@ Match::view() -> MatchView                // what bots see
 Match::soldiers() / soldier(id) / bolts() / conquest() / events() / outcome()
 Match::human() / tick() / time() / dt() / scene() / world() / setup() / classes()
 Match::debug_set_post(post, owner, charge)
+Match::retune(SimTuning)                 // hot-reloaded tuning: classes rebuilt, rigs kept
 Match::state_hash() -> u64                // FNV over quantised state
 ```
 
@@ -705,7 +706,7 @@ the lab tunes them.
 AiSettings { difficulty: [Difficulty; 2], seed, profile_path: Option<PathBuf> }; AiSettings::from_setup(&MatchSetup)
 Brains::new(&MatchView, Arc<NavMesh>, AiSettings) -> Brains        // impl battle_sim::Agents
 Brains::debug(id) -> Option<BotDebug>   // difficulty, goal, action, target, awareness, contacts, path, cover, aim_error, reacting
-Brains::profiles() / nav() / profile_error()
+Brains::profiles() / set_profiles(Profiles) / nav() / profile_error()
 profile::{BotProfile, Profiles}; perception::{Perception, Contact, Source}
 duel::{DuelConfig, DuelTarget, DuelReport, run_duel}
 ```

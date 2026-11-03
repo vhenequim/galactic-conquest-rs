@@ -131,6 +131,13 @@ impl Brains {
         &self.profiles
     }
 
+    /// Replaces the difficulty profiles (the app reloads `difficulty.ron`
+    /// while it runs); bots use them from their next decision.
+    pub fn set_profiles(&mut self, profiles: Profiles) {
+        self.profiles = profiles;
+        self.profile_error = None;
+    }
+
     /// Why the difficulty override file was not used.
     pub fn profile_error(&self) -> Option<&str> {
         self.profile_error.as_deref()

@@ -488,6 +488,18 @@ impl Match {
         &self.classes
     }
 
+    /// New tuning while the match runs (the app's hot-reloaded tuning
+    /// file): every class is rebuilt from it and the scene's unit stats,
+    /// keeping its rig. Soldiers keep their state; new numbers apply from
+    /// the next tick (health limits at the next spawn).
+    pub fn retune(&mut self, tuning: SimTuning) {
+        for (slot, class) in self.classes.iter_mut().enumerate() {
+            let name = self.setup.teams[slot.min(1)].class.clone();
+            *class = ClassSpec::new(&name, &tuning, self.scene.unit(&name), class.rig.clone());
+        }
+        self.tuning = tuning;
+    }
+
     /// Sets a post's owner and charge (scripts and HUD work).
     pub fn debug_set_post(&mut self, post: PostId, owner: Option<TeamId>, charge: f32) {
         if let Some(p) = self.conquest.posts.get_mut(post.index()) {
