@@ -18,8 +18,8 @@ one map with infantry only.
 | --- | --- | --- | --- |
 | M0 Importers | Read textures, models and Lua scripts from your install; `gctool` CLI | 1 day | Done 2026-11-02 |
 | M1 Rules engine | The full GC turn loop with the original AI, playable in a terminal | 1 to 2 weeks | Done 2026-11-02 |
-| S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | In progress |
-| S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | |
+| S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
+| S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | In progress |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | |
 | S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
@@ -55,7 +55,7 @@ dropped. Auto-resolve stays as the fallback for battles not yet playable.
   `gc_core::autoresolve`, close to a coin flip, so AI-vs-AI games run long
   (median 442 half-turns). Tune it once there is a graphical client to play with.
 
-## S0 Battle data (in progress)
+## S0 Battle data (done)
 
 Importers for what a battle needs, verified on Mos Eisley (`tat/tat2.lvl`) and the
 unit sides (`side/*.lvl`):
@@ -68,6 +68,13 @@ unit sides (`side/*.lvl`):
 - Soldier animations (`zaa_`, `zaf_`).
 - Mission setup: run `tat2g_con` in the Lua VM to get teams, classes,
   reinforcements and command posts.
+
+Results on Mos Eisley: the terrain is flat (all relief comes from building
+collision); 6 command posts with spawn paths; an AI graph of 200 hubs and 249
+cover hints; the Empire rifle fires 6 shots/s for 60 damage; soldier animations
+decode with root motion; the mission gives 28 units and 150 tickets per side.
+Every importer runs over the whole install with 0 failures. Format notes are in
+`docs/formats/`.
 
 ## S1 Shooter core
 
