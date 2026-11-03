@@ -4,6 +4,7 @@
 //! is bundled with this crate.
 
 pub mod collision;
+pub mod anim;
 pub mod install;
 pub mod model;
 pub mod odf;
