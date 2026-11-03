@@ -112,9 +112,11 @@ pub fn setup_effects(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     tuning: Res<TuningRes>,
 ) {
     let b = &tuning.0.bolt;
+    let scorch = crate::scenery::image_from_texture(&scorch_texture(64), true).ok().map(|i| images.add(i));
     let assets = EffectAssets {
         bolt_mesh: meshes.add(Capsule3d::new(0.5, 1.0).mesh().rings(1).longitudes(10).latitudes(6)),
         player_bolt: materials.add(glow(b.color, b.brightness)),
@@ -122,15 +124,35 @@ pub fn setup_effects(
         spark_mesh: meshes.add(Cuboid::new(0.02, 0.02, 0.02)),
         spark: materials.add(glow([1.0, 0.55, 0.2], 6000.0)),
         hit_spark: materials.add(glow([1.0, 0.25, 0.15], 8000.0)),
-        decal_mesh: meshes.add(Rectangle::new(0.16, 0.16)),
+        decal_mesh: meshes.add(Rectangle::new(0.24, 0.24)),
         decal: materials.add(StandardMaterial {
             base_color: Color::srgba(0.02, 0.02, 0.02, 0.85),
+            base_color_texture: scorch,
             alpha_mode: AlphaMode::Blend,
             perceptual_roughness: 1.0,
             ..default()
         }),
     };
     commands.insert_resource(assets);
+}
+
+/// A round scorch mark: white, opaque in the middle, fading to clear at
+/// the rim with a little ragged noise (the material darkens it).
+pub fn scorch_texture(size: u32) -> battle_scene::Texture {
+    let n = size.max(2) as usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = ((x as f32 + 0.5) / n as f32 * 2.0 - 1.0, (y as f32 + 0.5) / n as f32 * 2.0 - 1.0);
+            let r = (u * u + v * v).sqrt();
+            let angle = v.atan2(u);
+            let rim = 0.8 + 0.12 * (angle * 5.0).sin() * (angle * 3.0 + 1.0).cos();
+            let a = (1.0 - (r / rim).clamp(0.0, 1.0)).powf(0.3);
+            let i = (y * n + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, (a * 255.0) as u8]);
+        }
+    }
+    battle_scene::Texture { width: n as u32, height: n as u32, rgba }
 }
 
 /// Keeps the bolt materials in step with hot-reloaded tuning.
@@ -151,24 +173,32 @@ pub fn sync_bolt_materials(
     }
 }
 
+/// Narrowest a bolt is drawn, as an angle from the camera (radians): far
+/// bolts stay a couple of pixels wide.
+pub const MIN_BOLT_ANGLE: f32 = 0.0022;
+
 /// Draws each bolt as a streak whose head sits between its last two
-/// fixed-step positions.
+/// fixed-step positions, never thinner than [`MIN_BOLT_ANGLE`].
 pub fn draw_bolts(
     fixed: Res<Time<Fixed>>,
     tuning: Res<TuningRes>,
+    camera: Query<&Transform, (With<crate::camera::WorldCamera>, Without<BoltFlight>)>,
     mut q: Query<(&BoltFlight, &mut Transform, &mut Visibility)>,
 ) {
     let alpha = fixed.overstep_fraction();
     let b = &tuning.0.bolt;
+    let eye = camera.single().map(|c| c.translation).ok();
     for (f, mut t, mut vis) in &mut q {
         let head = f.drawn_prev.lerp(f.drawn_curr, alpha);
         let flown = (f.bolt.travelled - f.bolt.speed * fixed.delta_secs() * (1.0 - alpha)).max(0.0);
         let len = b.length.min(flown + 0.05).max(0.05);
         let dir = f.bolt.dir;
         // The capsule mesh is 2 long on Y; stretched, its caps taper the streak.
-        *t = Transform::from_translation(head - dir * (len * 0.5))
+        let centre = head - dir * (len * 0.5);
+        let thickness = eye.map_or(b.thickness, |e| b.thickness.max(e.distance(centre) * MIN_BOLT_ANGLE));
+        *t = Transform::from_translation(centre)
             .with_rotation(Quat::from_rotation_arc(Vec3::Y, dir))
-            .with_scale(Vec3::new(b.thickness, len * 0.5, b.thickness));
+            .with_scale(Vec3::new(thickness, len * 0.5, thickness));
         *vis = Visibility::Visible;
     }
 }

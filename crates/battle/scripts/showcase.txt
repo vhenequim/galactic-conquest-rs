@@ -1,7 +1,7 @@
 # Gunplay showcase: hip fire, ADS, an uncompensated and a compensated
 # burst, a kill, the damage indicator, a slide, the debug overlay.
 # Run from the repository root:
-#   cargo run --release -p battle -- --script crates/battle/scripts/showcase.txt --mute
+#   cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
 # Times are simulation seconds; screenshots go to out/battle/.
 
 # Hip fire at the standing dummy 15 m ahead (its chest).

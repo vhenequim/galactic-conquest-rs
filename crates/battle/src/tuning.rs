@@ -42,6 +42,8 @@ pub struct Tuning {
     pub dummy: DummyTuning,
     pub hud: HudTuning,
     pub audio: AudioTuning,
+    pub viewmodel: ViewmodelTuning,
+    pub map: MapTuning,
 }
 
 /// Mouse, field of view and display.
@@ -542,6 +544,48 @@ impl Default for AudioTuning {
     }
 }
 
+/// The real first-person rifle (on a map): where its sight is and how
+/// far it sits in front of the eye when aimed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewmodelTuning {
+    /// The point the eye looks through when aiming, in the rifle's model
+    /// space (metres; +Z along the barrel, +Y up). The rifle model has no
+    /// sight hardpoint, so this is tuned by eye.
+    pub sight: [f32; 3],
+    /// Distance from the eye to the sight point when aimed, metres.
+    pub eye_relief: f32,
+    /// Offset of the whole viewmodel at the hip, viewmodel camera space
+    /// (x right, y up, -z ahead), metres.
+    pub hip_offset: [f32; 3],
+    /// Vertical field of view of the viewmodel camera for the real rifle,
+    /// degrees (the box rifle uses `camera.viewmodel_fov_deg`).
+    pub fov_deg: f32,
+}
+
+impl Default for ViewmodelTuning {
+    fn default() -> Self {
+        ViewmodelTuning { sight: [0.0, 0.172, -0.14], eye_relief: 0.2, hip_offset: [0.0, 0.0, 0.0], fov_deg: 55.0 }
+    }
+}
+
+/// Real maps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapTuning {
+    /// Take the player's rate of fire, clip, reload time, damage, health,
+    /// run and strafe speeds, jump and eye heights from the class's
+    /// original data (the values above are then overridden); false keeps
+    /// this file's values.
+    pub unit_stats: bool,
+}
+
+impl Default for MapTuning {
+    fn default() -> Self {
+        MapTuning { unit_stats: true }
+    }
+}
+
 /// The shipped tuning file, next to this crate's sources.
 pub fn default_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("tuning.ron")
@@ -714,6 +758,12 @@ impl Tuning {
         c(&mut h.hit_marker_time, 0.0, 10.0);
         c(&mut h.damage_indicator_time, 0.0, 10.0);
         c(&mut self.audio.volume, 0.0, 4.0);
+        let v = &mut self.viewmodel;
+        for x in v.sight.iter_mut().chain(v.hip_offset.iter_mut()) {
+            c(x, -2.0, 2.0);
+        }
+        c(&mut v.eye_relief, 0.0, 2.0);
+        c(&mut v.fov_deg, 20.0, 120.0);
         self
     }
 }

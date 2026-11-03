@@ -113,48 +113,84 @@ cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.
 
 ## Battle
 
-`battle` (crate `crates/battle`) is the first-person shooter core: modern
-movement, one rifle with modern gunplay, and target dummies in a test arena
-(the real Mos Eisley map replaces the arena later). It needs no game files.
+`battle` (crate `crates/battle`) is the first-person shooter: Mos Eisley
+(`tat2g_con`) read from your install, modern movement, one rifle with modern
+gunplay, and animated rebel soldiers to shoot. `--arena` plays a test arena
+instead, which needs no game files; so does a run that cannot find the
+install (it says so and falls back to the arena).
 
 ```bash
-cargo run --release -p battle                       # play (click to capture the mouse)
+cargo run --release -p battle                       # Mos Eisley (click to capture the mouse)
+cargo run --release -p battle -- --arena            # the test arena
+cargo run --release -p battle -- --mission tat2g_con --lvl-dir "<install>/GameData/data/_lvl_pc"
 cargo run --release -p battle -- --debug --tick-hz 240
 cargo run --release -p battle -- --tuning my.ron   # another tuning file
+cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then exit
 ```
 
 - Keys: `WASD` move, mouse look (raw counts, no smoothing), left button fire,
   right button aim down sights, `Shift` sprint, `Ctrl`/`C` crouch (slide
   when sprinting), `Space` jump (mantles a ledge up to chest height when you
-  hold forward), `Alt` walk, `R` reload, `F3` debug overlay, `F7` v-sync,
-  `Esc` frees the mouse.
+  hold forward), `Alt` walk, `R` reload, `K` respawn, `F3` debug overlay,
+  `F7` v-sync, `Esc` frees the mouse.
+- The map: every placed model with its textures (alpha-tested, blended and
+  glowing parts as the model asks), the terrain with its texture layers
+  blended by the per-vertex weights, a detail texture and the baked light,
+  the sky dome and the Star Destroyers crossing the sky around the camera.
+  The lights come from the map's own light data: the sun (with shadows), the
+  sand's upward bounce light and the global ambient. A light desert haze is
+  added (the original has no fog on tat2).
+- Collision: every collider of the map (meshes, boxes, balls, cylinders and
+  the terrain heightfield) as avian static colliders. Colliders that stop
+  soldiers stop the player; those that stop ordnance stop bolts; the
+  invisible `com_inv_col` walls stop the player and let bolts through.
+  Building meshes are open shells: they block from both faces.
+- You play an Imperial rifleman (`imp_inf_rifleman`): you start at an Empire
+  command post spawn and every respawn takes the next one. Death regions and
+  falling under the map kill you. The rifle's rate, clip, reload and damage,
+  your health, run and strafe speed, jump and eye heights come from the
+  class's original data (`map: (unit_stats: true)` in the tuning file);
+  sprint, ADS, spread, recoil and the 600 m/s bolts stay modern choices.
+- The first-person arms and E-11 are the game's own models, animated by the
+  original first-person clips (idle, run, sprint pose, jump and landing,
+  reload, the shot kick). Aiming down sights lines the eye up over the top of
+  the scope (`viewmodel` in the tuning file: the rifle has no sight
+  hardpoint). The muzzle flash sits at the rifle's `hp_fire`.
+- Targets are rebel riflemen (`all_inf_rifleman`) animated by the original
+  third-person clips, hit through capsules fitted to their skeleton (head x2,
+  torso x1, limbs x0.75): at every rebel command post one shoots back, one
+  stands guard and one strafes; three more stand, strafe and walk in sight
+  of your spawn; six patrol the AI graph, walking or running. They play hit
+  reactions and death clips, and come back at their post 3 s after dying.
 - Every feel number lives in `crates/battle/assets/tuning.ron`: mouse
   sensitivity in cm/360 and DPI, field of view (vertical, 59 = 90 horizontal
   at 16:9), speeds, acceleration and friction, jump, slide, mantle, the
   rifle's rate, spread, recoil pattern, reload and ADS times, bolt speed and
-  look, damage by zone, HUD timings, volume. Save the file while the game
-  runs and it reloads; a broken file keeps the last good tuning and shows
-  the error at the top of the screen. Values left out keep their defaults.
-- The base numbers come from the original rifleman and E-11
-  (`imp_inf_rifleman`, `imp_weap_inf_rifle`): run 7.0 m/s, strafe 5.25,
-  jump 1.78 m, eye 1.8/1.3 m, 400 HP, 6 shots/s, 50-round clip, 1.5 s
-  reload, 60 damage. Bolts fly at 600 m/s (twice the original).
+  look, damage by zone, HUD timings, volume, the first-person sight. Save the
+  file while the game runs and it reloads; a broken file keeps the last good
+  tuning and shows the error at the top of the screen. Values left out keep
+  their defaults.
 - The simulation steps at 120 Hz and everything drawn is interpolated
   between steps. Sounds are synthesized placeholders (`--mute` silences
   them).
 
-Verification runs render with a fixed 1/60 s per frame after a warm-up, so
-they are reproducible, and write screenshots under `out/battle/`.
+Verification runs render with a fixed 1/60 s per frame after a warm-up (at
+least 6 s of wall-clock time on a map, while its pipelines compile), so they
+are reproducible, and write screenshots under `out/battle/`.
 `--screenshot FILE` captures the spawn view; `--script FILE` plays timed
 actions (one per line: `time action args`, `#` comments) and can take many
 screenshots. Actions: `tp x y z yaw pitch`, `move forward right`,
 `look right up [seconds]`, `lookat yaw pitch`, `fire|ads|sprint|crouch|walk|jump on|off`,
-`press jump|crouch|reload`, `shot FILE`, `debug on|off`, `quit`.
+`press jump|crouch|reload|respawn`, `shot FILE`, `debug on|off`,
+`god on|off` (no lasting damage), `slowmo FRACTION` (simulated time per
+frame, for screenshots of fast bolts), `quit`. Map positions are scene space
+(metres, yaw 0 looks along -Z).
 
 ```bash
 cargo run --release -p battle -- --screenshot out/battle/spawn.png
-cargo run --release -p battle -- --script crates/battle/scripts/showcase.txt --mute
-cargo run --release -p battle -- --script crates/battle/scripts/movement.txt --mute
+cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
+cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
+cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
 ```
 
 ## Using gctool

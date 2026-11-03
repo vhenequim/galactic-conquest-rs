@@ -21,7 +21,7 @@ use crate::hitbox::mannequin;
 use crate::movement::{MoveInput, MoveState};
 use crate::physics::AvianWorld;
 use crate::script::{Action, Button, Press, ScriptRunner};
-use crate::viewmodel::muzzle_in_view;
+use crate::viewmodel::{carry_over, muzzle_in_view};
 use crate::weapon::{Aim, WeaponInput, WeaponState};
 
 /// The player's team (bolts never hit their own team).
@@ -79,6 +79,7 @@ pub struct PlayerIntent {
     pub jump_pressed: bool,
     pub crouch_pressed: bool,
     pub reload_pressed: bool,
+    pub respawn_pressed: bool,
 }
 
 /// What the fixed steps did since the last frame, for the camera's feel.
@@ -115,6 +116,10 @@ pub struct InputMode {
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct DebugOverlay(pub bool);
 
+/// The player takes no lasting damage (script `god on`).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct GodMode(pub bool);
+
 /// A running script and its clock (simulation seconds).
 #[derive(Resource, Debug, Clone)]
 pub struct ScriptState {
@@ -147,7 +152,7 @@ pub fn spawn_player(mut commands: Commands, tuning: Res<TuningRes>, spawn: Res<P
 
 /// Keyboard and mouse into [`PlayerIntent`]; mouse look straight into the
 /// aim. Esc frees the cursor, a click captures it, F3 toggles the debug
-/// overlay, F7 v-sync.
+/// overlay, F7 v-sync, K respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn read_input(
     mode: Res<InputMode>,
@@ -206,6 +211,7 @@ pub fn read_input(
         intent.crouch = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::KeyC);
     }
     intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
+    intent.respawn_pressed |= keys.just_pressed(KeyCode::KeyK);
 
     // Raw mouse counts, no smoothing; ADS scales by the zoom
     // (focal-length matching) times the ADS setting.
@@ -238,10 +244,12 @@ pub fn apply_vsync(tuning: Res<TuningRes>, mut windows: Query<&mut Window, With<
 /// clock.
 #[allow(clippy::too_many_arguments)]
 pub fn drive_script(
+    mut commands: Commands,
     time: Res<Time>,
     state: Option<ResMut<ScriptState>>,
     mut intent: ResMut<PlayerIntent>,
     mut overlay: ResMut<DebugOverlay>,
+    mut god: ResMut<GodMode>,
     mut shots: ResMut<ShotRequests>,
     mut feel: ResMut<Feel>,
     mut player: Query<(&mut PlayerAim, &mut Mover, &mut Interp), With<Player>>,
@@ -289,9 +297,14 @@ pub fn drive_script(
                 Press::Jump => intent.jump_pressed = true,
                 Press::Crouch => intent.crouch_pressed = true,
                 Press::Reload => intent.reload_pressed = true,
+                Press::Respawn => intent.respawn_pressed = true,
             },
             Action::Shot(path) => shots.0.push(path),
             Action::Debug(on) => overlay.0 = on,
+            Action::God(on) => god.0 = on,
+            Action::Slowmo(f) => commands.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(crate::SCRIPT_FRAME * f64::from(f)),
+            )),
             Action::Quit => state.quit = true,
         }
     }
@@ -313,6 +326,7 @@ pub fn simulate_player(
     mut status: ResMut<PlayerStatus>,
     mut fire: MessageWriter<FireBolt>,
     mut sounds: MessageWriter<Sound>,
+    vm_muzzle: Res<crate::fpview::ViewmodelMuzzle>,
     mut player: Query<
         (Entity, &mut Mover, &mut Gun, &mut PlayerAim, &mut Interp, &mut Target, &Health),
         (With<Player>, Without<Respawn>),
@@ -376,7 +390,11 @@ pub fn simulate_player(
         let cone = Quat::from_euler(EulerRot::YXZ, (-shot.spread.x).to_radians(), shot.spread.y.to_radians(), 0.0);
         let dir = view * cone * Vec3::NEG_Z;
         let fov = world_fov(t, gun.0.ads);
-        let muzzle = eye + view * muzzle_in_view(gun.0.ads, t.camera.viewmodel_fov_deg.to_radians(), fov);
+        let offset = match vm_muzzle.0 {
+            Some(p) => carry_over(p, crate::camera::viewmodel_fov(t, true), fov),
+            None => muzzle_in_view(gun.0.ads, crate::camera::viewmodel_fov(t, false), fov),
+        };
+        let muzzle = eye + view * offset;
         fire.write(FireBolt {
             origin: eye,
             dir,
@@ -418,13 +436,18 @@ pub fn simulate_player(
     };
 }
 
-/// Health regeneration, death and respawn.
-#[allow(clippy::type_complexity)]
+/// Health regeneration, death (also in kill zones), and respawn after a
+/// delay or at once on request, at the next spawn point of the cycle.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn player_health(
     mut commands: Commands,
     time: Res<Time>,
     tuning: Res<TuningRes>,
-    spawn: Res<PlayerSpawn>,
+    mut spawn: ResMut<PlayerSpawn>,
+    mut intent: ResMut<PlayerIntent>,
+    god: Res<GodMode>,
+    zones: Option<Res<crate::level::KillZones>>,
+    cycle: Option<ResMut<crate::level::SpawnCycle>>,
     mut player: Query<
         (Entity, &mut Health, &mut Mover, &mut Gun, &mut PlayerAim, &mut Interp, &mut Target, Option<&mut Respawn>),
         With<Player>,
@@ -436,6 +459,18 @@ pub fn player_health(
     let t = &tuning.0;
     let dt = time.delta_secs();
     health.since_damage += dt;
+    if god.0 && respawn.is_none() {
+        health.current = health.max;
+    }
+    if respawn.is_none() && zones.is_some_and(|z| z.kills(mover.0.feet)) {
+        health.current = 0.0;
+    }
+    let respawn_now = std::mem::take(&mut intent.respawn_pressed);
+    if respawn_now && respawn.is_none() {
+        commands.entity(e).insert(Respawn(0.0));
+        target.hitboxes.clear();
+        return;
+    }
     match respawn {
         None if health.is_dead() => {
             commands.entity(e).insert(Respawn(t.player.respawn_time));
@@ -449,6 +484,9 @@ pub fn player_health(
         Some(mut r) => {
             r.0 -= dt;
             if r.0 <= 0.0 {
+                if let Some(next) = cycle.and_then(|mut c| c.take()) {
+                    *spawn = next;
+                }
                 commands.entity(e).remove::<Respawn>();
                 *health = Health::new(t.player.health);
                 mover.0 = MoveState::new(spawn.feet, &t.movement);

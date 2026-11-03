@@ -454,12 +454,17 @@ name = "battle"
 version = "0.1.0"
 dependencies = [
  "avian3d",
+ "battle-scene",
  "bevy",
  "bevy_egui",
  "clap",
+ "gc-scene",
  "ron 0.11.0",
  "serde",
+ "soldier",
+ "swbf-assets",
  "thiserror 2.0.21",
+ "ucfb",
 ]
 
 [[package]]

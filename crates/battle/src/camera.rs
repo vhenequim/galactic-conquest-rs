@@ -87,6 +87,12 @@ pub fn world_fov(t: &Tuning, ads: f32) -> f32 {
     2.0 * (hip + (aimed - hip) * f).atan()
 }
 
+/// The viewmodel camera's vertical field of view (radians): the real
+/// rifle's or the box rifle's.
+pub fn viewmodel_fov(t: &Tuning, real: bool) -> f32 {
+    if real { t.viewmodel.fov_deg.to_radians() } else { t.camera.viewmodel_fov_deg.to_radians() }
+}
+
 /// The view rotation for yaw and pitch in degrees, roll in radians.
 pub fn view_rotation(yaw_deg: f32, pitch_deg: f32, roll: f32) -> Quat {
     Quat::from_euler(EulerRot::YXZ, yaw_deg.to_radians(), pitch_deg.to_radians(), roll)
@@ -98,6 +104,7 @@ pub fn spawn_rig(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     tuning: Res<TuningRes>,
+    map: Option<Res<crate::level::Map>>,
 ) {
     let t = &tuning.0;
     let world = commands
@@ -111,7 +118,7 @@ pub fn spawn_rig(
             Projection::Perspective(PerspectiveProjection {
                 fov: world_fov(t, 0.0),
                 near: 0.05,
-                far: 3000.0,
+                far: 8000.0,
                 ..default()
             }),
             DistanceFog {
@@ -143,7 +150,11 @@ pub fn spawn_rig(
         ))
         .id();
     commands.entity(world).add_child(vm);
-    viewmodel::spawn_rifle(&mut commands, vm, &mut meshes, &mut materials);
+    // The box rifle stands in when the player's class has no real one.
+    let real = map.is_some_and(|m| m.0.player.as_ref().is_some_and(|p| p.first_person.is_some()));
+    if !real {
+        viewmodel::spawn_rifle(&mut commands, vm, &mut meshes, &mut materials);
+    }
 }
 
 /// Places the camera and animates the viewmodel, every rendered frame.
@@ -162,6 +173,7 @@ pub fn update_camera(
         (With<MuzzleFlash>, Without<ViewmodelRoot>, Without<WorldCamera>),
     >,
     mut light: Query<&mut PointLight, With<MuzzleLight>>,
+    real: Query<&crate::fpview::FpRig>,
 ) {
     let Ok((interp, mover, gun, aim, health)) = player.single() else { return };
     let Ok((mut cam_t, mut proj, mut feel)) = cams.single_mut() else { return };
@@ -224,13 +236,22 @@ pub fn update_camera(
     if let Ok(mut vp) = vm_proj.single_mut()
         && let Projection::Perspective(p) = &mut *vp
     {
-        p.fov = c.viewmodel_fov_deg.to_radians();
+        p.fov = viewmodel_fov(t, real.single().is_ok());
     }
 
     // The rifle.
     if let Ok(mut root) = vm_root.single_mut() {
-        let mut pose = viewmodel::base_pose(ads, feel.sprint);
-        if let Some(r) = g.reload {
+        // The real rifle animates its own sprint, reload and kick; the
+        // camera adds only the aim, a lighter kick, sway and bob.
+        let fp = real.single().ok();
+        let kick_scale = if fp.is_some() { 0.5 } else { 1.0 };
+        let mut pose = match fp {
+            Some(f) => f.root_pose(ads, &t.viewmodel),
+            None => viewmodel::base_pose(ads, feel.sprint),
+        };
+        if let Some(r) = g.reload
+            && fp.is_none()
+        {
             let k = (r.progress() * PI).sin();
             pose.translation += Vec3::new(-0.02, -0.07, 0.03) * k;
             pose.rotation *= Quat::from_euler(EulerRot::YXZ, 0.2 * k, 0.35 * k, 0.5 * k);
@@ -239,12 +260,12 @@ pub fn update_camera(
             pose.translation.y -= 0.4;
         }
         let aim_damp = 1.0 - 0.6 * ads;
-        pose.translation += Vec3::new(0.0, 0.0, feel.kick_back.x) * (1.0 - 0.4 * ads);
+        pose.translation += Vec3::new(0.0, 0.0, feel.kick_back.x) * (1.0 - 0.4 * ads) * kick_scale;
         pose.translation += Vec3::new(bob.x * 0.6, bob.y * 0.6, 0.0) * aim_damp;
         pose.rotation = Quat::from_euler(
             EulerRot::YXZ,
             (feel.sway.x * aim_damp).to_radians(),
-            ((feel.sway.y * aim_damp) + feel.kick_up.x * (1.0 - 0.5 * ads)).to_radians(),
+            ((feel.sway.y * aim_damp) + feel.kick_up.x * (1.0 - 0.5 * ads) * kick_scale).to_radians(),
             0.0,
         ) * pose.rotation;
         *root = pose;

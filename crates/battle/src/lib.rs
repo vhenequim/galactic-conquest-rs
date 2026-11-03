@@ -11,28 +11,41 @@
 //! * Bevy systems: [`physics`] (avian3d behind [`collide::CollisionWorld`]),
 //!   [`combat`], [`player`], [`dummy`], [`camera`], [`viewmodel`],
 //!   [`effects`], [`hud`], [`shot`].
-//! * [`arena`] is the test level, behind a module boundary: a real map
-//!   replaces it by spawning static colliders with
-//!   [`physics::static_collider`] and inserting a [`player::PlayerSpawn`].
+//! * [`arena`] is the test level, behind a module boundary. [`level`]
+//!   loads a real map from the install instead (Mos Eisley, `tat2g_con`,
+//!   by default): [`scenery`] and [`terrain`] draw it, [`colliders`] turns
+//!   its colliders into avian ones, [`bots`] places animated rebel targets
+//!   ([`rig`] draws soldier rigs, [`patrol`] walks the AI graph), and
+//!   [`fpview`] is the real first-person rifle. [`atmosphere`] reads the
+//!   map's lights and sky.
 //!
 //! The simulation runs in `FixedUpdate` ([`BattlePlugin::tick_hz`],
 //! 120 Hz by default) and everything drawn is interpolated between steps.
 
 pub mod arena;
+pub mod atmosphere;
 pub mod audio;
 pub mod ballistics;
+pub mod bots;
 pub mod camera;
 pub mod collide;
+pub mod colliders;
 pub mod combat;
 pub mod dummy;
 pub mod effects;
+pub mod fpview;
 pub mod hitbox;
 pub mod hud;
+pub mod level;
 pub mod movement;
+pub mod patrol;
 pub mod physics;
 pub mod player;
+pub mod rig;
+pub mod scenery;
 pub mod script;
 pub mod shot;
+pub mod terrain;
 pub mod tuning;
 pub mod viewmodel;
 pub mod weapon;
@@ -128,12 +141,22 @@ impl Plugin for BattlePlugin {
             .init_resource::<HudState>()
             .init_resource::<effects::FxRng>()
             .init_resource::<player::PlayerSpawn>()
+            .init_resource::<fpview::ViewmodelMuzzle>()
+            .init_resource::<player::GodMode>()
             .add_message::<combat::FireBolt>()
             .add_message::<combat::Damaged>()
             .add_message::<combat::Impact>()
             .add_plugins(audio::SoundPlugin { muted: self.muted })
             .configure_sets(FixedUpdate, (SimSet::Input, SimSet::Actors, SimSet::Bolts, SimSet::After).chain())
-            .add_systems(Startup, (camera::spawn_rig, player::spawn_player, effects::setup_effects))
+            .add_systems(
+                Startup,
+                (
+                    camera::spawn_rig,
+                    fpview::spawn_viewmodel.after(camera::spawn_rig),
+                    player::spawn_player,
+                    effects::setup_effects,
+                ),
+            )
             .add_systems(FixedUpdate, player::drive_script.in_set(SimSet::Input))
             .add_systems(FixedUpdate, (player::simulate_player, dummy::simulate_dummies).chain().in_set(SimSet::Actors))
             .add_systems(FixedUpdate, combat::step_bolts.in_set(SimSet::Bolts))
@@ -146,6 +169,7 @@ impl Plugin for BattlePlugin {
                     player::apply_vsync,
                     combat::interpolate,
                     camera::update_camera,
+                    fpview::animate_viewmodel,
                     effects::draw_bolts,
                     effects::spawn_impacts,
                     effects::muzzle_lights,
@@ -171,6 +195,7 @@ pub fn watch_tuning(
     mut watch: ResMut<TuningWatch>,
     mut tuning: ResMut<TuningRes>,
     mut status: ResMut<TuningStatus>,
+    unit: Option<Res<level::UnitStats>>,
 ) {
     watch.timer += time.delta_secs();
     if watch.timer < WATCH_PERIOD {
@@ -184,8 +209,13 @@ pub fn watch_tuning(
     }
     watch.modified = modified;
     match Tuning::load(&path) {
-        Ok(t) => {
+        Ok(mut t) => {
             info!("tuning reloaded from {}", path.display());
+            if let Some(u) = &unit
+                && t.map.unit_stats
+            {
+                level::apply_unit_stats(&mut t, &u.0);
+            }
             tuning.0 = t;
             status.error = None;
             status.notice = Some(("tuning reloaded".into(), 0.0));
@@ -216,21 +246,54 @@ pub struct Options {
     pub muted: bool,
     pub debug_overlay: bool,
     pub tick_hz: f64,
+    /// The mission to play (`tat2g_con`); `None` for the test arena.
+    pub mission: Option<String>,
+    /// The install's `_lvl_pc` folder; found automatically when `None`.
+    pub lvl_dir: Option<PathBuf>,
+    /// Benchmark mode: run this many seconds without v-sync, print the
+    /// frame rates and exit.
+    pub bench: Option<f32>,
 }
 
 /// Frame length of scripted runs: every frame advances the simulation by
 /// exactly this much, whatever the real frame rate.
 pub const SCRIPT_FRAME: f64 = 1.0 / 60.0;
 
-/// Runs the shooter in the test arena until the window closes.
+/// Least wall-clock warm-up of a scripted run on a map, seconds.
+pub const MAP_WARMUP_SECONDS: f32 = 6.0;
+
+/// Runs the shooter on a map (or in the test arena) until the window
+/// closes. A map that cannot be loaded falls back to the arena.
 pub fn run(opts: Options) -> AppExit {
-    let (tuning, tuning_error) = match Tuning::load(&opts.tuning_path) {
+    let (mut tuning, tuning_error) = match Tuning::load(&opts.tuning_path) {
         Ok(t) => (t, None),
         Err(e) => {
             warn!("{e}; using the built-in tuning");
             (Tuning::default(), Some(e.to_string()))
         }
     };
+    let map = opts.mission.as_deref().and_then(|m| match level::MapData::load(m, opts.lvl_dir.clone()) {
+        Ok(d) => {
+            eprintln!(
+                "loaded {m} in {:.0} ms (scene {:.0} ms, soldiers {:.0} ms, lights {:.0} ms)",
+                d.report.total.as_secs_f64() * 1000.0,
+                d.report.scene.as_secs_f64() * 1000.0,
+                d.report.soldiers.as_secs_f64() * 1000.0,
+                d.report.atmosphere.as_secs_f64() * 1000.0
+            );
+            Some(std::sync::Arc::new(d))
+        }
+        Err(e) => {
+            eprintln!("warning: {e}; playing the test arena instead");
+            None
+        }
+    });
+    if let Some(d) = &map
+        && tuning.map.unit_stats
+        && let Some(unit) = d.player.as_ref().and_then(|p| d.scene.unit(&p.class))
+    {
+        level::apply_unit_stats(&mut tuning, unit);
+    }
     // A plain screenshot is a script: wait, capture, quit.
     let script = match (&opts.script, &opts.screenshot) {
         (Some(s), _) => Some(s.clone()),
@@ -247,16 +310,20 @@ pub fn run(opts: Options) -> AppExit {
     };
     let scripted = script.is_some();
 
+    let bench = opts.bench.filter(|_| !scripted);
+    if bench.is_some() {
+        tuning.input.vsync = false;
+    }
     let mut window = Window {
         title: "Battle".into(),
         resolution: WindowResolution::new(opts.width, opts.height),
         present_mode: if tuning.input.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync },
         ..default()
     };
-    if scripted {
+    if scripted || bench.is_some() {
         window.resolution = WindowResolution::new(opts.width, opts.height).with_scale_factor_override(1.0);
     }
-    let cursor = if scripted {
+    let cursor = if scripted || bench.is_some() {
         CursorOptions::default()
     } else {
         CursorOptions { grab_mode: CursorGrabMode::Locked, visible: false, ..default() }
@@ -279,11 +346,21 @@ pub fn run(opts: Options) -> AppExit {
         muted: opts.muted,
         script,
         debug_overlay: opts.debug_overlay,
-    })
-    .add_plugins(arena::ArenaPlugin);
+    });
+    // A map compiles many pipelines: give them a few seconds.
+    let min_seconds = if map.is_some() { MAP_WARMUP_SECONDS } else { 0.0 };
+    match map {
+        Some(data) => app.add_plugins(level::MapPlugin { data }),
+        None => app.add_plugins(arena::ArenaPlugin),
+    };
+    if let Some(seconds) = bench {
+        app.insert_resource(InputMode { scripted: true })
+            .insert_resource(shot::Bench { seconds: seconds.max(1.0), settle: min_seconds.max(2.0), ..default() })
+            .add_systems(Update, shot::run_bench);
+    }
     if scripted {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(SCRIPT_FRAME)))
-            .insert_resource(Warmup { frames: opts.warmup.max(1), prewarmed: false })
+            .insert_resource(Warmup { frames: opts.warmup.max(1), prewarmed: false, min_seconds, started: None })
             .add_systems(First, shot::warm_up);
     }
     app.run()
