@@ -14,5 +14,6 @@ png.workspace = true
 gc-data.workspace = true
 gc-core.workspace = true
 gc-scene.workspace = true
+soldier = { path = "../soldier" }
 serde_json.workspace = true
 serde.workspace = true

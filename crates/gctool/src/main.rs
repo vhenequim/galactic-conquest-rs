@@ -40,6 +40,8 @@ enum Cmd {
     Anim(cmd::anim::Args),
     /// Run a mission script (e.g. tat2g_con) and print what it sets up.
     Mission(cmd::mission::Args),
+    /// Load a soldier class's rig; render its animator scenarios with hitboxes into PNG sheets.
+    Soldier(cmd::soldier::Args),
 }
 
 fn main() -> Result<()> {
@@ -57,6 +59,7 @@ fn main() -> Result<()> {
         Cmd::Odf(a) => cmd::odf::run(a),
         Cmd::Anim(a) => cmd::anim::run(a),
         Cmd::Mission(a) => cmd::mission::run(a),
+        Cmd::Soldier(a) => cmd::soldier::run(a),
     }
 }
 

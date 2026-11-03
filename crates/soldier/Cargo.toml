@@ -1,0 +1,12 @@
+[package]
+name = "soldier"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The soldier rig: skinned models, skeleton, animation clips, a deterministic animator and skeleton-fitted hitboxes, renderer-independent"
+
+[dependencies]
+thiserror.workspace = true
+ucfb.workspace = true
+swbf-assets.workspace = true
+gc-scene.workspace = true
