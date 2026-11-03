@@ -1,0 +1,68 @@
+# Gunplay showcase: hip fire, ADS, an uncompensated and a compensated
+# burst, a kill, the damage indicator, a slide, the debug overlay.
+# Run from the repository root:
+#   cargo run --release -p battle -- --script crates/battle/scripts/showcase.txt --mute
+# Times are simulation seconds; screenshots go to out/battle/.
+
+# Hip fire at the standing dummy 15 m ahead (its chest).
+0.00  tp      0 0 20 0 0
+0.00  lookat  0 -2.4
+0.50  fire    on
+0.69  shot    out/battle/hip_fire.png
+0.70  fire    off
+
+# Aimed down sights at its head.
+1.20  lookat  0 -0.4
+1.20  ads     on
+1.60  shot    out/battle/ads.png
+1.70  fire    on
+1.89  shot    out/battle/ads_fire.png
+2.00  fire    off
+2.00  ads     off
+
+# A 2 s hip burst at the backstop 30 m away, not compensated: the view
+# climbs and sways, the crosshair blooms, the scorch marks show the pattern.
+2.60  tp      30 0 -150 0 0
+3.00  shot    out/battle/burst_before.png
+3.00  fire    on
+4.01  shot    out/battle/burst_streak.png
+5.00  shot    out/battle/burst_after.png
+5.00  fire    off
+5.80  shot    out/battle/burst_recovered.png
+
+# The same aimed, pulling down against the climb.
+6.20  tp      40 0 -150 0 0
+6.20  ads     on
+6.60  fire    on
+6.60  look    0 -3.5 1.33
+7.93  look    0 -0.8 0.67
+8.60  shot    out/battle/burst_compensated.png
+8.60  fire    off
+8.60  ads     off
+9.40  shot    out/battle/compensated_recovered.png
+
+# Back at the first dummy (40 HP left): one shot kills it.
+10.00 tp      0 0 20 0 -2.4
+10.50 fire    on
+10.60 fire    off
+10.60 shot    out/battle/kill.png
+11.00 shot    out/battle/kill_fall.png
+
+# Next to the dummy that shoots back, facing away: its bolts hit and the
+# indicator points at it.
+11.50 tp      20 0 -10 60 0
+11.50 debug   on
+11.75 shot    out/battle/damage_indicator.png
+12.50 lookat  -32.5 0
+13.08 shot    out/battle/enemy_bolt.png
+
+# A slide from a sprint.
+16.00 tp      -30 0 30 0 0
+16.10 move    1 0
+16.10 sprint  on
+17.00 crouch  on
+17.25 shot    out/battle/slide.png
+17.90 crouch  off
+17.90 sprint  off
+17.90 move    0 0
+18.20 quit

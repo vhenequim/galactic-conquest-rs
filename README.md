@@ -111,6 +111,52 @@ cargo run --release -p gc-map -- --screenshot out/menu.png --menu
 cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.png --ui --purchase
 ```
 
+## Battle
+
+`battle` (crate `crates/battle`) is the first-person shooter core: modern
+movement, one rifle with modern gunplay, and target dummies in a test arena
+(the real Mos Eisley map replaces the arena later). It needs no game files.
+
+```bash
+cargo run --release -p battle                       # play (click to capture the mouse)
+cargo run --release -p battle -- --debug --tick-hz 240
+cargo run --release -p battle -- --tuning my.ron   # another tuning file
+```
+
+- Keys: `WASD` move, mouse look (raw counts, no smoothing), left button fire,
+  right button aim down sights, `Shift` sprint, `Ctrl`/`C` crouch (slide
+  when sprinting), `Space` jump (mantles a ledge up to chest height when you
+  hold forward), `Alt` walk, `R` reload, `F3` debug overlay, `F7` v-sync,
+  `Esc` frees the mouse.
+- Every feel number lives in `crates/battle/assets/tuning.ron`: mouse
+  sensitivity in cm/360 and DPI, field of view (vertical, 59 = 90 horizontal
+  at 16:9), speeds, acceleration and friction, jump, slide, mantle, the
+  rifle's rate, spread, recoil pattern, reload and ADS times, bolt speed and
+  look, damage by zone, HUD timings, volume. Save the file while the game
+  runs and it reloads; a broken file keeps the last good tuning and shows
+  the error at the top of the screen. Values left out keep their defaults.
+- The base numbers come from the original rifleman and E-11
+  (`imp_inf_rifleman`, `imp_weap_inf_rifle`): run 7.0 m/s, strafe 5.25,
+  jump 1.78 m, eye 1.8/1.3 m, 400 HP, 6 shots/s, 50-round clip, 1.5 s
+  reload, 60 damage. Bolts fly at 600 m/s (twice the original).
+- The simulation steps at 120 Hz and everything drawn is interpolated
+  between steps. Sounds are synthesized placeholders (`--mute` silences
+  them).
+
+Verification runs render with a fixed 1/60 s per frame after a warm-up, so
+they are reproducible, and write screenshots under `out/battle/`.
+`--screenshot FILE` captures the spawn view; `--script FILE` plays timed
+actions (one per line: `time action args`, `#` comments) and can take many
+screenshots. Actions: `tp x y z yaw pitch`, `move forward right`,
+`look right up [seconds]`, `lookat yaw pitch`, `fire|ads|sprint|crouch|walk|jump on|off`,
+`press jump|crouch|reload`, `shot FILE`, `debug on|off`, `quit`.
+
+```bash
+cargo run --release -p battle -- --screenshot out/battle/spawn.png
+cargo run --release -p battle -- --script crates/battle/scripts/showcase.txt --mute
+cargo run --release -p battle -- --script crates/battle/scripts/movement.txt --mute
+```
+
 ## Using gctool
 
 `textures`, `scripts` and `models` take a `.lvl` file or a folder of them. Without
