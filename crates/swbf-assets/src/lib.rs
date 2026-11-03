@@ -3,6 +3,7 @@
 //! Everything here reads from the player's own install; nothing from the game
 //! is bundled with this crate.
 
+pub mod collision;
 pub mod install;
 pub mod model;
 pub mod script;
