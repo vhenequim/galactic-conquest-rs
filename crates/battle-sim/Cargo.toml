@@ -1,0 +1,18 @@
+[package]
+name = "battle-sim"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The battle simulation, renderer-free and deterministic: collision, movement, rifle, bolts, soldiers, Conquest rules, the match step"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+glam.workspace = true
+parry3d.workspace = true
+rayon.workspace = true
+battle-scene.workspace = true
+soldier.workspace = true
+
+[dev-dependencies]
+swbf-assets.workspace = true

@@ -80,6 +80,9 @@ pub fn test_arena() -> BattleScene {
             control: None,
             spawns,
             instance: None,
+            capture_time: None,
+            neutralize_time: None,
+            holo_model: None,
         }
     };
     scene.command_posts = vec![post("cp1", 1, [-20.0, 0.0, -20.0]), post("cp2", 2, [20.0, 0.0, 8.0])];

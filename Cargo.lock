@@ -454,7 +454,10 @@ name = "battle"
 version = "0.1.0"
 dependencies = [
  "avian3d",
+ "battle-ai",
+ "battle-nav",
  "battle-scene",
+ "battle-sim",
  "bevy",
  "bevy_egui",
  "clap",
@@ -467,6 +470,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "battle-ai"
+version = "0.1.0"
+dependencies = [
+ "battle-nav",
+ "battle-scene",
+ "battle-sim",
+ "glam",
+ "rayon",
+ "ron 0.11.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "battle-lab"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "battle-ai",
+ "battle-nav",
+ "battle-scene",
+ "battle-sim",
+ "clap",
+ "glam",
+ "rayon",
+ "ron 0.11.0",
+ "serde",
+ "serde_json",
+ "soldier",
+ "swbf-assets",
+]
+
+[[package]]
+name = "battle-nav"
+version = "0.1.0"
+dependencies = [
+ "battle-scene",
+ "battle-sim",
+ "glam",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "battle-scene"
 version = "0.1.0"
 dependencies = [
@@ -475,6 +521,20 @@ dependencies = [
  "swbf-assets",
  "thiserror 2.0.21",
  "ucfb",
+]
+
+[[package]]
+name = "battle-sim"
+version = "0.1.0"
+dependencies = [
+ "battle-scene",
+ "glam",
+ "parry3d",
+ "rayon",
+ "serde",
+ "soldier",
+ "swbf-assets",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

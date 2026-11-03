@@ -204,40 +204,7 @@ impl KillZones {
 /// (sprint, ADS, recoil, spread, bolt speed...) stays the tuning file's
 /// modern choice.
 pub fn apply_unit_stats(t: &mut Tuning, unit: &UnitData) {
-    let s = &unit.soldier;
-    let ok = |v: f32| v.is_finite() && v > 0.0;
-    if let Some(w) = unit.primary() {
-        if ok(w.fire_rate) {
-            t.weapon.rounds_per_second = w.fire_rate;
-        }
-        if w.clip_size > 0 {
-            t.weapon.clip = w.clip_size as u32;
-        }
-        if ok(w.reload_time) {
-            let empty = t.weapon.empty_reload_time / t.weapon.reload_time.max(1e-3);
-            t.weapon.reload_time = w.reload_time;
-            t.weapon.empty_reload_time = w.reload_time * empty;
-        }
-        if ok(w.damage_per_hit()) {
-            t.damage.base = w.damage_per_hit();
-        }
-    }
-    if ok(s.health) {
-        t.player.health = s.health;
-    }
-    if ok(s.run_speed) {
-        t.movement.run_speed = s.run_speed;
-    }
-    if ok(s.strafe_speed) {
-        t.movement.strafe_speed = s.strafe_speed;
-    }
-    if ok(s.jump_height) {
-        t.movement.jump_height = s.jump_height;
-    }
-    if ok(s.eye_stand) && ok(s.eye_crouch) {
-        t.movement.eye_stand = s.eye_stand;
-        t.movement.eye_crouch = s.eye_crouch;
-    }
+    battle_sim::classes::apply_unit(&mut t.movement, &mut t.weapon, &mut t.damage, &mut t.player, unit);
     *t = std::mem::take(t).sanitized();
 }
 

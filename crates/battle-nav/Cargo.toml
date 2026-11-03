@@ -1,0 +1,12 @@
+[package]
+name = "battle-nav"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Bot navigation on a battle map: navgrid, corridor graph, paths, path following, avoidance, stuck recovery, cover points"
+
+[dependencies]
+thiserror.workspace = true
+glam.workspace = true
+battle-scene.workspace = true
+battle-sim.workspace = true

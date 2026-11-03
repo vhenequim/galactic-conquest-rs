@@ -5,9 +5,12 @@
 //! accuracy, swept blaster bolts, zoned damage), target dummies, a HUD
 //! and a test arena. See the "Battle" section of the README.
 //!
-//! * Pure and unit tested without a GPU: [`tuning`], [`collide`],
-//!   [`movement`], [`weapon`], [`hitbox`], [`ballistics`], [`script`],
+//! * Pure and unit tested without a GPU: [`tuning`], [`script`],
 //!   [`audio`]'s synthesis, and the math in [`camera`] and [`viewmodel`].
+//!   The simulation's pure modules ([`collide`], [`movement`], [`weapon`],
+//!   [`hitbox`], [`ballistics`]) live in `battle-sim` and are re-exported
+//!   here; S2 moves the whole match into `battle_sim::sim::Match` (see
+//!   `docs/design/s2-bots.md`).
 //! * Bevy systems: [`physics`] (avian3d behind [`collide::CollisionWorld`]),
 //!   [`combat`], [`player`], [`dummy`], [`camera`], [`viewmodel`],
 //!   [`effects`], [`hud`], [`shot`].
@@ -25,19 +28,15 @@
 pub mod arena;
 pub mod atmosphere;
 pub mod audio;
-pub mod ballistics;
 pub mod bots;
 pub mod camera;
-pub mod collide;
 pub mod colliders;
 pub mod combat;
 pub mod dummy;
 pub mod effects;
 pub mod fpview;
-pub mod hitbox;
 pub mod hud;
 pub mod level;
-pub mod movement;
 pub mod patrol;
 pub mod physics;
 pub mod player;
@@ -48,7 +47,9 @@ pub mod shot;
 pub mod terrain;
 pub mod tuning;
 pub mod viewmodel;
-pub mod weapon;
+
+// The pure simulation modules moved to `battle-sim` for S2; their old paths stay.
+pub use battle_sim::{ballistics, collide, hitbox, movement, weapon};
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -272,6 +273,9 @@ pub struct Options {
     /// Benchmark mode: run this many seconds without v-sync, print the
     /// frame rates and exit.
     pub bench: Option<f32>,
+    /// Conquest match settings from the command line (units, tickets, bot
+    /// difficulty, seed). Parsed now; the S2 game module plays them.
+    pub conquest: battle_sim::MatchOverrides,
 }
 
 /// Frame length of scripted runs: every frame advances the simulation by

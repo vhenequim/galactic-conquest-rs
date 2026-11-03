@@ -8,7 +8,7 @@
 //! [`BoltTuning::converge_distance`](crate::tuning::BoltTuning) metres
 //! ([`Bolt::visual_offset`]).
 
-use bevy::math::Vec3;
+use glam::Vec3;
 
 use crate::collide::{CollisionWorld, RayHit};
 use crate::hitbox::{Hitbox, Zone, ray_hitboxes};
@@ -132,7 +132,7 @@ pub fn damage(t: &DamageTuning, zone: Zone, distance: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::Quat;
+    use glam::Quat;
 
     use super::*;
     use crate::collide::ShapeWorld;

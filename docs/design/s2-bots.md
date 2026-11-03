@@ -1,0 +1,923 @@
+# S2 "Bots and Conquest": design
+
+Goal: a real Conquest match on Mos Eisley (`tat2g_con`). Two teams of 28
+(Empire `imp_inf_rifleman`, the player's team by default; Rebels
+`all_inf_rifleman`) with 150 tickets each, bots on both teams, the player
+fighting next to Imperial bots, and bots that move, see, aim and decide like
+people rather than aimbots. Plus a headless match simulator that measures
+the AI over many seeded matches.
+
+This document merges two independent proposals ("AI quality first" and
+"systems first"). It is the contract for four modules built in parallel
+(section 8). The skeleton described here is committed: every type and
+signature named in `code font` below exists in the tree, compiles and is
+tested; the parts marked "skeleton" are stubs the modules replace.
+
+Written 2026-11-03.
+
+## 1. Decisions
+
+Both proposals agree on the core: one pure, deterministic simulation crate
+that the headless lab and the Bevy app both step; the parry BVH as the one
+collision backend; bots driving the same controller, `Aim`, spread and
+recoil as the player through a mouse-like input; an Ornstein-Uhlenbeck aim
+error over a spring "hand"; utility goals with hysteresis; squads and a
+team commander; information discipline through the API. This design keeps
+all of that and settles where they differ:
+
+| Question | A (AI first) | B (systems first) | Decision and reason |
+| --- | --- | --- | --- |
+| Crate layout | `battle-sim`, `battle-nav`, `battle-ai`, `battle-headless` | everything in `battle-sim` (`nav/`, `ai/` modules), `battle-lab` | **A's split**, B's lab name and subcommands. Separate crates give each module its own `Cargo.toml` and directory (no shared files), and make the AI unable to touch match internals: it only gets a `MatchView`. |
+| Navmesh | in-house 2.5D navgrid on `SceneWorld` | `rerecast 0.5` (Recast port), in-house queries | **Navgrid.** It is built from the same queries and capsule the controller uses, so "walkable" means "the controller can stand there". Mos Eisley is flat ground plus building collision, which suits a grid. rerecast was not tried on our open-shell meshes and adds a dependency; the nav module may evaluate it later behind the same API. |
+| Collision in the app | `SceneWorld`, drop avian after a parity test | the same | **Both agree.** The parity test is in the skeleton and passes (section 2.3). The app switches in M4 (the Bevy module). |
+| Tick API | `step(dt, agents)` | `step(human_command)`, fixed dt inside | **Fixed dt inside** (`MatchConfig::tick_hz`): one step length, no way to feed a different dt by mistake. The agents are passed in (A), so the app and the lab choose their brains. |
+| Input presses | derived from the previous input | explicit pressed flags | **Explicit** (`jump_pressed`, `crouch_pressed`, `reload_pressed`): they map 1:1 onto `MoveInput` and the S1 player's latched intents. |
+| Perception lag | "position at t - L" | a history ring buffer | **History** (`battle_sim::history`, 0.5 s): lag becomes a lookup, and over- and undershoot on direction changes falls out without a special term. |
+| Suppression | not modelled | near misses raise aim error | **Adopted** (`k_suppression`, `NearMiss` events). |
+| View cone by difficulty | fixed (information is the same at every level) | widens with difficulty | **Fixed.** Difficulty changes processing, never what can be perceived. |
+| Respawn wait | 5 s | 8 s | **5 s** (`ConquestTuning::respawn_wait`). `SetSpawnDelay(10, 0.25)` stays unexplained data. |
+| The player and squads | free agent | leads a squad of 3 bots | **Free agent** for S2 (27 Imperial bots: six squads of 4 and one of 3). A player squad is a later choice. |
+| Capture presence | feet or chest inside | feet inside | **Feet or chest** (raised boxes like cp7's at y 8.3 m). |
+| Reaction, lag, think period numbers | A's tables | B's tables | Merged per row in section 5.8, keeping A's structure. |
+
+## 2. What exists (checked against the code and the data)
+
+### 2.1 The data (`gctool battle --headless`, `gctool odf`, run 2026-11-03)
+
+- Play area x -158..152, z -112..130 (310 x 242 m). 1714 colliders (480
+  trimeshes, 38,073 triangles, 1111 cuboids, 49 balls, 73 cylinders, the
+  heightfield). `SceneWorld` keeps 1703 shapes that stop bodies and 1194 that
+  stop bolts.
+- 644 barriers, all keeping soldiers out. AI graph: 200 hubs, 242 soldier
+  links (2 one-way, 2 jump). 16 hubs on floors over 1 m up.
+- 316 hints: 249 cover, 19 snipe, 22 mine, 18 fly, 8 jetjump.
+- Posts, in the mission's order (team 1 = Empire):
+
+  | Post | Owner | Centre | Capture box | Spawns |
+  | --- | --- | --- | --- | --- |
+  | cp1 | 1 | (118.4, 0, 39.6) | 12.6 x 9.6 x 25.6 | 9 |
+  | cp2 | 1 | (32.8, 0, -80.1) | 25.3 x 9.0 x 32.5 | 10 |
+  | cp3 | 2 | (37.3, 0.5, 71.7) | 27.9 x 13.3 x 23.3 | 10 |
+  | cp6 | 2 | (-112.0, 0, -71.0) | 15.4 x 3.7 x 31.0 | 11 |
+  | cp7 | 2 | (-84.6, 8.3, 15.9) | 5.7 x 6.5 x 16.9 | 11 |
+  | cp8 | 1 | (88.4, 0, -45.4) | 33.3 x 20.0 x 15.7 | 13 |
+
+- Teams: 28 units and 150 tickets each. Conquest: bleed 1/3 ticket/s,
+  defeat timer 20 s, `multiplayerRules`, no time limit.
+- `imp_inf_rifleman`: 400 HP, run 7.0, strafe 5.25, jump 1.78 m, rifle
+  6.02 shots/s, clip 50, reload 1.5 s, 60 damage. `all_inf_rifleman`: the
+  same soldier, rifle 5 shots/s and 75 damage. The classes differ, so a
+  match has one `ClassSpec` per team.
+- `com_bldg_controlzone`: `CaptureTime 10.0`, `NeutralizeTime~ 12.0` (the
+  `~` marks a name recovered from its hash), `HoloOdf~ com_holo_controlzone`,
+  team icons `com_icon_imperial` / `com_icon_alliance`, `MapTexture
+  hud_flag_icon`.
+
+### 2.2 Conquest rules from the original script (`docs/formats/mission.md`)
+
+- Every death costs the dead soldier's team one ticket while it has any; a
+  team at 0 tickets loses.
+- Bleed: `held` is the bleed value of the posts the opponent owns; a team
+  bleeds `defaultBleedRate` (one ticket per 3 s) when `held >
+  totalBleedValue / 2`. Post bleed values are engine data we do not have:
+  every post counts 1, so on tat2 the opponent must hold 4 or more of 6.
+- When every post belongs to one team (none neutral) and `multiplayerRules`
+  is set, a 20 s defeat timer runs, then sets the loser's tickets to 0.
+- Not in the data, so our choices (all in `ConquestTuning`, marked there):
+  capture scaling with the number of capturers, what happens to an empty
+  post's progress, bleed value 1.
+
+### 2.3 The code
+
+- Pure and engine-free already in S1, now in `crates/battle-sim` (moved with
+  `git mv`, only `bevy::math` changed to `glam` and `avian3d::parry` to
+  `parry3d`; `battle` re-exports them under their old paths):
+  `collide` (`CollisionWorld`, `ShapeWorld`), `movement` (`MoveState::step`
+  takes any dt and any world), `weapon` (`WeaponState`, `Aim`; `Aim::look`
+  uses up recoil first; yaw in degrees, 0 looks along -Z, grows left),
+  `ballistics` (swept `Bolt`, `damage` by zone: head x2, torso x1, limb
+  x0.75), `hitbox` (`mannequin`, torso radius 0.2 m), and the simulation's
+  tuning structs. glam 0.33 is the same type as `bevy::math`, and parry3d
+  0.31 is the crate avian 0.8 re-exports, so nothing converts.
+- `battle_scene` is renderer-free (`LoadOptions { render: false }` loads
+  tat2 in about 0.2 s) and has posts with capture volumes and spawns, the
+  `NavGraph` (use `walk_point`/`floor`, never the stored y), barriers
+  (`Barrier::contains_xz`), hints, `ConquestRules`, teams and unit stats.
+- `soldier`: `Animator` and `HitboxRig` are pure and deterministic, so the
+  simulation can pose real skeleton hitboxes for everyone, headless.
+- S1's step order is spread over `SimSet::{Input, Actors, Bolts, After}` and
+  `player.rs`, `bots.rs`, `dummy.rs`, `combat.rs`; bots are placeholder
+  targets (150 m/s bolts, 40 flat damage). S2 replaces all of that with one
+  `Match::step`.
+
+### 2.4 Measured
+
+- `SceneWorld` (skeleton, real): builds in 29 ms on tat2. Parity with the
+  brute-force `ShapeWorld`: 10,000 random sweeps, rays, body rays and
+  contact queries on the test arena agree (distance 1e-3 m, normal 1e-2),
+  and 1500 sweeps and rays on tat2 agree (`crates/battle-sim/tests/install.rs`).
+- From proposal B (one throwaway benchmark on this laptop, not repeated
+  here): `MoveState::step` against a parry BVH over tat2 costs 89 to 96 us
+  per soldier-step while walking (3.8 sweeps and 1 contact query; a
+  heightfield sweep 13.5 us, a trimesh sweep 9.7 us); a line-of-sight ray
+  about 5.5 us; `Animator::update` plus `HitboxRig::pose` about 20 us.
+  Movement alone for 56 soldiers at 120 Hz is then 600 to 645 ms of one core
+  per simulated second, so the movement phase must run in parallel and the
+  controller must get cheaper (section 3.6).
+- The skeleton's lab with 56 bots standing at their posts (movement only):
+  14x real time per match with two matches at once (`battle-lab run
+  --minutes 1 --seeds 1..3 --jobs 2`). Standing soldiers are cheap; this is
+  not a measure of a real match.
+
+## 3. Architecture
+
+### 3.1 Crates
+
+```
+battle-scene   map data (exists; gains post class times and hologram names)
+soldier        rig, animator, hitbox rig (exists)
+battle-sim     NEW, pure: collision (SceneWorld), movement, rifle, bolts, hitboxes,
+               tuning, setup, classes, Soldier, Match, Conquest, events, history,
+               the Agents seam and MatchView
+battle-nav     NEW, pure: navgrid, corridor graph, paths, Follower, cover points
+battle-ai      NEW, pure: perception, aim, goals, cover use, squads, commander, profiles
+battle-lab     NEW: headless matches, duels, soaks, baselines (binary `battle-lab`)
+battle         the Bevy app: input, camera, rigs, effects, HUD, spawn and end screens
+```
+
+Dependencies point down only: `battle`/`battle-lab` -> `battle-ai` ->
+`battle-nav` -> `battle-sim` -> `battle-scene`, `soldier`. Workspace
+dependencies `glam = 0.33` (feature `serde`), `parry3d = 0.31`, `rayon`,
+`ron` are declared once in the root `Cargo.toml`; every new crate's
+dependencies are already in its manifest.
+
+### 3.2 The match (`battle_sim::sim::Match`)
+
+All gameplay state lives in a `Match`. The app feeds the human's input,
+steps it in `FixedUpdate` and draws it; the lab steps it in a loop.
+
+```rust
+Match::new(scene: Arc<BattleScene>, world: Arc<SceneWorld>, tuning: SimTuning,
+           setup: MatchSetup, config: MatchConfig, classes: Vec<ClassSpec>) -> Match
+Match::step(&mut self, agents: &mut dyn Agents) -> &[MatchEvent]   // one tick of config.dt()
+Match::set_input(id, SoldierInput)        // the human, kept until replaced
+Match::look(id, Vec2)                     // the human's mouse, every rendered frame
+Match::request_spawn(id, PostId) -> Result<(), SpawnError>
+Match::view() -> MatchView                // what bots see
+Match::soldiers() / soldier(id) / bolts() / conquest() / events() / outcome()
+Match::human() / tick() / time() / dt() / scene() / world() / setup() / classes()
+Match::debug_set_post(post, owner, charge)
+Match::state_hash() -> u64                // FNV over quantised state
+```
+
+`MatchSetup::from_scene(scene, &MatchOverrides, human)` reads teams 1 and
+2 (first `_inf_rifleman` class, units, tickets) and applies the command
+line: `--units 28` or `--units imp=20,all=28` (side key or team number),
+the same for `--tickets` and `--difficulty`, plus `--seed`. `MatchConfig`
+holds `tick_hz` (120), `threads` (0 inline), `hitboxes` (`Rig` or
+`Mannequin`), `anim_every` (1), `friendly_fire` (false), `record_inputs`.
+`ClassSpec::new(class, &SimTuning, unit, rig)` applies the class's
+original numbers (`classes::apply_unit`, also used by the S1 app) and
+optionally carries an `Arc<ClassRig>` (third-person rig plus hitbox rig).
+
+The soldier model is shared by the human and the bots
+(`battle_sim::soldier::Soldier`): `id`, `team`, `class`, `name`,
+`control` (`Human` or `Bot`), `life` (`Alive`, `Dead { at }`, `Waiting {
+ready_at, choice }`), `mover: MoveState`, `aim: Aim`, `gun: WeaponState`,
+`health`, `since_damage`, `hitboxes`, `animator: Option<Animator>`,
+`feet_prev`, `input`, `fired_at`, `spawned_at`, `score`. A bot is a
+soldier whose `SoldierInput` comes from `battle_ai`:
+
+```rust
+pub struct SoldierInput {
+    pub wish: Vec2,   // view frame: x right, y forward, |wish| <= 1
+    pub look: Vec2,   // degrees this tick, x right, y up, applied with Aim::look
+    pub jump_pressed: bool, pub jump_held: bool, pub crouch: bool, pub crouch_pressed: bool,
+    pub sprint: bool, pub walk: bool, pub fire: bool, pub ads: bool, pub reload_pressed: bool,
+}
+```
+
+### 3.3 The tick
+
+The full order. "Skeleton" marks what runs today; everything else is
+module M1's (section 8).
+
+1. Push a `Snapshot` of every soldier into the `History` (skeleton).
+2. Bot inputs reset to default; `Agents::think(&view, &mut inputs)` fills
+   them from the previous tick's state and events (skeleton). The AI may
+   run its bots in parallel inside `think`.
+3. Waiting soldiers whose wait is over spawn: bots at
+   `Agents::spawn_choice`, the human at its `request_spawn` choice
+   (skeleton: free spawn point, `SceneWorld::fits` check).
+4. Movement, parallel per soldier (read last tick, write own slot): bots'
+   `look` through `Aim::look`, sprint cancelled by fire, ADS and reload as
+   for the S1 player, `MoveState::step`, `Aim::recover` (skeleton,
+   sequential). Then soft separation (section 4.6). Footsteps and landings
+   become `Noise` events.
+5. Weapons in id order: `WeaponState::tick`; each shot leaves the **eye**
+   along the view rotated by the shot's cone offset (exactly
+   `player::simulate_player`'s rule), the kick goes into `aim`, a `Shot`
+   and a gunshot `Noise` event. All rifles fire 600 m/s bolts
+   (`BoltTuning::speed`); `enemy_speed` is retired with the dummies.
+6. Bolts, parallel per bolt: swept against `world.ray` and the hitboxes of
+   every soldier not on the shooter's team (friendly fire off), sphere
+   broadphase first; hits in bolt-id order become `Damaged`; a bolt passing
+   within 2.5 m of a head without hitting is a `NearMiss`.
+7. Deaths (`Killed`, `ConquestState::on_death`), kill zones (death regions,
+   20 m under the map bounds: `level::KillZones` moves here), regeneration
+   for everyone (6 s delay, 40 HP/s, `PlayerTuning`), `Dead` to `Waiting`
+   after the death clip, `ready_at = death + respawn_wait`.
+8. Conquest: presence (alive soldiers with feet or chest inside a capture
+   volume, skeleton), capture, bleed, defeat timer, outcome (section 6).
+9. Animation and hitboxes, parallel per soldier, every `anim_every` ticks:
+   `Animator::update` with a `SoldierMotion` built from the mover, aim and
+   gun, then `HitboxRig::pose`; mannequin capsules without a rig
+   (skeleton: mannequin only).
+10. `Agents::drain_notes`; `Stuck` notes become events (skeleton).
+
+Determinism (enforced by tests): every random draw comes from
+`SimRng::stream(seed, tag, id)` (splitmix64; tags in `rng::tag`); parallel
+phases write only their own slot and merge in id order; no `HashMap`
+iteration and no wall clock in anything that decides; `state_hash` equal
+for two runs and for `threads = 0` and `threads = 8`. Cross-machine float
+equality is not promised (baselines use bands).
+
+### 3.4 Information discipline (`battle_sim::view`)
+
+`MatchView` gives what any player could know: the map and `SceneWorld`
+(geometry is public), the setup and classes, post owners and charge,
+tickets, the roster (id, team, control, name, alive) and the public
+events of the last tick (kills, post changes, tickets, bleeding, defeat
+timer). `MatchView::team(team)` gives a `TeamView` of that team's own
+soldiers (`get(id)` returns `None` for enemies) and the damage and near
+misses each took. True positions of enemies are only behind
+`MatchView::sensors()` (soldiers, history, noises, bolts), which only
+`battle_ai::perception` may call. Enforced three ways:
+
+- `battle_ai`'s test `only_perception_calls_sensors` fails if `.sensors()`
+  appears in any source file outside `src/perception/` (in the skeleton).
+- The lab's omniscience audit (section 7): no shot at, and no view held
+  within 5 degrees of, an enemy the bot has no contact for.
+- Code review of anything perception exports.
+
+Helpers that need ground truth for fairness rather than decisions (for
+example "can any human or enemy see this warp point") live in
+`perception` too.
+
+### 3.5 The Bevy app (module M4)
+
+- Resources `MatchRes(Match)`, `BrainsRes(Brains)`, `NavRes(Arc<NavMesh>)`.
+- `FixedUpdate`: build the human's `SoldierInput` from `PlayerIntent`
+  (presses latched as today), `set_input`, `step(&mut brains)`, forward the
+  events as Bevy messages (effects, sound, HUD, kill feed).
+- `Update`: `match.look(human, mouse delta)` every frame (S1's latency);
+  the camera at `lerp(feet_prev, feet, overstep) + eye`; every soldier's rig
+  posed from `soldier.animator`, root interpolated; bolts drawn from
+  `Match::bolts()`, the human's streak from the viewmodel muzzle, bots' from
+  `bots::muzzle_world`.
+- Replaced: `simulate_player`, `player_health`, `step_bolts`,
+  `simulate_bots`, the dummies on maps. Kept: input, camera, viewmodel,
+  effects, audio, HUD (extended), scripts, the arena.
+- avian leaves the app once the app runs on `SceneWorld`; the
+  `colliders.rs` headless tests that compare avian with the controller go
+  with it (the parity tests in `battle-sim` replace them).
+- The player's third-person rig is animated (not drawn) so bots hit the
+  same skeleton capsules the player hits.
+
+### 3.6 Performance plan (56 soldiers, well over 100 fps)
+
+Per simulated second on one core, from B's measurements: movement 600 ms,
+animation and hitboxes 136 ms, bolts about 66 ms (100 live), perception 30
+ms (55 bots x 10 candidates x 10 Hz x 5.5 us), decisions about 20 ms:
+about 850 ms. Plan, in order:
+
+1. Parallel movement, animation and bolt phases with rayon (M1). With 8
+   workers that is about 1 ms of wall time per tick.
+2. Cheaper controller (M1, movement tests unchanged): tile the heightfield
+   into small leaves (half the sweeps touch it at 13.5 us each), skip
+   `depenetrate`'s contact query when the last step ended clear of contact,
+   reuse candidate buffers in `SceneWorld`. Target 45 us per walking step.
+3. AI below 120 Hz: perception at 10 Hz staggered (`tick % 12`), decisions
+   at 2 to 4 Hz staggered plus events, squads 2 Hz, commander 0.5 Hz; only
+   aim, trigger and steering run every tick (arithmetic). AI target under
+   0.5 ms per tick on average.
+4. Last resort, behind a flag with a divergence test: a navmesh "fast
+   path" for bots walking on open cells far from edges. Never a cheaper
+   controller for a bot in a fight.
+5. Rendering 56 skinned rigs plus shadows is unmeasured: M4's first task is
+   `battle --bench 20` with 56 soldiers before any HUD work. Ready
+   fallbacks: no shadows from rigs beyond 40 m, no joint posing for culled
+   rigs, distant rigs animated at a lower rate (drawing only; hitboxes stay
+   at the simulation rate).
+6. The lab runs one match per core (`--jobs`), each inline, or one match
+   on many threads (`--threads`); same result either way.
+
+## 4. Navigation (`battle-nav`)
+
+### 4.1 Layers
+
+1. **Navgrid** (primary for local movement): 0.5 m columns over the play
+   area padded by 2 m (about 620 x 484 columns), up to 4 floors each,
+   found with `SceneWorld::floors` (top-down surfaces with normals; it
+   passes through solids). A floor is kept when `normal.y >=
+   cos(max_slope)`.
+   - Clearance: `Stand` when `SceneWorld::fits(Body { radius: 0.37, height:
+     1.9 - 0.45 }, floor + 0.45 Y)`, else `Crouch` when the crouched capsule
+     fits, else blocked. This erodes walls by the soldier radius.
+   - Excluded: soldier barriers (`blocks_soldiers() && contains_xz`),
+     death regions, anything outside the play area.
+   - Neighbours: 8-connected when the height step is at most 0.45 m
+     (stairs and ramps up to roofs); diagonals need both orthogonal
+     neighbours.
+   - Off-mesh links: drops (one way, 0.45 to 3.5 m down, landing within
+     1.5 m beyond the ledge), mantles (one way up, ledge at most 1.45 m),
+     graph `jump` links between their hubs' cells. Graph `one_way` flags are
+     a direction bias in the corridor graph, not hard rules (unverified
+     editor flags).
+   - Components: flood fill; keep those holding a hub walk point, a spawn
+     point or a capture-region floor (drops sealed interiors and closed
+     roofs).
+   - Storage about 2 MB (`y` in cm as i16, flags, component). Cached at
+     `out/nav/<mission>-<hash>.bin` (hash over colliders, config and
+     generator version; `out/` is gitignored). Build under 3 s in release
+     (rayon over rows), cache load under 50 ms.
+2. **Corridor graph** (long trips and flanking): every `NavHub` snapped to
+   the nearest walkable cell to `walk_point(i)` within its radius (failures
+   reported); each soldier link validated by a bounded grid A* (at most 3x
+   the straight distance; failures disabled and reported); auto-nodes by
+   farthest-point sampling where no node is within 10 m (rooms, roofs, the
+   docking-bay ring), connected to nodes within 25 m by validated grid
+   paths. About 400 nodes; all-pairs next hops for O(1) "next node toward".
+3. **Cover points** (section 4.5).
+
+### 4.2 API (fixed in the skeleton, `battle_nav`)
+
+```rust
+NavConfig::from_movement(&MoveTuning) -> NavConfig   // cell 0.5, radius, heights, step, slope, drop 3.5, mantle
+NavMesh::build(scene, world, cfg) / load_or_build(scene, world, cfg, cache_dir: Option<&Path>)
+NavMesh::report() -> &NavReport            // cells, components, hubs snapped/failed, links, auto-nodes, covers, ms
+NavMesh::find_path(&PathRequest, &dyn PathCost) -> Result<NavPath, PathError>
+NavMesh::nearest_walkable(p, max_dist) / walkable_line(a, b)
+NavMesh::node_count / node_pos / node_hub / nearest_node / node_route(from, to, extra: &dyn Fn(u32, u32) -> f32)
+NavMesh::covers / cover(id) / covers_near(p, radius, &mut Vec<CoverId>)
+NavMesh::random_point_near(centre, r0, r1, &mut SimRng)
+PathRequest { from, to, links: LinkMask, max_expand }; PathCost { cell(at), node_edge(a, b) }; Shortest
+NavPath { points: Vec<PathPoint { pos, kind: StepKind::{Walk, Crouch, Jump, Drop, Mantle} }>, length }
+Follower::new(path, arrive_radius).steer(&SteerAgent, &NavMesh, &[Neighbor], dt) -> Steer
+Steer { dir (world, horizontal), speed: SpeedMode, jump, crouch, status: FollowStatus }
+FollowStatus::{Moving, Arrived, NeedRepath, Stuck(stage), Failed}
+CoverPoint { pos, normal, height: CoverHeight::{Low, High}, peek: [Option<Vec3>; 3], protect: [[u8; 16]; 2], hint }
+debug::nav_image(scene, nav, out) ; soak::walk(scene, world, nav, &SoakConfig) -> SoakReport
+```
+
+Skeleton: graph-only (one node per hub at its walk point, links as edges,
+A* over hubs, straight-line follower, Cover hints untested, barrier-only
+`walkable_line`, `nav_image` and `walk` report "not built yet").
+
+### 4.3 Paths
+
+- Long trips (over 40 m): corridor next hops, then grid A* in a window from
+  the soldier to the second node ahead, re-planned as the soldier advances.
+- Local and tactical trips (40 m or less): grid A*, octile heuristic, plus
+  `PathCost::cell` (threat exposure), at most 6k expansions.
+- Smoothing: greedy string pulling with `walkable_line` (a supercover line
+  over cells with step checks); never across off-mesh steps.
+- Budget: at most 6 A* searches per tick over all bots, queued; p99 under
+  2 ms. Paths are deterministic (ties by cell index).
+
+### 4.4 Following, stuck recovery, avoidance
+
+- Carrot 2.0 m ahead (1.2 m on stairs and near off-mesh steps). Jump and
+  mantle steps: arrive within 0.6 m, face, jump plus forward. Drops: walk
+  off. Crouch steps: hold crouch.
+- Stuck: progress along the path under 30% of the commanded speed over
+  1 s raises stages: 1 at 0.75 s (jump plus a 1 m side step), 2 at 2 s
+  (re-plan with +20 cost on the cells ahead for 20 s), 3 at 5 s (give up the
+  goal), 4 at 12 s (warp to the last walkable path point, only out of every
+  human's and enemy's sight and out of a fight; reported). Off the grid:
+  path to the nearest walkable cell within 3 m.
+- Avoidance (steering): neighbours within 4 m with time to closest approach
+  under 1 s and miss distance under 0.8 m add a lateral term weighted `(1 -
+  t*)`, preferring the right; in doorways the higher id yields for 0.4 s;
+  idle friends in the path get a "make way" request. Cover claims (section
+  5.6) stop clumping at the source.
+- The physical layer is the simulation's soft separation (4.6).
+
+### 4.5 Cover points
+
+- Generation: cells next to a bullet-blocking surface, 16 short rays (1 m)
+  at 0.9 m and 1.4 m above the floor: Low when blocked at 0.9 only, High
+  when blocked at both. Peeks: a High point whose 0.7 m sideways offset is
+  open; Low points peek over. Points within 1.2 m merge.
+- The 249 Cover hints seed points (stances where present) and survive only
+  if the geometry confirms them. Snipe hints become long-range hold spots.
+- `protect`: per stance and 16 sectors (`cover::sector_of`: 0 along +Z,
+  4 along +X), distance to the first bullet blocker in dm up to 3 m (the
+  Killzone polar table): a cheap filter before the exact ray.
+- Expected 2k to 4k points on tat2.
+
+### 4.6 Soft separation (in the simulation, module M1)
+
+For every pair of alive soldiers closer than `r_a + r_b` (0.7 m), found
+with a spatial hash: push speed `min(gain * overlap, max_speed)` (6 /s, 2
+m/s, `SeparationTuning`) along the horizontal axis between them, split
+by speed (the faster mover yields less), applied as one extra
+collide-and-slide move so nobody is pushed into a wall. Friends, enemies
+and the player alike.
+
+## 5. Combat AI (`battle-ai`)
+
+### 5.1 Architecture
+
+Layers, from Orkin's "move and play animations" observation (F.E.A.R.),
+Isla's lesson on keeping deciders few and event-driven (Halo 2), and
+Killzone's position evaluation:
+
+- **Perception** (10 Hz staggered): the only `sensors()` caller; produces
+  contacts and awareness (5.2).
+- **Brain** (utility goals, every `think_period` plus events): goals score
+  as products of response curves times a weight; the current goal gets
+  +0.15 and a 0.8 s minimum commitment unless damaged. Damage, a new
+  sighting, a post change or arriving re-score at once. A few hard gates
+  first (enemy visible under 8 m: engage; reloading in the open with an
+  enemy visible: take cover).
+- **Action machine** (5 states): `Goto` (Follower), `Hold` (stance,
+  facing, duration), `Peek(side)`, `Duck`, `Turn`.
+- **Fight layer** (every tick, on top of any action): aim (5.4), trigger
+  (5.5), fight movement (5.6).
+- **Squads** (2 Hz) and the **team commander** (0.5 Hz) give orders the
+  brain weighs against its own goals (5.7).
+
+Goals:
+
+| Goal | Scored from | Script |
+| --- | --- | --- |
+| `Capture(post)` | order, path distance, not under fire, post not ours | path to the region, hold the best cover point inside |
+| `Defend(post)` | order, threat near the post | hold a cover facing the likely approach; patrol hubs and hints within 25 m |
+| `Engage(target)` | target visible, health, ammo, range | stay, strafe, crouch at range; the fight layer shoots |
+| `TakeCover` | under fire or exposed, cover within R | pick a position (5.6), tactical path, peek-fire-duck cycle |
+| `Retreat` | health under `retreat_health` and under fire, or outnumbered 3:1 | break line of sight toward friends, wait for regeneration (6 s), return |
+| `Reload` | clip under 30% and no target visible, or empty | duck or step out of sight, reload |
+| `Investigate(contact)` | heard or told, nothing visible | walk to the last known position pre-aimed at it, check corners |
+| `Flank(contact)` | squad order | alternate route (5.7), engage from the side |
+| `Suppress(contact)` | squad order, seen within 4 s | bursts at the last known position, at most 1.5 s each |
+| `Regroup` | over 25 m from the leader, no contact | path to the leader's slot |
+
+### 5.2 Perception
+
+- **Vision**: range 150 m at every level. Cone: half-angle 50 degrees at
+  full rate, 50 to 80 degrees at 0.35x, nothing beyond, centred on the
+  bot's view. Line of sight: rays from the eye to the target's chest, then
+  head and pelvis if blocked, against bullet-blocking shapes
+  (`SceneWorld::clear_line`; the invisible soldier-only walls do not block
+  sight); `visible` = fraction of the three points. Culling before rays:
+  distance, cone, a symmetric per-pair cache for 0.1 s.
+- **Awareness** per target `a` in [0, 1]: `da/dt = 1 / t_notice` while
+  visible, -0.3/s while not. At 1 the target is spotted: a contact and the
+  reaction timer start.
+
+  ```
+  t_notice = notice_time * (1 + d / 35) * f_periph * f_stance * f_motion / visible
+  f_periph = 1 inside 50 deg, 1 / 0.35 from 50 to 80 deg
+  f_stance = 1.3 crouched, 1.0 standing
+  f_motion = 0.7 moving over 2 m/s, 0.5 sprinting, 0.25 fired within 0.5 s, else 1
+  ```
+
+  A still, standing player at 30 m in central vision takes a normal bot
+  0.35 x 1.86 = 0.65 s to notice; firing, 0.16 s.
+- **Percepts are old**: positions come from the `History` snapshot
+  `perception_lag` ago; velocity is an EMA (tau 0.15 s) of finite
+  differences of those percepts.
+- **Hearing** (previous tick's `Noise` events): gunshots 100 m with a clear
+  straight line, 50 m blocked; footsteps run 18 m, sprint 28 m, walk 6 m,
+  crouch 0; landings 15 m. Position error sigma `0.15 d + 2 m`, confidence
+  0.5. A heard contact turns the head toward it; sight confirms.
+- **Near misses** (`TeamView::events_of`): under fire, shooter direction
+  +-10 degrees, suppression `s += 0.25` (decays 0.5/s). **Damage**:
+  direction +-15 degrees (the HUD indicator's information), distance
+  assumed 30 m.
+- **Memory**: up to 8 contacts (`perception::Contact { soldier, pos, vel,
+  last, source: Seen | Heard | Told | Hit, confidence, visible_now }`).
+  Seen contacts kept `memory_seen`, heard 6 s; a lost contact extrapolates
+  for at most 1 s.
+- **Squad sharing**: sightings reach squad mates as `Told` after
+  `callout_delay` with +-2 m error. The commander gets a decayed union.
+
+### 5.3 Reaction
+
+On spotting, `t_react ~ LogNormal(mean reaction_mean, sd 0.25 mean)`;
+x0.6 when pre-aimed (target within 10 degrees of the view), x0.7 when in a
+fight within 5 s, x0.5 re-acquiring the same target lost under 2 s ago.
+During the reaction the bot keeps doing what it did; turning to a target
+behind costs real view time on top (5.4c).
+
+### 5.4 Aim: human-like, never better than the percepts
+
+The bot moves `Aim` like a mouse, through `SoldierInput::look`.
+
+**(a) Aim point**, from delayed percepts only:
+
+```
+P_aim = p_seen + v_est * (perception_lag + d / bolt_speed) * lead + zone_offset
+```
+
+Chest by default; head on head-aim engagements (`head_chance`, under 30 m,
+target under 2 m/s); the visible sample point when the chest is hidden.
+`bolt_speed` from `MatchView::classes()`.
+
+**(b) Error** `e` (2D, degrees), an Ornstein-Uhlenbeck process per axis
+(slow wobble, not jitter), theta = 0.30 s:
+
+```
+e += (-e / theta) dt + sigma(t) sqrt(2 dt / theta) N(0, 1)
+sigma = sigma_floor + sigma_acquire * exp(-tau / converge_time)
+      + k_target_motion * |omega_target|          deg/s, from percepts
+      + k_self_motion * |v_self| / run_speed
+      + k_turn * |omega_view| / 100
+      + k_suppression * s
+sigma_vertical = 0.6 sigma
+```
+
+`tau` is the time tracking this target (reset on a switch, halved on a
+short loss). On acquiring: `e0 = -unit(omega_target) * |N(1, 0.3)| * 0.7 *
+sigma_acquire * (1 + turn_needed / 90) + N(0, 0.5 sigma_acquire)`: bots
+start trailing a moving target and converge. When hit: `e += random_unit *
+flinch`, `tau -= 0.3 s`.
+
+**(c) The hand**, a second-order spring with a speed limit:
+
+```
+desired = angles(P_aim - eye) + e
+err = wrap(desired - view)          view includes recoil: recoil is a disturbance
+a   = omega_n^2 err - 2 zeta omega_n w
+w   = clamp(w + a dt, |w| <= max_turn_rate)
+look = w dt                         (SoldierInput::look, through Aim::look)
+recoil: each shot's kick is queued; after recoil_delay, look -= recoil_comp * kick
+```
+
+Flicks overshoot a little and settle, big turns take real time, and long
+sprays climb because the spring only partly rejects sustained recoil.
+
+**(d) Sanity check** (60 damage, 400 HP: 7 torso hits; torso radius 0.2 m
+is 0.46 degrees at 25 m): a normal bot (sigma 0.7) on a still target at 25
+m lands about half its shots, about 3 s to kill with bursts; on a target
+strafing at 5.25 m/s (12 deg/s, sigma about 1.5) about 30%; elite on a
+still target (sigma 0.3) about 85%. These are targets for the duel bands
+(section 7), not results.
+
+### 5.5 Trigger
+
+- Only at Seen contacts after the reaction time. Suppression (an order)
+  may fire at a last known position seen within 4 s, at most 1.5 s per
+  burst, never at a contact the bot has not seen, heard or been told of.
+- Gate on what the bot believes (it does not know `e`): fire when
+  `|desired - view| < fire_gate * r_torso + 0.3 deg` (`r_torso` the torso's
+  angular radius), and only within `max_engage_range`.
+- Bursts by distance: under 12 m 8 to 16 shots, 12 to 30 m 4 to 8, 30 to
+  60 m 2 to 5, over 60 m 1 to 3. Pause `bloom_recover_delay +
+  burst_discipline * bloom / bloom_recover_rate`; elite ends a burst early
+  once the current spread exceeds 1.5 `r_torso`.
+- ADS beyond `ads_min_range` and not sprinting, with `ads_chance` per
+  engagement; the player's `ads_time` and movement penalty apply.
+- Never fire when the line passes within 0.5 m of a friend's capsule.
+
+### 5.6 Fight movement and cover
+
+- Strafe in the open, reversing every `U(0.4, 1.2)` s, checked with
+  `walkable_line` 1.5 m ahead (never off a roof). `counter_strafe` levels
+  stand still during bursts beyond 20 m (the weapon's `hip_move` spread
+  makes moving shots worse, for bots as for the player).
+- Crouch in a static fight beyond 20 m out of cover with `crouch_chance`.
+  Jump only for `combat_jump` (elite, hurt, close).
+- **Position evaluation** (Killzone): candidates are cover points within
+  `cover_radius` by path distance (at most `cover_candidates`) plus 12 ring
+  samples; points claimed by friends are removed (a claim lasts while the
+  claimant holds it).
+
+  ```
+  score = 3.0 cover_from_primary(stance)   protect-table filter, then one ray
+        + 1.5 fire_from_peek               a peek pose sees the primary threat
+        + 1.0 in_range(15..40 m)           1 inside, to 0 at 5 m and 70 m
+        + 1.0 cover_from_others            fraction of other known threats
+        + 1.0 (1 - path_dist / R)
+        + 2.0 inside_objective             Capture and Defend only
+        + 0.5 spacing                      3 m or more from friends
+        + 0.5 outside_friendly_fire_lines
+        + w_flank flank_angle              Flank only
+  ```
+
+  The pick is a softmax over the top 5 with `position_temperature`. If the
+  best has no cover term, the bot does not run to an open spot.
+- Tactical path cost: `PathCost::cell = exposure_weight * exposed(p)`,
+  exposed meaning a remembered threat has line of sight to the chest at p
+  (lazy, cached per cell and threat for 0.5 s, only in the local window).
+- Fight from cover: `Goto(cover)`, hold crouched; `Peek(side)` (stand up for
+  Low, side-step for High), ADS, 1 to 3 bursts, exposed `U(0.6, 1.8)` s
+  (shorter when hurt), sides and heights at random, never the same three
+  times running; `Duck` for `U(0.8, 2.5)` s, reload under 40%. Leave when a
+  threat can see the hidden pose (flanked), when hurt below
+  `retreat_health`, on an Advance or Flank order, or when the objective
+  needs the bot inside a region.
+- `cover_chance`: the chance of taking cover at all when under fire.
+
+### 5.7 Squads, commander, objectives
+
+- Squads of 4 (Empire with the player: six of 4 and one of 3; Rebels seven
+  of 4). A leader (rotates on death), shared memory, an order
+  (`Attack(post)`, `Defend(post)`, `Regroup(pos)`), at most one squad
+  behaviour. Out of combat, members follow the leader's path in loose slots
+  3 to 6 m behind and aside.
+- Squad behaviours (F.E.A.R.'s, as orders the bots weigh, 2 Hz):
+  `GetToCover` (one suppresses, the others move), `AdvanceCover`
+  (leapfrog toward the objective), `Flank` (contact static 4 s or more,
+  3 or more alive), `Regroup`.
+- Flanking route: the primary corridor route to the contact's area; A*
+  again with that route's edges x4 and edges whose nodes the contact can
+  see x3 (`NavMesh::node_route` with `extra`); accept when the final
+  approach is at least 60 degrees off the direct line and the length at
+  most 2x. One or two flankers take it with the tactical cost on; abort if
+  the contact moves over 10 m. `flank_chance` per opportunity.
+- Commander (per team, 2 s, public plus team knowledge):
+  attack value of a post we do not hold `1.0 + 1.5 * (capturing makes the
+  enemy bleed) + 1 / (1 + path_dist / 100 m) - 0.3 * known_defenders - 0.4 *
+  squads_assigned`, times the mission's `aggressiveness` when set; defend
+  value of an owned post `threat (known enemies within 40 m) + 0.5 *
+  frontline`. Greedy: one squad per threatened post first, the rest attack;
+  at most 3 squads per post; at least one squad defends while we hold 3 or
+  more posts; assignments last 20 s unless the post changes hands.
+- Objective focus: inside a capture region with enemies around, cover
+  inside the region scores x2, so posts change hands instead of being
+  abandoned for kills.
+- Spawn choice: owned, uncontested posts (`ConquestState::can_spawn`)
+  nearest to the squad's objective by corridor distance; ties by the bot's
+  stream.
+
+### 5.8 Difficulty (`battle_ai::profile::BotProfile`)
+
+One struct per level; built-in numbers in `BotProfile::for_difficulty`,
+overrides in `crates/battle-ai/assets/difficulty.ron` (only changed
+fields, per level). Default normal; per team `--difficulty
+imp=hard,all=normal`. No level changes vision range, line of sight,
+hearing radii, the weapon, health or bolt speed.
+
+| Field | easy | normal | hard | elite |
+| --- | --- | --- | --- | --- |
+| `notice_time` (s) | 0.50 | 0.35 | 0.25 | 0.20 |
+| `perception_lag` (s) | 0.15 | 0.11 | 0.08 | 0.06 |
+| `reaction_mean` (s) | 0.60 | 0.40 | 0.28 | 0.20 |
+| `callout_delay` (s) | 1.2 | 0.7 | 0.5 | 0.4 |
+| `memory_seen` / `memory_heard` (s) | 8 / 6 | 15 / 6 | 15 / 6 | 20 / 6 |
+| `lead` | 0.3 | 0.6 | 0.8 | 0.95 |
+| `sigma_floor` (deg) | 1.2 | 0.7 | 0.45 | 0.3 |
+| `sigma_acquire` (deg) | 6.0 | 4.0 | 3.0 | 2.0 |
+| `converge_time` (s) | 1.0 | 0.6 | 0.4 | 0.3 |
+| `k_target_motion` (deg per deg/s) | 0.10 | 0.07 | 0.05 | 0.035 |
+| `k_self_motion` (deg at run speed) | 2.5 | 1.8 | 1.2 | 0.8 |
+| `k_turn` (deg per 100 deg/s) | 0.8 | 0.6 | 0.4 | 0.3 |
+| `k_suppression` (deg per unit) | 2.0 | 1.5 | 1.0 | 0.6 |
+| `flinch` (deg) | 3.0 | 2.5 | 2.0 | 1.5 |
+| `omega_n` (rad/s) / `zeta` | 8 / 0.9 | 12 / 0.85 | 16 / 0.85 | 20 / 0.8 |
+| `max_turn_rate` (deg/s) | 180 | 300 | 450 | 600 |
+| `recoil_comp` / `recoil_delay` (s) | 0.4 / 0.18 | 0.6 / 0.14 | 0.75 / 0.11 | 0.85 / 0.09 |
+| `fire_gate` (torso radii) | 3.0 | 2.0 | 1.5 | 1.2 |
+| `burst_discipline` | 0.2 | 0.5 | 0.8 | 1.0 |
+| `ads_min_range` (m) / `ads_chance` | 25 / 0.4 | 15 / 1 | 12 / 1 | 10 / 1 |
+| `head_chance` | 0 | 0.05 | 0.15 | 0.30 |
+| `max_engage_range` (m) | 45 | 60 | 80 | 100 |
+| `think_period` (s) | 0.6 | 0.4 | 0.3 | 0.25 |
+| `position_temperature` | 0.35 | 0.2 | 0.1 | 0.05 |
+| `cover_radius` (m) / `cover_candidates` | 8 / 24 | 12 / 40 | 15 / 56 | 18 / 64 |
+| `cover_chance` | 0.4 | 0.7 | 0.9 | 1.0 |
+| `exposure_weight` | 0 | 1.5 | 3 | 3 |
+| `flank_chance` | 0 | 0.5 | 1 | 1 |
+| `retreat_health` | 0.2 | 0.35 | 0.4 | 0.45 |
+| `crouch_chance` | 0.1 | 0.3 | 0.6 | 0.6 |
+| `counter_strafe` / `combat_jump` | no / no | no / no | yes / no | yes / yes |
+
+For scale (B's source, a modified community copy of a CS:GO
+`botprofile.db`, not stock): reaction 0.7 / 0.5 / 0.3 / 0.2 s and initial
+aim spread 20 / 6 / 2.2 / 1.2 degrees for easy to expert. Starting points;
+the lab tunes them.
+
+### 5.9 Public API (fixed in the skeleton)
+
+```rust
+AiSettings { difficulty: [Difficulty; 2], seed, profile_path: Option<PathBuf> }; AiSettings::from_setup(&MatchSetup)
+Brains::new(&MatchView, Arc<NavMesh>, AiSettings) -> Brains        // impl battle_sim::Agents
+Brains::debug(id) -> Option<BotDebug>   // difficulty, goal, action, target, awareness, contacts, path, cover, aim_error, reacting
+Brains::profiles() / nav() / profile_error()
+profile::{BotProfile, Profiles}; perception::{Perception, Contact, Source}
+duel::{DuelConfig, DuelTarget, DuelReport, run_duel}
+```
+
+Skeleton: bots stand where they spawn and spawn at the first usable post;
+the profile tables, the override file and the source test are real.
+
+## 6. Conquest, spawning, HUD
+
+### 6.1 Rules (`battle_sim::conquest`, module M1)
+
+`ConquestState { posts: Vec<PostState>, rules: Vec<PostRules>, tickets: [u32;
+2], bleed_clock, bleeding, defeat: Option<(TeamId, f32)>, outcome, time }`;
+`PostState { owner, charge, charging, contested, present: [u8; 2] }`;
+`PostRules { capture_time, neutralize_time, bleed_value }` (from
+`CommandPost::capture_time`/`neutralize_time` when read, else
+`ConquestTuning`: 10 s and 12 s).
+
+- Capture multiplier with `n` capturers: `m(n) = min(1 + 0.5 (n - 1), 3)`
+  (`extra_capturer_rate`, `max_capture_rate`; our choice).
+- Both teams inside: contested, nothing changes (`PostContested`).
+- Enemies alone on an owned post: `charge` falls from 1 over
+  `neutralize_time / m`; at 0 the post is neutral (`PostNeutralized`).
+- One team alone on a neutral post: first drains another team's progress,
+  then `charge` rises over `capture_time / m`; at 1 captured
+  (`PostCaptured`, `score.captures` for those inside).
+- The owner alone on a partly drained post restores it at the capture rate.
+- Nobody inside: `charge` returns toward the owner's state (1 if owned, 0
+  if neutral) at `idle_return_rate` (0.1/s).
+- `PostCharge` at most 4 times a second per post while it changes.
+- Tickets: -1 per death while above 0; 0 loses (skeleton: real).
+- Bleed: when the opponent's held bleed value exceeds half the total, one
+  ticket every `1 / bleed_rate` s (3 s); `Bleeding` on change.
+- Defeat timer: with `multiplayer_rules`, when every post belongs to one
+  team, `defeat_timer_seconds` (20 s) then the loser's tickets go to 0;
+  cancelled when any post changes (`DefeatTimer`).
+- Time limit (none on tat2): the team with more tickets wins, equal is a draw.
+- `MatchOver(Outcome { winner, reason: Tickets | Posts | TimeLimit, at })`;
+  after it `step` does nothing.
+
+### 6.2 Spawning
+
+- A soldier may spawn at a post its team owns with no enemy inside
+  (`can_spawn`), at a spawn point with no soldier within 1 m where the
+  standing capsule fits. The bot picks the post (`Agents::spawn_choice`),
+  the simulation picks the point: round-robin per post in the skeleton;
+  M1 makes it prefer points no enemy can see (a spawn rule of the game,
+  the same for the human, not bot knowledge).
+- At most `units` alive per team; the match starts with bots spawning in
+  waves over 3 s (`start_wave_seconds`), round-robin over owned posts.
+- Respawn wait 5 s for everyone. A team without posts cannot spawn but
+  fights on with whoever is alive.
+
+### 6.3 HUD and flow (module M4, egui)
+
+- Top bar: both teams' tickets with a bleed arrow; six post pips (blue
+  friendly, red enemy, white neutral, a ring for charge, flashing when
+  contested); the defeat timer banner.
+- Minimap, bottom right, 220 px: the `tat2_map` texture (512x512 L8 in
+  `tat2.lvl`, read with `swbf_assets` in `battle`), north-up. The mapping
+  starts as terrain extent to uv (`u = (x - x0) / w`, `v = (z - z0) / h`,
+  +Z down as the texture) and is only called right after a screenshot with
+  post icons drawn over the texture lines them up with the posts' real
+  positions. Friendlies as chevrons; enemies only while some friendly sees
+  them (the team knowledge bots have); posts with charge rings; the player
+  as an arrow.
+- Friendly markers: chevron within 40 m, name within 25 m with line of
+  sight (one ray per friend at 5 Hz).
+- Kill feed: 5 lines for 5 s, `killer [E-11] victim`, headshot mark,
+  capture and neutralise lines.
+- Spawn screen at the start and after death: the large map, owned posts
+  clickable (keys 1 to 6), countdown, Enter or Space to spawn
+  (`request_spawn`).
+- End screen: winner and reason, ticket curves, scoreboard (kills, deaths,
+  captures, accuracy), Enter to restart, Esc to quit.
+- Posts: tint the post model and add a coloured light and beam; the
+  hologram (`CommandPost::holo_model`) once battle-scene loads it, else the
+  light column.
+- F3 tuning overlay as today; F4 AI debug: paths, cover points, the navgrid
+  near the player, the selected bot's goal, awareness bars, sigma, reaction.
+- Friendly fire off.
+- Command line (parsed in the skeleton): `--units`, `--tickets`,
+  `--difficulty`, `--seed`; M4 adds `--spectate` (free camera, no human,
+  identical to a lab match for the same seed) and `--bots off`.
+- Script actions to add: `spawn <post>`, `post <cp> <team> <charge>`,
+  `difficulty <team> <level>`, `bots on|off`, `follow <soldier>`.
+
+## 7. Headless lab (`battle-lab`)
+
+```
+battle-lab run [--arena | --mission tat2g_con] [--lvl-dir DIR] --seeds 1..16 --jobs 8 [--threads 0]
+               [--units 28] [--tickets 150] [--difficulty imp=normal,all=normal]
+               [--minutes 30] [--tick-hz 120] [--hitboxes rig|mannequin] [--out out/lab/run.json]
+battle-lab duel --difficulty hard --range 25 --target still|strafe|run --trials 200 --seed 1
+battle-lab walk [--arena | --mission ..] --walkers 56 --minutes 10 --seed 1
+battle-lab compare REPORT BASELINE [--bless]
+battle-lab nav-image [--arena | --mission ..] --out out/nav/tat2.png
+```
+
+`Lab::arena()` / `Lab::mission(name, lvl_dir)` load once (no render data)
+with `SceneWorld` and `NavMesh`; `run_match(&Lab, &RunConfig, seed) ->
+MatchReport` plays to the outcome or the time cap. `duel` lives in
+`battle_ai::duel`, `walk` in `battle_nav::soak`, `nav-image` in
+`battle_nav::debug`; the lab only dispatches. In the skeleton `run` works
+(bots stand), the others say "not built yet" and exit with code 2.
+
+Metrics per match, aggregated by team and difficulty (`metrics::Metrics`;
+the skeleton counts spawns, shots, kills, captures, stuck stages, first
+damage and 5 s ticket samples):
+
+| Area | Metrics |
+| --- | --- |
+| Outcome | winner, reason, duration, ticket curves, post ownership timeline, captures and neutralisations per team, bleed seconds, defeat timer starts, post flips per 10 min |
+| Combat | kills, deaths, K/D by difficulty; shots, hits, accuracy by range band (0-15, 15-40, 40-80, 80+ m) and target motion; headshot share; time to kill; reaction (`AgentNote::Reacted`); time to first contact and first damage; engagement length; damage taken in cover vs exposed; share of fight time in cover; suppression shots; teamkills (0) |
+| Fairness | omniscience audit: ticks where a bot's view stays within 5 degrees of an enemy it has no contact for, held over 0.5 s (target 0); shots at enemies never perceived (0) |
+| Navigation | stuck events by stage and position, warps, path failures, path length over straight distance, overlap seconds between soldiers, kill-zone deaths |
+| Spawning | deaths within 3 s of spawning, spawns per post |
+| Cost | sim ms per tick (mean, p99), AI ms per tick, rays per second, A* expansions per second, speed (x real time) |
+
+Regression tests:
+
+1. Always (test arena, no install): two runs of a seed give the same
+   `state_hash` sequence; `threads 0` equals `threads 8`; 8 v 8 with 50
+   tickets over 5 seeds all finish within 15 min of game time with kills
+   and captures; warps, teamkills and omniscience 0; every rule test of
+   section 6.1.
+2. Install-gated (`#[ignore]`, `cargo test --release -p battle-lab --
+   --ignored`), tat2: normal vs normal over 6 seeds all finish; each team
+   captures at least once over the seeds; median match 8 to 25 min; at most
+   2 warps per match; median first contact 15 to 90 s; normal accuracy 15
+   to 40%. Hard Empire vs easy Rebels over 5 seeds: Empire wins at least 4
+   with K/D at least 1.5. Mirror over 10 seeds: each side wins 20 to 80%
+   (the map is asymmetric).
+3. Baselines: `crates/battle-lab/baselines/tat2g_con.ron` (numbers only)
+   with bands; `compare` fails outside them; `--bless` rewrites it, in the
+   same commit as the change that explains it.
+4. Duel bands (accuracy, static 25 m / strafing 25 m, +-7 points):
+   easy 25% / 12%, normal 45% / 28%, hard 65% / 40%, elite 80% / 50%;
+   median reaction within `reaction_mean` +- 0.1 s; monotone across levels.
+
+## 8. Work split
+
+The skeleton is on master. Four modules then work in parallel worktrees,
+each owning whole directories, merged in the order M1, M2, M3, M4 (each
+rebased on the previous), followed by an integration and tuning pass.
+
+| Module | Owns | Must not edit |
+| --- | --- | --- |
+| M1 `sim-core` | `crates/battle-sim/**`, `crates/battle-scene/**`, `crates/battle-lab/**` | `battle-nav`, `battle-ai`, `battle`, `docs/`, README |
+| M2 `navigation` | `crates/battle-nav/**` | everything else |
+| M3 `combat-ai` | `crates/battle-ai/**` | everything else |
+| M4 `game-hud` | `crates/battle/**` (sources, assets, scripts, manifest), the README "Battle" section | everything else |
+
+Interface rules (so nobody needs to talk):
+
+- The public items of the skeleton are frozen: no module changes or
+  removes a public item another module uses. Additions inside your own
+  crate are fine.
+- Code outside `battle-sim` builds `battle-sim` structs with `..Default::default()`
+  where a `Default` exists (`SoldierInput`, `MatchOverrides`, `MatchConfig`,
+  `SimTuning` and its parts) and matches `MatchEvent` with a wildcard arm,
+  so M1 may add fields and variants.
+- Behaviour not yet built by another module is consumed through the
+  skeleton's stubs: M3 and M4 run against graph-only navigation and a
+  match without bolts until M1 and M2 merge. Tests that need the real
+  thing are written against the frozen API and marked `#[ignore]` until
+  the integration pass if they cannot pass on the stubs.
+- `docs/` belongs to the integration pass; modules report numbers in their
+  final message instead.
+
+## 9. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Controller cost (89 to 96 us per walking step measured by B) | Parallel phases, controller optimisations with unchanged movement tests, AI below 120 Hz; a nav fast path behind a flag as the last resort; measured in the lab every run. |
+| Rendering 56 skinned rigs plus shadows (unmeasured) | M4's first milestone is the 56-soldier bench; distance shadow cut-off, culled-rig pose skipping, lower animation rate for distant rigs (drawing only). |
+| `SceneWorld` differs from avian | Parity with `ShapeWorld` passes on the arena and tat2; the app keeps `AvianWorld` behind `CollisionWorld` if M4's play-test finds a difference. |
+| Navgrid mistakes (roofs, sealed interiors, steep stairs) | Component pruning, hub and link reports, the walker soak with the real controller, the looked-at picture. |
+| Unverified original flags (one-way, jump, hint types) | Treated as hints, validated by grid paths and the soak. |
+| Bots feel like aimbots or like targets | Percepts from history, OU error, the spring hand and partial recoil compensation through the player's own weapon rules; duel bands; play-test checklist below; `difficulty.ron` reloads. |
+| Bots cheat | `TeamView` vs `Sensors`, the source test, the omniscience audit on every lab run. |
+| Stalemates or passive teams | Commander pressure and objective weights; post flips and match length bands in the tests. |
+| Spawn camping | Posts unusable with enemies inside, points out of known enemies' sight, spawn-death metric. |
+| Determinism breaks | Per-soldier streams, id-order merges, no hash-map order, hash tests on every run. |
+| Conquest numbers partly assumed | All in `ConquestTuning`, marked as our choices; compared with the original game later. |
+| Merge conflicts | Whole-directory ownership, frozen API, additive-only rules, docs by the integration pass. |
+
+Play-test checklist ("feels human"), checked against a metric where one
+exists:
+
+1. First shots trail a moving target, then converge.
+2. Bots miss more while you strafe and while they run.
+3. Sprays climb and are only partly corrected.
+4. A bot surprised from the side takes visible time to turn and react.
+5. Hurt bots break line of sight and come back later.
+6. Bots peek from different sides of cover.
+7. Squads push posts together, one suppressing while others move.
+8. Flanks go around buildings, never through walls.
+9. No bot tracks you through a wall you have not been heard behind.
+10. Bots stand inside capture zones, so posts change hands.
+
+## 10. Sources
+
+Read by the proposals' authors:
+
+- J. Orkin, "Three States and a Plan: The A.I. of F.E.A.R.", GDC 2006.
+- D. Isla, "Handling Complexity in the Halo 2 AI", GDC 2005.
+- R. Straatman, W. van der Sterren, A. Beij, "Killzone's AI: dynamic
+  procedural combat tactics", 2005 (read by A; B could not open it).
+- A modified community copy of a CS:GO `botprofile.db` (B).
+- crates.io and docs.rs pages for landmass, bevy_landmass,
+  oxidized_navigation and rerecast; parry 0.31's `Bvh` source.
+
+Booth's Counter-Strike bot talk (GDC 2004) could not be read by either;
+nothing here relies on it.

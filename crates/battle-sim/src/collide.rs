@@ -8,15 +8,18 @@
 //!   collision masks separate them.
 //! * [`ShapeWorld`] answers them by brute force over a list of parry
 //!   shapes. Tests use it; it is fine for a few hundred shapes.
-//! * [`crate::physics::AvianWorld`] answers them from avian's spatial
+//! * [`crate::world::SceneWorld`] answers them from two BVHs over the scene
+//!   colliders, for the match simulation (headless, and the app once it
+//!   drives a [`crate::sim::Match`]).
+//! * `battle::physics::AvianWorld` answers them from avian's spatial
 //!   query (a BVH over every collider entity) inside the Bevy app.
 //!
 //! Positions are metres, right-handed, +Y up.
 
-use avian3d::parry::math::Pose;
-use avian3d::parry::query::{self, Ray, ShapeCastOptions};
-use avian3d::parry::shape::{Capsule, SharedShape};
-use bevy::math::{Quat, Vec3};
+use glam::{Quat, Vec3};
+use parry3d::math::Pose;
+use parry3d::query::{self, Ray, ShapeCastOptions};
+use parry3d::shape::{Capsule, SharedShape};
 
 /// An upright capsule standing on its lowest point: a body's feet are at
 /// its position.
@@ -140,72 +143,114 @@ impl ShapeWorld {
 
 impl CollisionWorld for ShapeWorld {
     fn sweep(&self, body: Body, feet: Vec3, dir: Vec3, max_distance: f32) -> Option<SweepHit> {
-        let capsule = body.capsule();
-        let center = body.center(feet);
-        let pose = Pose::from_translation(center);
+        let q = SweepQuery::new(body, feet, dir, max_distance);
+        nearest(self.shapes.iter().filter(|s| s.blocks.bodies).filter_map(|s| q.against(s)), |h| h.distance)
+    }
+
+    fn contacts(&self, body: Body, feet: Vec3, margin: f32, out: &mut Vec<Contact>) {
+        let q = ContactQuery::new(body, feet, margin);
+        out.extend(self.shapes.iter().filter(|s| s.blocks.bodies).filter_map(|s| q.against(s)));
+    }
+
+    fn ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
+        let ray = Ray::new(origin, dir);
+        nearest(self.shapes.iter().filter(|s| s.blocks.bolts).filter_map(|s| ray_shape(s, &ray, max_distance)), |h| {
+            h.distance
+        })
+    }
+
+    fn body_ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
+        let ray = Ray::new(origin, dir);
+        nearest(self.shapes.iter().filter(|s| s.blocks.bodies).filter_map(|s| ray_shape(s, &ray, max_distance)), |h| {
+            h.distance
+        })
+    }
+}
+
+/// The first of `hits` with the smallest key (earlier wins ties), so every
+/// world that tests shapes in the same order answers the same.
+pub(crate) fn nearest<T>(hits: impl Iterator<Item = T>, key: impl Fn(&T) -> f32) -> Option<T> {
+    let mut best: Option<T> = None;
+    for h in hits {
+        if best.as_ref().is_none_or(|b| key(&h) < key(b)) {
+            best = Some(h);
+        }
+    }
+    best
+}
+
+/// A capsule sweep against one shape at a time.
+pub(crate) struct SweepQuery {
+    capsule: Capsule,
+    pose: Pose,
+    dir: Vec3,
+    options: ShapeCastOptions,
+}
+
+impl SweepQuery {
+    pub(crate) fn new(body: Body, feet: Vec3, dir: Vec3, max_distance: f32) -> SweepQuery {
         let options = ShapeCastOptions {
             max_time_of_impact: max_distance,
             target_distance: 0.0,
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
-        let mut best: Option<SweepHit> = None;
-        for s in self.shapes.iter().filter(|s| s.blocks.bodies) {
-            let Ok(Some(hit)) =
-                query::cast_shapes(&pose, dir, &capsule, &s.pose, Vec3::ZERO, s.shape.as_ref(), options)
-            else {
-                continue;
-            };
-            if best.is_none_or(|b| hit.time_of_impact < b.distance) {
-                // The second shape's normal and witness are in its own frame.
-                let normal = (s.pose.rotation * hit.normal2).try_normalize().unwrap_or(-dir);
-                let point = s.pose.transform_point(hit.witness2);
-                best = Some(SweepHit { distance: hit.time_of_impact, normal, point });
-            }
-        }
-        best
+        SweepQuery { capsule: body.capsule(), pose: Pose::from_translation(body.center(feet)), dir, options }
     }
 
-    fn contacts(&self, body: Body, feet: Vec3, margin: f32, out: &mut Vec<Contact>) {
-        let capsule = body.capsule();
-        let pose = Pose::from_translation(body.center(feet));
-        for s in self.shapes.iter().filter(|s| s.blocks.bodies) {
-            // The obstacle first: normal1 then points out of it, towards
-            // the body (parry mishandles a half-space as the second shape).
-            if let Ok(Some(c)) = query::contact(&s.pose, s.shape.as_ref(), &pose, &capsule, margin)
-                && let Some(normal) = c.normal1.try_normalize()
-            {
-                out.push(Contact { normal, distance: c.dist });
-            }
-        }
-    }
-
-    fn ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
-        self.cast_ray(origin, dir, max_distance, |b| b.bolts)
-    }
-
-    fn body_ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
-        self.cast_ray(origin, dir, max_distance, |b| b.bodies)
+    pub(crate) fn against(&self, s: &StaticShape) -> Option<SweepHit> {
+        let hit = query::cast_shapes(
+            &self.pose,
+            self.dir,
+            &self.capsule,
+            &s.pose,
+            Vec3::ZERO,
+            s.shape.as_ref(),
+            self.options,
+        )
+        .ok()??;
+        // The second shape's normal and witness are in its own frame.
+        let normal = (s.pose.rotation * hit.normal2).try_normalize().unwrap_or(-self.dir);
+        let point = s.pose.transform_point(hit.witness2);
+        Some(SweepHit { distance: hit.time_of_impact, normal, point })
     }
 }
 
-impl ShapeWorld {
-    fn cast_ray(&self, origin: Vec3, dir: Vec3, max_distance: f32, keep: impl Fn(Blocks) -> bool) -> Option<RayHit> {
-        let ray = Ray::new(origin, dir);
-        let mut best: Option<RayHit> = None;
-        for s in self.shapes.iter().filter(|s| keep(s.blocks)) {
-            if let Some(hit) = s.shape.cast_ray_and_get_normal(&s.pose, &ray, max_distance, true)
-                && best.is_none_or(|b| hit.time_of_impact < b.distance)
-            {
-                best = Some(RayHit {
-                    distance: hit.time_of_impact,
-                    normal: hit.normal.try_normalize().unwrap_or(-dir),
-                    point: origin + dir * hit.time_of_impact,
-                });
-            }
-        }
-        best
+/// A capsule's contacts with one shape at a time.
+pub(crate) struct ContactQuery {
+    capsule: Capsule,
+    pose: Pose,
+    margin: f32,
+}
+
+impl ContactQuery {
+    pub(crate) fn new(body: Body, feet: Vec3, margin: f32) -> ContactQuery {
+        ContactQuery { capsule: body.capsule(), pose: Pose::from_translation(body.center(feet)), margin }
     }
+
+    pub(crate) fn against(&self, s: &StaticShape) -> Option<Contact> {
+        // The obstacle first: normal1 then points out of it, towards the
+        // body (parry mishandles a half-space as the second shape).
+        let c = query::contact(&s.pose, s.shape.as_ref(), &self.pose, &self.capsule, self.margin).ok()??;
+        let normal = c.normal1.try_normalize()?;
+        Some(Contact { normal, distance: c.dist })
+    }
+}
+
+/// A ray against one shape, solid: a ray starting inside hits at 0.
+pub(crate) fn ray_shape(s: &StaticShape, ray: &Ray, max_distance: f32) -> Option<RayHit> {
+    ray_shape_with(s, ray, max_distance, true)
+}
+
+/// A ray against one shape; not `solid`, a ray starting inside a closed
+/// shape hits its boundary on the way out.
+pub(crate) fn ray_shape_with(s: &StaticShape, ray: &Ray, max_distance: f32, solid: bool) -> Option<RayHit> {
+    let hit = s.shape.cast_ray_and_get_normal(&s.pose, ray, max_distance, solid)?;
+    Some(RayHit {
+        distance: hit.time_of_impact,
+        normal: hit.normal.try_normalize().unwrap_or(-ray.dir),
+        point: ray.origin + ray.dir * hit.time_of_impact,
+    })
 }
 
 #[cfg(test)]

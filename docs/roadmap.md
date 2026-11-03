@@ -20,7 +20,7 @@ one map with infantry only.
 | M1 Rules engine | The full GC turn loop with the original AI, playable in a terminal | 1 to 2 weeks | Done 2026-11-02 |
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
-| S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | |
+| S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Design and skeleton 2026-11-03 |
 | S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
@@ -118,11 +118,29 @@ Left:
 
 ## S2 Bots and Conquest
 
-- Navigation from the original planning graph, with a generated navmesh as backup.
-- Combat AI: perception (sight, hearing), target choice, human-like aim with
-  reaction time and error, cover, flanking, squads, difficulty levels.
-- Objectives: capture and defend command posts, spawn at owned posts, tickets,
-  win and loss.
+The design is `docs/design/s2-bots.md`. Goal: a full Conquest match on Mos
+Eisley, 28 v 28 with 150 tickets a side, bots on both teams and the player
+with the Empire, plus a headless simulator that measures the AI.
+
+Done (2026-11-03): the design and the shared skeleton.
+
+- New crates: `battle-sim` (the pure, deterministic match: S1's movement,
+  rifle, bolts and hitboxes moved there unchanged, a BVH collision world
+  that matches the brute-force one on the arena and on tat2, soldiers,
+  setup, classes, Conquest state, events, history, and `MatchView`, which
+  keeps enemy positions away from everything but bot perception),
+  `battle-nav` (the navigation API, graph-only for now), `battle-ai` (the
+  bot API, the difficulty tables and a test that only perception reads
+  enemy positions) and `battle-lab` (headless matches: `battle-lab run`).
+- The shooter plays exactly as before; it accepts `--units`, `--tickets`,
+  `--difficulty` and `--seed` for the Conquest match to come.
+
+Left, in four parallel modules: the full match step and Conquest rules
+with the lab's metrics (sim-core); the navgrid, paths, path following and
+cover points (navigation); perception, human-like aim, goals, cover use,
+squads and the commander (combat AI); the app driven by the match, with
+spawn screen, HUD, minimap, kill feed and end screen (game and HUD). Then
+tuning over many lab matches and play-tests.
 
 ## S3 Playable battle
 

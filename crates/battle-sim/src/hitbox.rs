@@ -5,7 +5,7 @@
 //! the player; the soldier crate can build the same [`Hitbox`]es from a
 //! skeleton's bones each step.
 
-use bevy::math::{Quat, Vec3};
+use glam::{Quat, Vec3};
 
 /// Where a bolt hit, for damage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

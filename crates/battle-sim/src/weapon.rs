@@ -16,7 +16,7 @@
 
 use std::f32::consts::TAU;
 
-use bevy::math::Vec2;
+use glam::Vec2;
 
 use crate::tuning::{RecoilTuning, WeaponTuning};
 

@@ -1,0 +1,9 @@
+// Bot difficulty overrides. Every level starts from the built-in numbers
+// (crates/battle-ai/src/profile.rs and docs/design/s2-bots.md); set only
+// what you change, for example:
+//
+//   (
+//       hard: (reaction_mean: 0.3, sigma_floor: 0.5),
+//       elite: (lead: 1.0),
+//   )
+()

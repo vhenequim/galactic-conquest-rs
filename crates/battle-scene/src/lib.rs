@@ -495,6 +495,15 @@ pub struct CommandPost {
     pub spawns: Vec<SpawnPoint>,
     /// Index into [`RenderData::instances`].
     pub instance: Option<usize>,
+    /// Seconds for one soldier to capture it when neutral (`CaptureTime` of
+    /// its class chain); `None` until read.
+    pub capture_time: Option<f32>,
+    /// Seconds for one soldier to neutralise it (`NeutralizeTime`, a name
+    /// recovered from its hash); `None` until read.
+    pub neutralize_time: Option<f32>,
+    /// The hologram model its class names (`HoloOdf`'s geometry), key of
+    /// [`RenderData::models`] when loaded; `None` until read.
+    pub holo_model: Option<String>,
 }
 
 /// A spawn point.

@@ -513,6 +513,9 @@ fn build_gameplay(scene: &mut BattleScene, view: &World, parents: &ClassParents,
             }
             CommandPost {
                 instance: instance_of(layer, &cp.name),
+                capture_time: None,
+                neutralize_time: None,
+                holo_model: None,
                 name: cp.name.clone(),
                 class: cp.class.clone(),
                 label: cp.label.clone(),

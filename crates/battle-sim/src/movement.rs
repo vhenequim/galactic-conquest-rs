@@ -19,7 +19,7 @@
 //! Yaw is in radians around +Y; yaw 0 looks along -Z (Bevy's camera
 //! convention), so forward is `(-sin yaw, 0, -cos yaw)`.
 
-use bevy::math::{Vec2, Vec3};
+use glam::{Vec2, Vec3};
 
 use crate::collide::{Body, CollisionWorld, Contact, SweepHit};
 use crate::tuning::MoveTuning;
@@ -717,7 +717,7 @@ pub fn time_to_speed(t: &MoveTuning, wish_speed: f32) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::Quat;
+    use glam::Quat;
 
     use super::*;
     use crate::collide::ShapeWorld;

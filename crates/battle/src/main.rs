@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use battle_sim::setup::{Difficulty, MatchOverrides, TeamOverride};
 use bevy::app::AppExit;
 use clap::Parser;
 
@@ -52,6 +53,18 @@ struct Cli {
     /// Window height in pixels
     #[arg(long, default_value_t = 900)]
     height: u32,
+    /// Conquest (S2, not played yet): soldiers per team, "28" or "imp=20,all=28"
+    #[arg(long, value_name = "N|SIDE=N,..")]
+    units: Option<TeamOverride<u16>>,
+    /// Conquest (S2, not played yet): starting tickets per team, "150" or "imp=150,all=100"
+    #[arg(long, value_name = "N|SIDE=N,..")]
+    tickets: Option<TeamOverride<u16>>,
+    /// Conquest (S2, not played yet): bot difficulty (easy, normal, hard, elite), or "imp=hard,all=normal"
+    #[arg(long, value_name = "LEVEL|SIDE=LEVEL,..")]
+    difficulty: Option<TeamOverride<Difficulty>>,
+    /// Conquest (S2, not played yet): match seed
+    #[arg(long)]
+    seed: Option<u64>,
 }
 
 fn main() -> AppExit {
@@ -80,6 +93,13 @@ fn main() -> AppExit {
         mission: (!cli.arena).then_some(cli.mission),
         lvl_dir: cli.lvl_dir,
         bench: cli.bench,
+        conquest: MatchOverrides {
+            units: cli.units.unwrap_or_default(),
+            tickets: cli.tickets.unwrap_or_default(),
+            difficulty: cli.difficulty.unwrap_or_default(),
+            seed: cli.seed,
+            ..Default::default()
+        },
     })
 }
 

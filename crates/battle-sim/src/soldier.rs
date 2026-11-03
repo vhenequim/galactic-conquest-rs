@@ -1,0 +1,172 @@
+//! One soldier model for the human and the bots: the same controller,
+//! rifle, aim (with recoil), health, hitboxes and respawn rules. A bot is
+//! a soldier whose [`SoldierInput`] comes from `battle_ai` instead of the
+//! keyboard and mouse.
+
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use soldier::Animator;
+
+use crate::hitbox::{Hitbox, Zone};
+use crate::ids::{PostId, SoldierId, TeamId, Tick};
+use crate::movement::MoveState;
+use crate::weapon::{Aim, WeaponState};
+
+/// What a soldier asks for in one tick: the human's keys or a bot's
+/// decision, applied the same way. Presses are explicit, as in
+/// [`crate::movement::MoveInput`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoldierInput {
+    /// Wanted direction in the view's frame: x right, y forward, length up to 1.
+    pub wish: Vec2,
+    /// View turn this tick, degrees on screen (x right, y up), applied with
+    /// [`Aim::look`] (so pulling against recoil uses it up first). The
+    /// human's mouse goes through [`crate::sim::Match::look`] every frame
+    /// instead and leaves this zero.
+    pub look: Vec2,
+    pub jump_pressed: bool,
+    pub jump_held: bool,
+    /// Wants to be crouched.
+    pub crouch: bool,
+    /// Crouch went down this tick (starts slides).
+    pub crouch_pressed: bool,
+    /// Firing, aiming and reloading cancel it, as for the S1 player.
+    pub sprint: bool,
+    pub walk: bool,
+    pub fire: bool,
+    pub ads: bool,
+    pub reload_pressed: bool,
+}
+
+/// Who drives a soldier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Control {
+    Human,
+    Bot,
+}
+
+/// Where a soldier is in the death and spawn cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Life {
+    Alive,
+    /// Died at this tick; becomes [`Life::Waiting`] when the death clip is over.
+    Dead {
+        at: Tick,
+    },
+    /// May spawn from `ready_at` on, at an owned post (the human picks it on
+    /// the spawn screen, bots through `Agents::spawn_choice`).
+    Waiting {
+        ready_at: Tick,
+        choice: Option<PostId>,
+    },
+}
+
+/// A soldier's match statistics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Score {
+    pub kills: u32,
+    pub deaths: u32,
+    pub captures: u32,
+    pub shots: u32,
+    pub hits: u32,
+    pub headshots: u32,
+    pub damage: f32,
+}
+
+/// One soldier.
+#[derive(Clone, Debug)]
+pub struct Soldier {
+    pub id: SoldierId,
+    pub team: TeamId,
+    /// Index into the match's classes (one per team in S2).
+    pub class: usize,
+    /// `TK-421`, for name tags and the kill feed.
+    pub name: String,
+    pub control: Control,
+    pub life: Life,
+    pub mover: MoveState,
+    pub aim: Aim,
+    pub gun: WeaponState,
+    pub health: f32,
+    pub max_health: f32,
+    /// Seconds since the last damage (regeneration waits for it).
+    pub since_damage: f32,
+    /// Hit volumes posed this tick (empty while not alive).
+    pub hitboxes: Vec<Hitbox>,
+    /// The third-person animator, when the class has a rig.
+    pub animator: Option<Animator>,
+    /// Feet at the previous tick, for drawing between ticks.
+    pub feet_prev: Vec3,
+    /// The input applied this tick.
+    pub input: SoldierInput,
+    /// The tick of the last shot fired (muzzle flash, hearing).
+    pub fired_at: Option<Tick>,
+    pub spawned_at: Tick,
+    pub score: Score,
+}
+
+impl Soldier {
+    pub fn is_alive(&self) -> bool {
+        self.life == Life::Alive
+    }
+
+    pub fn is_bot(&self) -> bool {
+        self.control == Control::Bot
+    }
+
+    /// The eye, where shots leave and sight starts.
+    pub fn eye(&self) -> Vec3 {
+        self.mover.eye_position()
+    }
+
+    /// Unit view direction, recoil included.
+    pub fn view_dir(&self) -> Vec3 {
+        view_dir(self.aim.view_yaw(), self.aim.view_pitch())
+    }
+
+    /// The centre of the torso hitbox (or 1.2 m above the feet without one):
+    /// the default aim point.
+    pub fn chest(&self) -> Vec3 {
+        self.zone_centre(Zone::Torso).unwrap_or(self.mover.feet + Vec3::Y * 1.2)
+    }
+
+    /// The centre of the head hitbox (or just below the eye without one).
+    pub fn head(&self) -> Vec3 {
+        self.zone_centre(Zone::Head).unwrap_or(self.eye() - Vec3::Y * 0.1)
+    }
+
+    fn zone_centre(&self, zone: Zone) -> Option<Vec3> {
+        self.hitboxes.iter().find(|h| h.zone == zone).map(|h| (h.a + h.b) * 0.5)
+    }
+}
+
+/// The view direction of yaw and pitch in degrees (yaw 0 looks along -Z
+/// and grows to the left, pitch grows upwards), as the camera uses.
+pub fn view_dir(yaw_deg: f32, pitch_deg: f32) -> Vec3 {
+    let (y, p) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+    Vec3::new(-y.sin() * p.cos(), p.sin(), -y.cos() * p.cos())
+}
+
+/// Yaw and pitch in degrees that look along `dir` (the inverse of [`view_dir`]).
+pub fn yaw_pitch_of(dir: Vec3) -> (f32, f32) {
+    let d = dir.normalize_or(Vec3::NEG_Z);
+    let yaw = (-d.x).atan2(-d.z).to_degrees().rem_euclid(360.0);
+    let pitch = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+    (yaw, pitch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_directions_round_trip() {
+        assert!(view_dir(0.0, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-6));
+        assert!(view_dir(90.0, 0.0).abs_diff_eq(Vec3::NEG_X, 1e-6), "yaw grows to the left");
+        assert!(view_dir(0.0, 90.0).abs_diff_eq(Vec3::Y, 1e-6));
+        for (y, p) in [(10.0, 5.0), (200.0, -30.0), (359.0, 80.0)] {
+            let (y2, p2) = yaw_pitch_of(view_dir(y, p));
+            assert!((y2 - y).abs() < 1e-3 && (p2 - p).abs() < 1e-3, "{y} {p}: {y2} {p2}");
+        }
+    }
+}
