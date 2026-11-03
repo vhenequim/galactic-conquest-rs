@@ -26,6 +26,8 @@ enum Cmd {
     Models(cmd::models::Args),
     /// Load the Galactic Conquest rules from the shell scripts and print them as JSON.
     Rules(cmd::rules::Args),
+    /// Summarise and draw a map's world layers, paths, AI graph and command posts.
+    World(cmd::world::Args),
 }
 
 fn main() -> Result<()> {
@@ -36,6 +38,7 @@ fn main() -> Result<()> {
         Cmd::Scripts(a) => cmd::scripts::run(a),
         Cmd::Models(a) => cmd::models::run(a),
         Cmd::Rules(a) => cmd::rules::run(a),
+        Cmd::World(a) => cmd::world::run(a),
     }
 }
 

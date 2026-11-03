@@ -7,6 +7,7 @@ pub mod install;
 pub mod model;
 pub mod script;
 pub mod texture;
+pub mod world;
 
 use std::borrow::Cow;
 
