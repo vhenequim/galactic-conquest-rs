@@ -8,9 +8,11 @@
 //! 1.0     look          10 -2 0.25      # degrees right and up, over seconds
 //! 1.0     lookat        0 5             # absolute yaw and pitch, degrees
 //! 1.2     fire          on              # fire, ads, sprint, crouch, walk, jump: on/off
-//! 1.3     press         jump            # one press: jump, crouch, reload
+//! 1.3     press         jump            # one press: jump, crouch, reload, respawn
 //! 2.0     shot          out/burst.png   # save a screenshot
 //! 2.0     debug         on              # the tuning overlay
+//! 2.0     god           on              # no lasting damage
+//! 2.0     slowmo        0.05            # 1/20 of the normal time per frame
 //! 4.0     quit
 //! ```
 //!
@@ -47,6 +49,8 @@ pub enum Press {
     Jump,
     Crouch,
     Reload,
+    /// Respawn at the next spawn point.
+    Respawn,
 }
 
 /// One scripted action.
@@ -77,6 +81,11 @@ pub enum Action {
     Press(Press),
     Shot(PathBuf),
     Debug(bool),
+    /// The player takes no lasting damage (verification runs).
+    God(bool),
+    /// Simulation seconds per rendered frame, as a fraction of the normal
+    /// 1/60 s (slow motion for screenshots of fast things).
+    Slowmo(f32),
     Quit,
 }
 
@@ -164,13 +173,19 @@ impl Script {
                     ["jump"] => Action::Press(Press::Jump),
                     ["crouch"] => Action::Press(Press::Crouch),
                     ["reload"] => Action::Press(Press::Reload),
-                    _ => return Err(err("press takes jump, crouch or reload".into())),
+                    ["respawn"] => Action::Press(Press::Respawn),
+                    _ => return Err(err("press takes jump, crouch, reload or respawn".into())),
                 },
                 "shot" => match args {
                     [path] => Action::Shot(PathBuf::from(path)),
                     _ => return Err(err("shot takes one path".into())),
                 },
                 "debug" => Action::Debug(onoff()?),
+                "god" => Action::God(onoff()?),
+                "slowmo" => {
+                    let v = nums(1, 0)?;
+                    Action::Slowmo(v[0].clamp(0.001, 1.0))
+                }
                 "quit" => Action::Quit,
                 other => return Err(err(format!("unknown action {other:?}"))),
             };

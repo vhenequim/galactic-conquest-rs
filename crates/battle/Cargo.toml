@@ -3,7 +3,7 @@ name = "battle"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "The first-person shooter core of the battles: movement, gunplay, target dummies (Bevy)"
+description = "The first-person shooter of the battles: Mos Eisley from the install, movement, gunplay, animated targets (Bevy)"
 
 [[bin]]
 name = "battle"
@@ -14,6 +14,11 @@ clap.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 ron = "0.11"
+battle-scene = { path = "../battle-scene" }
+soldier = { path = "../soldier" }
+gc-scene.workspace = true
+swbf-assets.workspace = true
+ucfb.workspace = true
 # Static colliders and shape casts for the kinematic controller: no scenes,
 # picking or debug drawing.
 avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "parallel"] }

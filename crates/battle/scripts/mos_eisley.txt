@@ -1,0 +1,73 @@
+# A tour of Mos Eisley (tat2g_con) and the gunplay on it: the spawn view,
+# a street, the stairs up to a roof, the docking bay, the cantina door,
+# then hip fire and ADS at a rebel guard 21 m away, a hit marker, a kill
+# and the death clip, and bolts seen from the side with their scorch marks.
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
+# Positions are scene space (metres, see the battle-scene docs); yaw 0
+# looks along -Z. Screenshots go to out/battle/.
+
+# The player takes no lasting damage during the tour.
+0.00  god     on
+
+# The Empire spawn at cp1, then a run down the street ahead.
+0.10  shot    out/battle/me_spawn.png
+0.20  move    1 0
+0.95  move    0 0
+2.00  shot    out/battle/me_street.png
+
+# The stairs between two houses by cp1, up to the roof, and the view
+# back over the town from the top.
+2.10  tp      -120 0 52.5 180 12
+2.30  shot    out/battle/me_stairs.png
+2.40  move    1 0
+4.40  move    0 0
+4.50  lookat  20 -12
+4.80  debug   on
+4.90  shot    out/battle/me_roof.png
+5.00  debug   off
+
+# The docking bay, from its gate.
+5.10  tp      55 0 -5 216 0
+5.40  shot    out/battle/me_docking_bay.png
+
+# The cantina's door.
+5.50  tp      -2 0 57.5 90 0
+5.80  shot    out/battle/me_cantina_door.png
+
+# Back at the spawn: the rebel guard 21 m down the street. Hip fire at
+# his chest...
+6.00  tp      -131.8 0 49.3 174.1 -1.4
+6.50  fire    on
+6.52  shot    out/battle/me_hip_fire.png
+6.70  fire    off
+6.75  shot    out/battle/me_hit_marker.png
+# ...then aimed at his chest, pulling down against the climb, until he
+# falls.
+7.20  ads     on
+7.60  shot    out/battle/me_ads.png
+7.70  fire    on
+7.70  look    0 -2.0 0.9
+7.95  shot    out/battle/me_ads_fire.png
+8.62  fire    off
+8.62  ads     off
+8.66  shot    out/battle/me_kill.png
+9.60  shot    out/battle/me_death.png
+
+# A bolt down the street, seen from the side: one shot over the guard's
+# head in slow motion (1/50 of the time per frame), a turn while it flies.
+10.20 tp      -131.8 0 49.3 174.1 4
+10.50 press   reload
+12.30 slowmo  0.02
+12.30 fire    on
+12.309 fire   off
+12.318 look   30 0
+12.320 shot   out/battle/me_bolts_side.png
+12.322 slowmo 1
+
+# A burst into the wall next to the spawn: sparks and scorch marks.
+12.60 tp      -131.8 0 49.3 228 -5
+13.00 fire    on
+13.80 fire    off
+13.85 shot    out/battle/me_scorch.png
+13.90 quit

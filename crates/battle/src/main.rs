@@ -1,5 +1,5 @@
-//! `battle`: the first-person shooter core in a test arena. See the
-//! "Battle" section of the README.
+//! `battle`: the first-person shooter on Mos Eisley (read from the
+//! install), or in a test arena. See the "Battle" section of the README.
 
 use std::path::PathBuf;
 
@@ -7,8 +7,17 @@ use bevy::app::AppExit;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(name = "battle", version, about = "First-person shooter core: movement, gunplay and target dummies")]
+#[command(name = "battle", version, about = "First-person shooter: Mos Eisley from your install, or a test arena")]
 struct Cli {
+    /// Mission to play, read from the install
+    #[arg(long, default_value = "tat2g_con", conflicts_with = "arena")]
+    mission: String,
+    /// The test arena instead of a map (needs no game files)
+    #[arg(long)]
+    arena: bool,
+    /// The install's GameData/data/_lvl_pc folder [default: found from SWBF2_DIR or Steam]
+    #[arg(long, value_name = "DIR")]
+    lvl_dir: Option<PathBuf>,
     /// Tuning file (RON), reloaded when it changes
     #[arg(long, value_name = "FILE")]
     tuning: Option<PathBuf>,
@@ -33,6 +42,10 @@ struct Cli {
     /// Simulation steps per second
     #[arg(long, default_value_t = 120.0)]
     tick_hz: f64,
+    /// Benchmark: run SECONDS in real time without v-sync, turning on the
+    /// spot, print the frame rates and exit
+    #[arg(long, value_name = "SECONDS", conflicts_with_all = ["script", "screenshot"])]
+    bench: Option<f32>,
     /// Window width in pixels
     #[arg(long, default_value_t = 1600)]
     width: u32,
@@ -64,6 +77,9 @@ fn main() -> AppExit {
         muted: cli.mute,
         debug_overlay: cli.debug,
         tick_hz: cli.tick_hz,
+        mission: (!cli.arena).then_some(cli.mission),
+        lvl_dir: cli.lvl_dir,
+        bench: cli.bench,
     })
 }
 

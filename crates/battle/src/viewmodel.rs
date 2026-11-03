@@ -58,7 +58,13 @@ pub fn base_pose(ads: f32, sprint: f32) -> Transform {
 /// viewmodel's muzzle with its screen position carried over from the
 /// viewmodel field of view to the world's (both vertical, radians).
 pub fn muzzle_in_view(ads: f32, viewmodel_fov: f32, world_fov: f32) -> Vec3 {
-    let p = base_pose(ads, 0.0).transform_point(MUZZLE);
+    carry_over(base_pose(ads, 0.0).transform_point(MUZZLE), viewmodel_fov, world_fov)
+}
+
+/// A point in the viewmodel camera's space moved so it shows at the same
+/// screen position through the world camera's field of view (both
+/// vertical, radians).
+pub fn carry_over(p: Vec3, viewmodel_fov: f32, world_fov: f32) -> Vec3 {
     let k = (world_fov * 0.5).tan() / (viewmodel_fov * 0.5).tan().max(1e-4);
     Vec3::new(p.x * k, p.y * k, p.z)
 }

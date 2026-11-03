@@ -1,6 +1,7 @@
 //! Verification runs: a warm-up with the simulation paused (so render
 //! pipelines compile before anything happens), screenshots asked for by
-//! the script, and a clean exit once they are on disk.
+//! the script, a clean exit once they are on disk, and the frame-rate
+//! benchmark ([`Bench`]).
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
@@ -11,11 +12,14 @@ use crate::player::{PlayerSpawn, ScriptState, ShotRequests};
 /// Frames to wait for screenshots after `quit` before giving up.
 const GIVE_UP_FRAMES: u32 = 600;
 
-/// Frames left with the simulation paused.
+/// Frames left with the simulation paused, and the least wall-clock time
+/// to wait (a map's many pipelines compile in the background).
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct Warmup {
     pub frames: u32,
     pub prewarmed: bool,
+    pub min_seconds: f32,
+    pub started: Option<std::time::Instant>,
 }
 
 /// Screenshots being written.
@@ -49,7 +53,11 @@ pub fn warm_up(
         spawn_prewarm(&mut commands, &a, spawn.feet + Vec3::Y * 1.8, forward);
         warm.prewarmed = true;
     }
-    warm.frames -= 1;
+    let started = *warm.started.get_or_insert_with(std::time::Instant::now);
+    let waited = started.elapsed().as_secs_f32() >= warm.min_seconds;
+    if warm.frames > 1 || waited {
+        warm.frames -= 1;
+    }
     if warm.frames == 0 {
         virt.unpause();
         for e in &prewarm {
@@ -98,5 +106,95 @@ pub fn quit_when_done(
     } else if *waited > GIVE_UP_FRAMES {
         error!("{} screenshot(s) were not captured; giving up", caps.pending);
         exit.write(AppExit::error());
+    }
+}
+
+/// A timed run in real time (`battle --bench SECONDS`): the player turns
+/// slowly on the spot while frames are counted, then the frame rates are
+/// printed and the app exits.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct Bench {
+    pub seconds: f32,
+    /// Seconds before counting starts (pipelines compile).
+    pub settle: f32,
+    pub started: Option<std::time::Instant>,
+    pub counting: Option<std::time::Instant>,
+    pub frame_times: Vec<f32>,
+}
+
+/// What a benchmark measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BenchResult {
+    pub frames: usize,
+    pub seconds: f32,
+    pub mean_fps: f32,
+    /// The frame rate of the slowest 1% of frames.
+    pub low_fps: f32,
+    pub worst_ms: f32,
+}
+
+/// Frame rates from frame times (seconds).
+pub fn bench_result(frame_times: &[f32]) -> Option<BenchResult> {
+    if frame_times.is_empty() {
+        return None;
+    }
+    let seconds: f32 = frame_times.iter().sum();
+    let mut sorted = frame_times.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let n = (sorted.len() / 100).max(1);
+    let slow: f32 = sorted[..n].iter().sum::<f32>() / n as f32;
+    Some(BenchResult {
+        frames: frame_times.len(),
+        seconds,
+        mean_fps: frame_times.len() as f32 / seconds.max(1e-6),
+        low_fps: 1.0 / slow.max(1e-6),
+        worst_ms: sorted[0] * 1000.0,
+    })
+}
+
+/// Counts frames, turns the player, and exits with the result.
+pub fn run_bench(
+    time: Res<Time<Real>>,
+    mut bench: ResMut<Bench>,
+    mut player: Query<&mut crate::player::PlayerAim, With<crate::player::Player>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let now = std::time::Instant::now();
+    let started = *bench.started.get_or_insert(now);
+    for mut aim in &mut player {
+        aim.aim.look(Vec2::new(30.0 * time.delta_secs(), 0.0));
+    }
+    if bench.counting.is_none() {
+        if started.elapsed().as_secs_f32() >= bench.settle {
+            bench.counting = Some(now);
+        }
+        return;
+    }
+    let dt = time.delta_secs();
+    bench.frame_times.push(dt);
+    if bench.counting.is_some_and(|c| c.elapsed().as_secs_f32() >= bench.seconds)
+        && let Some(r) = bench_result(&bench.frame_times)
+    {
+        println!(
+            "bench: {} frames in {:.1} s: mean {:.0} fps, 1% low {:.0} fps, worst frame {:.1} ms",
+            r.frames, r.seconds, r.mean_fps, r.low_fps, r.worst_ms
+        );
+        exit.write(AppExit::Success);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_rates() {
+        let mut t = vec![0.01f32; 99];
+        t.push(0.05);
+        let r = bench_result(&t).unwrap();
+        assert_eq!(r.frames, 100);
+        assert!((r.seconds - 1.04).abs() < 1e-4);
+        assert!((r.low_fps - 20.0).abs() < 1e-3 && (r.worst_ms - 50.0).abs() < 1e-3);
+        assert!(bench_result(&[]).is_none());
     }
 }

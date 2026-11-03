@@ -149,4 +149,16 @@
     audio: (
         volume: 0.5,
     ),
+    viewmodel: (
+        sight: (0.0, 0.172, -0.14), // rifle-space point the eye looks over when aimed: the top of the scope's eyepiece
+        eye_relief: 0.2,           // eye to that point when aimed, metres
+        hip_offset: (0.0, 0.0, 0.0),
+        fov_deg: 55.0,             // the real arms' own camera (the box rifle uses camera.viewmodel_fov_deg)
+    ),
+    map: (
+        // On a real map the class's original numbers replace the ones above:
+        // rate, clip, reload, damage, health, run/strafe speed, jump, eye heights.
+        // Sprint, ADS, spread, recoil, bolt speed and the rest stay modern choices.
+        unit_stats: true,
+    ),
 )
