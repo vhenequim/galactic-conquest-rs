@@ -24,6 +24,8 @@ enum Cmd {
     Scripts(cmd::scripts::Args),
     /// Export models.
     Models(cmd::models::Args),
+    /// Decode a map's terrain: heightmap, shaded relief and mesh.
+    Terrain(cmd::terrain::Args),
     /// Load the Galactic Conquest rules from the shell scripts and print them as JSON.
     Rules(cmd::rules::Args),
 }
@@ -36,6 +38,7 @@ fn main() -> Result<()> {
         Cmd::Scripts(a) => cmd::scripts::run(a),
         Cmd::Models(a) => cmd::models::run(a),
         Cmd::Rules(a) => cmd::rules::run(a),
+        Cmd::Terrain(a) => cmd::terrain::run(a),
     }
 }
 
