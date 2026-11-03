@@ -7,9 +7,7 @@
 //! ambient with a top and a bottom colour, and two capital ships of the
 //! era's side flying across the sky 2.5 km out.
 //!
-//! Directions come out of the game's space through [`game_to_scene`], the
-//! same conversion the scene loaders apply to everything else (today a
-//! mirror of X), so the sun stays consistent with the map.
+//! Directions are used as stored: scene space is the game's own space.
 
 use std::path::Path;
 
@@ -69,12 +67,6 @@ impl Default for Atmosphere {
     }
 }
 
-/// A game-space direction in scene space: the scene loaders' own
-/// conversion (`gc_scene::mirror`).
-pub fn game_to_scene(v: Vec3) -> Vec3 {
-    Vec3::from(gc_scene::mirror(v.to_array()))
-}
-
 fn key(name: &str) -> u32 {
     ucfb::fnv1a(name)
 }
@@ -101,7 +93,7 @@ pub fn light_direction(rotation: [f32; 4]) -> Option<Vec3> {
     if !q.is_finite() || q.length_squared() < 1e-6 {
         return None;
     }
-    Some(game_to_scene(q.normalize() * Vec3::Z).normalize())
+    Some((q.normalize() * Vec3::Z).normalize())
 }
 
 impl Atmosphere {
@@ -263,7 +255,7 @@ mod tests {
     #[test]
     fn a_light_shines_along_its_local_z() {
         let d = light_direction([1.0, 0.0, 0.0, 0.0]).unwrap();
-        assert!(d.abs_diff_eq(game_to_scene(Vec3::Z), 1e-6));
+        assert!(d.abs_diff_eq(Vec3::Z, 1e-6));
         assert!(light_direction([0.0; 4]).is_none());
     }
 }

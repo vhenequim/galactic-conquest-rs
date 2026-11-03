@@ -16,7 +16,6 @@ thiserror.workspace = true
 ron = "0.11"
 battle-scene = { path = "../battle-scene" }
 soldier = { path = "../soldier" }
-gc-scene.workspace = true
 swbf-assets.workspace = true
 ucfb.workspace = true
 # Static colliders and shape casts for the kinematic controller: no scenes,
