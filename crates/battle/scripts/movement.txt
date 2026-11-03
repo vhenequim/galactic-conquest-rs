@@ -1,0 +1,48 @@
+# Movement through the arena with avian's collision: stairs, the ramp,
+# a vault onto the 1.3 m block, a jump and mantle onto the 2.6 m wall,
+# the corridor's crawl space. The debug overlay shows the state and feet.
+#   cargo run --release -p battle -- --script crates/battle/scripts/movement.txt --mute
+
+0.00  debug   on
+
+# Stairs (0.25 m steps) up to the 2.5 m platform.
+0.00  tp      12 0 0 -90 -10
+0.20  move    1 0
+1.60  move    0 0
+1.80  shot    out/battle/move_stairs.png
+
+# Down the 20 degree ramp and back up.
+2.00  tp      22 0 14 0 -10
+2.20  move    1 0
+3.80  move    0 0
+4.00  shot    out/battle/move_ramp.png
+
+# Walk up to the 1.3 m block and vault onto it (jump pressed at the wall).
+4.20  tp      -14 0 11.5 0 -20
+4.40  walk    on
+4.40  move    1 0
+4.98  press   jump
+5.00  move    0 0
+5.00  walk    off
+5.08  shot    out/battle/move_vault.png
+5.60  shot    out/battle/move_on_block.png
+
+# Jump and mantle onto the 2.6 m wall.
+5.80  tp      -14 0 4 0 -20
+6.00  move    1 0
+6.10  jump    on
+6.50  shot    out/battle/move_mantle.png
+6.80  jump    off
+6.80  move    0 0
+7.20  shot    out/battle/move_on_wall.png
+
+# The corridor: standing stops at the crawl space, crouching gets through.
+7.40  tp      -19.8 0 -3 0 0
+7.60  move    1 0
+9.80  shot    out/battle/move_crawl_blocked.png
+9.80  crouch  on
+11.20 shot    out/battle/move_crawl.png
+12.00 crouch  off
+12.20 move    0 0
+12.40 shot    out/battle/move_corridor_out.png
+12.50 quit

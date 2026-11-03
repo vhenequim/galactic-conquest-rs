@@ -1,0 +1,53 @@
+[package]
+name = "battle"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The first-person shooter core of the battles: movement, gunplay, target dummies (Bevy)"
+
+[[bin]]
+name = "battle"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+ron = "0.11"
+# Static colliders and shape casts for the kinematic controller: no scenes,
+# picking or debug drawing.
+avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "parallel"] }
+# gc-map's feature set, plus audio (procedural WAV sounds).
+bevy = { version = "0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_winit",
+    "bevy_window",
+    "x11",
+    "keyboard",
+    "mouse",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_post_process",
+    "bevy_pbr",
+    "bevy_light",
+    "bevy_camera",
+    "bevy_mesh",
+    "bevy_mikktspace",
+    "bevy_image",
+    "bevy_color",
+    "bevy_material",
+    "bevy_shader",
+    "bevy_gizmos",
+    "bevy_gizmos_render",
+    "png",
+    "ktx2",
+    "zstd_rust",
+    "tonemapping_luts",
+    "bevy_audio",
+    "wav",
+] }
+bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "default_fonts"] }
