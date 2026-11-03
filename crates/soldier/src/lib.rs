@@ -21,24 +21,20 @@
 //!
 //! # Space
 //!
-//! Scene space, as `gc_scene`: right-handed, +Y up, metres, X mirrored from
-//! the game (`swbf_assets::model::gltf`). The model origin is the capsule
-//! bottom (between the feet, on the ground); soldiers face +Z. Transforms
+//! Scene space, as `gc_scene`: right-handed, +Y up, metres, which is the
+//! game's own space (`swbf_assets::model::gltf`). The model origin is the
+//! capsule bottom (between the feet, on the ground); soldiers face +Z, so
+//! their right is -X and their left +X. Transforms
 //! are [`Xform`]s (unit quaternion `[x, y, z, w]` and translation);
 //! [`Xform::to_pose`] gives a `gc_scene::Pose`, [`Xform::to_mat4`] a
 //! column-major matrix.
 //!
-//! Handedness: the soldier data says the game's own space is right-handed
-//! with soldiers facing +Z, not left-handed. Every soldier holds its rifle
-//! in `bone_r_hand` (`hp_weapons` hangs from it), and that hand sits at
-//! game -X; the first-person right arm and weapon also sit at -X while
-//! `hp_camera` looks along +Z, which puts them on the right of the screen
-//! (as in the game) only in a right-handed frame. Mirroring X therefore
-//! makes soldiers left-handed and puts the first-person weapon on the
-//! left of the screen. This crate follows the project convention anyway,
-//! so it stays consistent with the world; a renderer that wants the
-//! viewmodel on the right can mirror the viewmodel alone (scale X by -1
-//! under the camera and flip its winding), which touches nothing else.
+//! Handedness: every soldier holds its rifle in `bone_r_hand` (`hp_weapons`
+//! hangs from it), and that hand sits at -X; the first-person right arm and
+//! weapon also sit at -X while `hp_camera` looks along +Z. With +Y up and a
+//! right-handed frame, a viewer looking along +Z has -X on their right, so
+//! soldiers are right-handed and the first-person weapon is on the right of
+//! the screen, as in the game. The install test `handedness` pins this.
 //!
 //! # Using it in a renderer
 //!

@@ -266,9 +266,9 @@ mod tests {
             assert!(j.parent.is_none_or(|p| p < i));
         }
         let c = s.find("child").unwrap();
-        // Scene space mirrors X: root at -2, child one up.
-        assert_eq!(s.joints[c].bind_model.translation, [-2.0, 1.0, 0.0]);
-        let back = mat4_point(&s.joints[c].inverse_bind, [-2.0, 1.0, 0.0]);
+        // Scene space is the game's: root at +2, child one up.
+        assert_eq!(s.joints[c].bind_model.translation, [2.0, 1.0, 0.0]);
+        let back = mat4_point(&s.joints[c].inverse_bind, [2.0, 1.0, 0.0]);
         assert!(back.iter().all(|x| x.abs() < 1e-6));
         let mut local = s.bind_pose();
         local[0].rotation = qaxis_angle([0.0, 1.0, 0.0], 1.0);

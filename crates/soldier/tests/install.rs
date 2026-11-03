@@ -239,3 +239,39 @@ fn viewmodel_animator_runs() {
         assert!(cam[fp.rig.weapon.unwrap()].translation[2] > 0.0);
     }
 }
+
+/// Handedness pinned with real data. Scene space is right-handed with +Y
+/// up and soldiers face +Z, so a soldier's right is forward x up =
+/// (0, 0, 1) x (0, 1, 0) = (-1, 0, 0). In first person the eye looks along
+/// +Z with +Y up, so the right of the screen is -X as well. A mirrored
+/// import (X negated) would put the rifle hand at +X and the viewmodel on
+/// the left of the screen, which is not how the game looks.
+#[test]
+fn handedness() {
+    let a = need!("imp_inf_rifleman");
+    let sk = &a.rig.skeleton;
+    let at = |n: &str| sk.joints[sk.find(n).unwrap()].bind_model.translation;
+    // Bind pose: the right hand (which holds the rifle) at -X, the left at +X.
+    let (r, l) = (at("bone_r_hand"), at("bone_l_hand"));
+    assert!(r[0] < -0.1 && l[0] > 0.1, "right hand {r:?}, left hand {l:?}");
+    // `hp_weapons` hangs from the right hand, so it is on that side too.
+    let w = at("hp_weapons");
+    assert!(w[0] < -0.1, "hp_weapons {w:?}");
+    // The soldier faces +Z: the toes are in front of the ankles.
+    assert!(at("bone_r_toe")[2] > at("bone_r_foot")[2]);
+
+    // First person, after a second of idle: the weapon is in front of the
+    // eye, below it and on the right of the screen (camera-space -X).
+    let fp = a.first_person.as_ref().unwrap();
+    let mut vm = ViewmodelAnimator::default();
+    for _ in 0..60 {
+        vm.update(&fp.rig, 1.0 / 60.0, &ViewmodelMotion::default());
+    }
+    let cam = vm.camera_space(&fp.rig);
+    let weapon = cam[fp.rig.weapon.unwrap()].translation;
+    assert!(weapon[2] > 0.0 && weapon[1] < 0.0 && weapon[0] < -0.02, "weapon {weapon:?}");
+    // The muzzle of the high-resolution weapon too.
+    let gun = fp.weapon.as_ref().unwrap();
+    let muzzle = cam[fp.rig.weapon.unwrap()].then(&gun.muzzle().unwrap()).translation;
+    assert!(muzzle[2] > weapon[2] && muzzle[0] < 0.0, "muzzle {muzzle:?}");
+}

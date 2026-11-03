@@ -241,13 +241,6 @@ pub fn quat_to_transform(q: [f32; 4], translation: [f32; 3]) -> Transform {
     }
 }
 
-/// An engine-space quaternion in glTF space (X mirrored, as
-/// [`crate::model::gltf::to_gltf_space`] does for points): `S R S` with
-/// `S = diag(-1, 1, 1)` is the rotation by (x, -y, -z, w).
-pub fn quat_to_gltf(q: [f32; 4]) -> [f32; 4] {
-    [q[0], -q[1], -q[2], q[3]]
-}
-
 /// A copy of `skel` with the local transform of every node that has a
 /// bone in `pose` (matched by [`zero_crc`] of the node name) replaced.
 /// Nodes the clip does not drive keep their bind transform, so the result
@@ -564,6 +557,5 @@ mod tests {
         let t = quat_to_transform([0.0, 0.0, s, s], [0.0; 3]);
         let p = t.apply([1.0, 0.0, 0.0]);
         assert!(p[0].abs() < 1e-6 && (p[1] - 1.0).abs() < 1e-6);
-        assert_eq!(quat_to_gltf([0.1, 0.2, 0.3, 0.9]), [0.1, -0.2, -0.3, 0.9]);
     }
 }

@@ -225,7 +225,7 @@ pub fn build_skinned(
             normals: if normals.len() == n { normals } else { Vec::new() },
             uvs: if s.uvs.len() == n { s.uvs.clone() } else { Vec::new() },
             colors: if s.colors.len() == n { s.colors.clone() } else { Vec::new() },
-            indices: s.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect(),
+            indices: s.indices.clone(),
             material: material(&s.material, texture),
         };
         parts.push(SkinnedPart { mesh, joints, weights });
@@ -256,7 +256,7 @@ pub fn build_rigid(
             },
             uvs: if s.uvs.len() == n { s.uvs.clone() } else { Vec::new() },
             colors: if s.colors.len() == n { s.colors.clone() } else { Vec::new() },
-            indices: s.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect(),
+            indices: s.indices.clone(),
             material: material(&s.material, texture),
         });
     }

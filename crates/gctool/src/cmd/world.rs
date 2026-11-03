@@ -5,8 +5,10 @@
 //! top-level layers plus the `<map>_con` sub-level. `--layer` picks other
 //! sub-levels (by name, hash or mode suffix such as `ctf`), or `all`.
 //!
-//! The picture (`<out>/<file stem>.png`) is in the right-handed space of
-//! [`swbf_assets::world`]: +X to the right, +Z down (looking down from +Y).
+//! The picture (`<out>/<file stem>.png`) is in the space of
+//! [`swbf_assets::world`] (the engine's, right-handed): +X to the right, +Z
+//! down (looking down from +Y), the orientation of the game's own map
+//! texture (`tat2_map` for Mos Eisley).
 //! Buildings are drawn as the top-down silhouette of their model (class
 //! `GeometryName` from `entc`, else the class name) placed by the instance
 //! pose. `--view x,z,radius` zooms in. Given a folder, every
@@ -478,7 +480,7 @@ fn print_check(c: &Check) {
 
 /// Top-down silhouette triangles (x, z) of every instance with a model in
 /// the file: the class's `GeometryName` (else the class name) posed with its
-/// skeleton, mirrored into right-handed space and placed by the instance.
+/// skeleton and placed by the instance.
 fn footprints(root: Chunk<'_>, w: &World, classes: &ClassParents) -> Vec<[[f32; 2]; 3]> {
     let mut models: HashMap<String, Chunk<'_>> = HashMap::new();
     let mut skels: HashMap<String, model::Skeleton> = HashMap::new();
@@ -493,7 +495,7 @@ fn footprints(root: Chunk<'_>, w: &World, classes: &ClassParents) -> Vec<[[f32; 
             skels.entry(s.model.to_ascii_lowercase()).or_insert(s);
         }
     });
-    // Model-space triangles (right-handed) per geometry name.
+    // Model-space triangles per geometry name.
     let mut shapes: HashMap<String, Vec<[[f32; 3]; 3]>> = HashMap::new();
     let mut out = Vec::new();
     for (_, inst) in w.instances() {
@@ -503,7 +505,7 @@ fn footprints(root: Chunk<'_>, w: &World, classes: &ClassParents) -> Vec<[[f32; 
             let mut tris = Vec::new();
             for (seg, posed) in m.segments.iter().zip(m.posed(skels.get(&geo))) {
                 for t in seg.indices.as_chunks::<3>().0 {
-                    let v = t.map(|i| posed.positions.get(i as usize).copied().map(world::mirror));
+                    let v = t.map(|i| posed.positions.get(i as usize).copied());
                     if let [Some(a), Some(b), Some(c)] = v {
                         tris.push([a, b, c]);
                     }

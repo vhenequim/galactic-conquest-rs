@@ -1,26 +1,21 @@
-//! Conversions into the scene's right-handed space: decoded models into
-//! [`gc_scene::Model`]s (the same conversion as `gc_scene`'s loader: X
-//! mirrored, triangles re-wound) and world poses into [`Pose`]s.
+//! Conversions into scene types: decoded models into [`gc_scene::Model`]s
+//! (as `gc_scene`'s loader does) and world poses into [`Pose`]s. Scene space
+//! is the game's own space, so nothing is mirrored or re-wound.
 
 use swbf_assets::model::{self, Skeleton, Transform, material_flags};
 use swbf_assets::world;
 
 use crate::{Material, MeshPart, Model, Pose};
 
-/// Mirror a point or direction between game and scene space.
-pub fn mirror(p: [f32; 3]) -> [f32; 3] {
-    [-p[0], p[1], p[2]]
-}
-
-/// A decoded world pose (already right-handed, rotation stored as columns)
-/// as a [`Pose`] (row-major rotation).
+/// A decoded world pose (rotation stored as columns) as a [`Pose`]
+/// (row-major rotation).
 pub fn pose_from_world(p: &world::Pose) -> Pose {
     let c = &p.rotation;
     Pose { rotation: std::array::from_fn(|i| std::array::from_fn(|j| c[j][i])), translation: p.position }
 }
 
-/// A model-space transform that `swbf_assets` already expressed in scene
-/// space (collision shape poses) as a [`Pose`].
+/// A model-space transform from `swbf_assets` (collision shape poses) as a
+/// [`Pose`].
 pub fn pose_from_transform(t: &Transform) -> Pose {
     Pose { rotation: t.rotation, translation: t.translation }
 }
@@ -47,9 +42,8 @@ pub fn material(m: &model::Material, texture: &mut impl FnMut(&str) -> Option<St
     }
 }
 
-/// A decoded model posed with its skeleton and converted to scene space.
-/// Segments without triangles are dropped, as are triangles whose indices
-/// run past the vertices.
+/// A decoded model posed with its skeleton. Segments without triangles are
+/// dropped, as are triangles whose indices run past the vertices.
 pub fn model(
     name: &str,
     m: &model::Model,
@@ -69,14 +63,15 @@ pub fn model(
             .0
             .iter()
             .filter(|t| t.iter().all(|&i| (i as usize) < n))
-            .flat_map(|t| [t[0], t[2], t[1]])
+            .flatten()
+            .copied()
             .collect();
         if indices.is_empty() {
             continue;
         }
         parts.push(MeshPart {
-            positions: p.positions.iter().map(|&v| mirror(v)).collect(),
-            normals: if p.normals.len() == n { p.normals.iter().map(|&v| mirror(v)).collect() } else { Vec::new() },
+            positions: p.positions.clone(),
+            normals: if p.normals.len() == n { p.normals.clone() } else { Vec::new() },
             uvs: if s.uvs.len() == n { s.uvs.clone() } else { Vec::new() },
             colors: if s.colors.len() == n { s.colors.clone() } else { Vec::new() },
             indices,

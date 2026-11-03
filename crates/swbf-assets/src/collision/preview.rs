@@ -9,7 +9,6 @@
 //! line up.
 
 use super::{ModelCollision, Source};
-use crate::model::gltf::to_gltf_space;
 use crate::model::{Model, Skeleton};
 
 type V3 = [f32; 3];
@@ -76,8 +75,8 @@ pub fn render(model: Option<(&Model, Option<&Skeleton>)>, mc: &ModelCollision, c
     if let Some((m, skel)) = model {
         for (s, p) in m.segments.iter().zip(m.posed(skel)) {
             for t in s.indices.as_chunks::<3>().0 {
-                let get = |i: u32| p.positions.get(i as usize).map(|&v| to_gltf_space(v));
-                if let (Some(a), Some(b), Some(c)) = (get(t[0]), get(t[2]), get(t[1])) {
+                let get = |i: u32| p.positions.get(i as usize).copied();
+                if let (Some(a), Some(b), Some(c)) = (get(t[0]), get(t[1]), get(t[2])) {
                     render_tris.push(Tri { p: [a, b, c], color: GREY });
                 }
             }

@@ -1,11 +1,13 @@
 //! glTF 2.0 export (`.gltf` JSON plus one `.bin` buffer).
 //!
-//! The engine's space is left-handed, +Y up, +Z forward (inferred: index
-//! order agrees with the vertex normals under a right-handed cross product,
-//! which renders clockwise on screen, Direct3D's default front face). glTF is
-//! right-handed, +Y up, with assets facing +Z. Export mirrors X
-//! ([`to_gltf_space`]) and reverses triangle winding, so front faces are
-//! counter-clockwise, the model is not mirrored and still faces +Z.
+//! The engine's space is right-handed, +Y up, with models facing +Z, the
+//! same as glTF, so positions, normals, transforms and triangle order are
+//! written as stored. Index order agrees with the vertex normals under a
+//! right-handed cross product, which is glTF's counter-clockwise front face.
+//! Handedness evidence: the map texture `tat2_map` shows Mos Eisley with the
+//! same chirality as the decoded world, and soldiers hold their rifle in
+//! `bone_r_hand`, which sits at -X when they face +Z (their right only in a
+//! right-handed frame). See `docs/formats/world.md`.
 //!
 //! Layout: one material per segment whose base color texture points at
 //! `../textures/<stem>.png`, where `<stem>` is [`crate::texture::file_stem`]
@@ -19,11 +21,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::{Error, Model, Result, Segment, Skeleton, Transform, material_flags};
-
-/// Convert a point or direction from engine space to glTF space.
-pub fn to_gltf_space(p: [f32; 3]) -> [f32; 3] {
-    [-p[0], p[1], p[2]]
-}
 
 /// A file name stem for a model: lowercased, other ASCII outside
 /// `[a-z0-9_.-]` replaced by `_`, and each byte of a non-ASCII character
@@ -254,16 +251,14 @@ fn json_nums(xs: impl IntoIterator<Item = f64>) -> String {
     format!("[{}]", v.join(","))
 }
 
-/// A column-major glTF matrix for a node transform, converted to glTF space.
+/// A column-major glTF matrix for a node transform.
 fn node_matrix(t: &Transform) -> [f64; 16] {
-    // S R S with S = diag(-1, 1, 1); translation S t.
-    let s = [-1.0f32, 1.0, 1.0];
     let r = &t.rotation;
-    let tr = to_gltf_space(t.translation);
+    let tr = t.translation;
     let mut m = [0f64; 16];
     for col in 0..3 {
         for row in 0..3 {
-            m[col * 4 + row] = f64::from(s[row] * r[row][col] * s[col]);
+            m[col * 4 + row] = f64::from(r[row][col]);
         }
     }
     m[12] = f64::from(tr[0]);
@@ -309,11 +304,9 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
             Some(_) => (&s.positions, &s.normals),
             None => (&posed[i].positions, &posed[i].normals),
         };
-        let pos: Vec<[f32; 3]> = pos.iter().map(|&p| to_gltf_space(p)).collect();
-        let mut attrs = vec![format!("\"POSITION\":{}", buf.floats(&pos, "VEC3", true))];
+        let mut attrs = vec![format!("\"POSITION\":{}", buf.floats(pos, "VEC3", true))];
         if nrm.len() == pos.len() {
-            let nrm: Vec<[f32; 3]> = nrm.iter().map(|&n| to_gltf_space(n)).collect();
-            attrs.push(format!("\"NORMAL\":{}", buf.floats(&nrm, "VEC3", false)));
+            attrs.push(format!("\"NORMAL\":{}", buf.floats(nrm, "VEC3", false)));
         }
         if s.uvs.len() == pos.len() {
             attrs.push(format!("\"TEXCOORD_0\":{}", buf.floats(&s.uvs, "VEC2", false)));
@@ -321,9 +314,7 @@ pub fn export(model: &Model, skel: Option<&Skeleton>, bin_uri: &str) -> Result<(
         if s.colors.len() == pos.len() {
             attrs.push(format!("\"COLOR_0\":{}", buf.colors(&s.colors)));
         }
-        // Mirroring Z flips handedness, so reverse each triangle.
-        let tris: Vec<u32> = s.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect();
-        let idx = buf.indices(&tris, pos.len());
+        let idx = buf.indices(&s.indices, pos.len());
 
         let mat = &s.material;
         let diffuse = mat.textures[0].as_str();
@@ -510,11 +501,11 @@ mod tests {
         assert!(json.contains("\"uri\":\"../textures/some%20tex.png\""));
         assert!(json.contains("\"name\":\"tri\\\"q\""));
         assert!(json.contains(&format!("\"byteLength\":{}", bin.len())));
-        // Child translation mirrored into glTF space.
-        assert!(json.contains("-2.0,0.0,0.0,1.0]"), "{json}");
-        // Winding reversed: indices 0, 2, 1.
+        // Child translation as stored: glTF space is the engine's.
+        assert!(json.contains("2.0,0.0,0.0,1.0]") && !json.contains("-2.0,0.0,0.0,1.0]"), "{json}");
+        // Winding as stored: indices 0, 1, 2.
         let idx_at = bin.len() - 6;
-        assert_eq!(&bin[idx_at..idx_at + 6], &[0, 0, 2, 0, 1, 0]);
+        assert_eq!(&bin[idx_at..idx_at + 6], &[0, 0, 1, 0, 2, 0]);
     }
 
     #[test]

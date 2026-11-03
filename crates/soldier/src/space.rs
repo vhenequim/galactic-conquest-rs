@@ -1,10 +1,8 @@
-//! From the game's space to scene space: X mirrored, the convention of
-//! `gc_scene` and `swbf_assets::model::gltf` (right-handed, +Y up, soldiers
-//! facing +Z). Points become `S p` with `S = diag(-1, 1, 1)`, rigid
-//! transforms `S R S` (a quaternion `(x, y, z, w)` becomes `(x, -y, -z, w)`)
-//! with translation `S t`; triangles are re-wound. The conversion is linear,
-//! so it commutes with composing and blending transforms: clips converted
-//! once at load blend exactly like the originals.
+//! From the game's space to scene space. They are the same space:
+//! right-handed, +Y up, metres, soldiers facing +Z (the convention of
+//! `gc_scene` and `swbf_assets::model::gltf`), so points, quaternions and
+//! transforms pass through unchanged and triangles keep their stored order.
+//! These functions stay as the one place where data enters scene space.
 
 use swbf_assets::model;
 
@@ -12,12 +10,12 @@ use crate::math::{Quat, Vec3, Xform, qfrom_rows, qnormalize};
 
 /// A game-space point or direction in scene space.
 pub fn point(p: Vec3) -> Vec3 {
-    gc_scene::mirror(p)
+    p
 }
 
-/// A game-space quaternion in scene space.
+/// A game-space quaternion in scene space (normalized).
 pub fn quat(q: Quat) -> Quat {
-    qnormalize([q[0], -q[1], -q[2], q[3]])
+    qnormalize(q)
 }
 
 /// A game-space rigid transform in scene space.
@@ -45,8 +43,8 @@ mod tests {
         let p = [0.7, -0.1, 0.25];
         let (pa, pb) = (a.apply(p), b.apply(p));
         assert!((0..3).all(|i| (pa[i] - pb[i]).abs() < 1e-5), "{pa:?} {pb:?}");
-        // The mirror of placing a point in the game.
-        let g = quat_to_transform(q, t).apply(point(p));
-        assert!((0..3).all(|i| (point(g)[i] - pa[i]).abs() < 1e-5));
+        // Where the game places the point.
+        let g = quat_to_transform(q, t).apply(p);
+        assert!((0..3).all(|i| (g[i] - pa[i]).abs() < 1e-5));
     }
 }

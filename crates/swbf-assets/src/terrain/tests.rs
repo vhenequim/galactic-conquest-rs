@@ -167,7 +167,6 @@ fn samples_heights_and_normals() {
     for (x, z) in [(0.3, 0.7), (-15.0, 17.5), (5.5, -3.25)] {
         assert!(close(t.height_at(x, z), h(x, z)), "{x},{z}");
         assert!(close(t.surface_height_at(x, z), h(x, z)), "{x},{z}");
-        assert!(close(t.height_at_gltf(-x, z), h(x, z)));
     }
     // Clamped outside the lattice.
     assert!(close(t.height_at(-100.0, -100.0), 0.0));
@@ -176,13 +175,11 @@ fn samples_heights_and_normals() {
     let n = t.normal_at(0.0, 0.0);
     let e = normalize([-0.25, 1.0, -0.5]);
     assert!((0..3).all(|i| close(n[i], e[i])), "{n:?}");
-    let g = t.normal_at_gltf(0.0, 0.0);
-    assert!(close(g[0], -e[0]) && close(g[2], e[2]));
     assert!(close(t.weight_at(-16.0, -14.0, 0), 1.0));
 }
 
 #[test]
-fn mesh_and_heightfield_line_up_in_gltf_space() {
+fn mesh_and_heightfield_line_up_with_the_lattice() {
     let t = terrain(false);
     let m = t.mesh();
     assert_eq!(m.positions.len(), 17 * 17);
@@ -195,16 +192,20 @@ fn mesh_and_heightfield_line_up_in_gltf_space() {
         // cross(b - a, c - a).y > 0.
         assert!(u[1] * v[0] - u[0] * v[1] > 0.0, "{a:?} {b:?} {c:?}");
         for p in [a, b, c] {
-            assert!(close(p[1], t.height_at_gltf(p[0], p[2])));
+            assert!(close(p[1], t.height_at(p[0], p[2])));
         }
     }
     assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1])));
+    // Lattice point (ix, iz) is vertex iz * 17 + ix, at uv (ix, iz) / 16.
+    assert_eq!(m.positions[17 + 3], t.lattice_point(3, 1));
+    assert!(close(m.uvs[17 + 3][0], 3.0 / 16.0) && close(m.uvs[17 + 3][1], 1.0 / 16.0));
     let hf = t.heightfield();
     assert_eq!((hf.columns, hf.rows, hf.cell), (17, 17, UNIT));
     assert_eq!(hf.min, [-16.0, -14.0]);
     for (c, r) in [(0, 0), (16, 3), (5, 11)] {
         let (x, z) = (hf.min[0] + c as f32 * hf.cell, hf.min[1] + r as f32 * hf.cell);
-        assert!(close(hf.height(c, r), t.height_at_gltf(x, z)), "{c},{r}");
+        assert!(close(hf.height(c, r), t.height_at(x, z)), "{c},{r}");
+        assert_eq!(hf.height(c, r), t.height(c, r));
     }
     assert!(hf.holes.iter().all(|&h| !h));
 }
@@ -221,7 +222,7 @@ fn surface_height_follows_the_mesh_triangles() {
         m.indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| m.positions[i as usize])).collect();
     for k in 0..400 {
         let (x, z) = (-15.9 + (k % 20) as f32 * 1.59, -13.9 + (k / 20) as f32 * 1.59);
-        let (gx, gz) = (-x, z);
+        let (gx, gz) = (x, z);
         let hit = tris.iter().find_map(|[a, b, c]| {
             let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
             let l1 = ((b[2] - c[2]) * (gx - c[0]) + (c[0] - b[0]) * (gz - c[2])) / d;
@@ -247,8 +248,9 @@ fn cut_patch_leaves_holes_and_uses_hgt8() {
     let m = t.mesh();
     assert_eq!(m.triangle_count(), 3 * 64 * 2 + 2);
     let hf = t.heightfield();
-    // Engine cell (9, 13) is glTF column 16 - 1 - 9.
-    assert!(hf.is_hole(6, 13) && !hf.is_hole(9, 13));
+    // Heightfield cells are lattice cells: (9, 13) is cut away, (6, 13) in a
+    // regular patch is not.
+    assert!(hf.is_hole(9, 13) && !hf.is_hole(6, 13));
 }
 
 #[test]

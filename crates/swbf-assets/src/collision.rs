@@ -28,9 +28,9 @@
 //! The quantized boxes nest: the root `NODE` box is relative to the `INFO`
 //! bounds, every other box to its parent's dequantized box
 //! (`lo + (hi - lo) * q / 255`). Positions and transforms are in the
-//! engine's left-handed space (+Y up), in the space of their skel node.
-//! [`build`] resolves them through the model's skeleton and converts them to
-//! the right-handed model space of [`crate::model::gltf`] (X mirrored).
+//! engine's right-handed space (+Y up), in the space of their skel node.
+//! [`build`] resolves them through the model's skeleton into model space,
+//! the same space as [`crate::model::gltf`].
 //!
 //! Which shapes a mover collides with comes from the masks, the defaults in
 //! [`effective_masks`] when a shape has none, and the entity class's
@@ -41,7 +41,6 @@ pub mod preview;
 
 use ucfb::Chunk;
 
-use crate::model::gltf::to_gltf_space;
 use crate::model::{Aabb, Skeleton, Transform};
 
 /// Errors from collision decoding. Bad data never panics; it returns one of these.
@@ -476,8 +475,8 @@ pub enum Source {
     Primitive,
 }
 
-/// One collider of a model, in model space: right-handed, +Y up, X mirrored
-/// from the engine as in [`crate::model::gltf`].
+/// One collider of a model, in model space: right-handed, +Y up, the
+/// engine's space as in [`crate::model::gltf`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CollisionShape {
     /// Primitive name, or the model name for a mesh.
@@ -526,16 +525,6 @@ pub fn quaternion(t: &Transform) -> [f32; 4] {
         };
         let len = q.iter().map(|x| x * x).sum::<f32>().sqrt();
         if len > 0.0 { q.map(|x| x / len) } else { [0.0, 0.0, 0.0, 1.0] }
-    }
-}
-
-/// An engine-space transform expressed in mirrored (glTF) space: `M T M`
-/// with `M` the X mirror. Rotations stay proper rotations.
-fn mirror_transform(t: &Transform) -> Transform {
-    let s = [-1.0f32, 1.0, 1.0];
-    Transform {
-        rotation: std::array::from_fn(|i| std::array::from_fn(|j| t.rotation[i][j] * s[i] * s[j])),
-        translation: to_gltf_space(t.translation),
     }
 }
 
@@ -659,12 +648,12 @@ pub fn build(
     let node_xf = |node: &str| skel.and_then(|k| k.find(node)).and_then(|i| world.get(i).copied());
     for mesh in meshes {
         let xf = node_xf(&mesh.node).unwrap_or(Transform::IDENTITY);
-        let vertices = mesh.positions.iter().map(|&p| to_gltf_space(xf.apply(p))).collect();
-        // Leaf polygons face inward under a right-handed cross product in
-        // engine space (every retail mesh has negative signed volume, the
-        // opposite of render meshes). Mirroring X flips that, so the stored
-        // order is counter-clockwise seen from outside, as glTF wants.
-        let triangles = mesh.triangles();
+        let vertices = mesh.positions.iter().map(|&p| xf.apply(p)).collect();
+        // Leaf polygons face inward under a right-handed cross product
+        // (every retail mesh has negative signed volume, the opposite of
+        // render meshes), so each triangle is reversed to face outward:
+        // counter-clockwise seen from outside, as glTF wants.
+        let triangles = mesh.triangles().into_iter().map(|[a, b, c]| [a, c, b]).collect();
         out.shapes.push(CollisionShape {
             name: mesh.name.clone(),
             source: Source::Mesh,
@@ -702,7 +691,7 @@ pub fn build(
             node: p.parent.clone(),
             stored_mask: p.mask,
             mask: Mask::NONE,
-            pose: mirror_transform(&xf.then_after(&p.transform)),
+            pose: xf.then_after(&p.transform),
             shape,
         });
     }
@@ -930,14 +919,14 @@ mod tests {
     }
 
     #[test]
-    fn builds_mirrored_colliders() {
+    fn builds_colliders_in_engine_space() {
         let bytes = prim_bytes(1, true);
         let set = parse_primitives(first(&bytes)).unwrap();
         let mc = build("model", &[], Some(&set), None, &ClassCollision::default());
         let s = &mc.shapes[0];
         assert_eq!(s.shape, ColliderShape::Cylinder { half_height: 1.0, radius: 0.5 });
-        // Engine translation +1 X becomes -1 X.
-        assert_eq!(s.pose.translation, [-1.0, 0.0, 0.0]);
+        // Engine translation +1 X stays +1 X: model space is engine space.
+        assert_eq!(s.pose.translation, [1.0, 0.0, 0.0]);
         let q = quaternion(&s.pose);
         assert!((q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
         let b = s.aabb();

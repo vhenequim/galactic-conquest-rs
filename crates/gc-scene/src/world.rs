@@ -1,5 +1,6 @@
 //! `wrld` (placed instances, animations), `entc` (entity classes) and
-//! `sky_` (sky dome) decoding, in the game's own left-handed space.
+//! `sky_` (sky dome) decoding, in the game's own space (right-handed, +Y
+//! up, the scene's space too).
 //!
 //! Layout, as found in `gal/gal1.lvl`:
 //!
@@ -64,7 +65,7 @@ pub struct Instance {
     pub class: String,
     /// Instance name (`NAME`).
     pub name: String,
-    /// Placement in the game's left-handed space.
+    /// Placement in the game's space.
     pub transform: Transform,
     /// `PROP` chunks: property name hash and value, in file order.
     pub props: Vec<(u32, String)>,

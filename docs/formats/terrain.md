@@ -48,19 +48,21 @@ opaque, layer 1 by its alpha, layer 2 by the extra pass).
 
 ## Placement
 
-Engine space is left-handed, +Y up. Lattice point `(ix, iz)` is at
+Engine space is right-handed, +Y up (see `docs/formats/world.md`). Lattice
+point `(ix, iz)` is at
 
     x = -grid * unit / 2 + ix * unit
     z = -grid * unit / 2 + unit + iz * unit     (one cell shifted in z)
     y = height units * height scale
 
 Patch `i` covers lattice `(i % P) * 8 ..` in x and `(i / P) * 8 ..` in z, `P = grid / 8`.
-The API's glTF space mirrors X (`model::gltf::to_gltf_space`), like models.
+The API uses engine space as is: it is also the glTF space of
+`model::gltf`, so the mesh and heightfield line up with exported models.
 
 Regular patches split cells along alternating diagonals (from the `COMN`
 strip): even lattice rows from `(ix, iz)` to `(ix+1, iz+1)`, odd rows from
 `(ix+1, iz)` to `(ix, iz+1)`. Front faces wind like models (right-handed
-cross product points up in engine space).
+cross product points up), which is counter-clockwise seen from above.
 
 ## Verified (all `.lvl` in the Steam Classic install, `gctool terrain --check`)
 

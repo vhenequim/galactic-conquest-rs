@@ -48,7 +48,7 @@
 //!
 //! Heights live on a `(grid + 1) x (grid + 1)` lattice of points `unit`
 //! apart. Patch `i` covers cells `(i % P) * patch ..` in x and `(i / P) *
-//! patch ..` in z, where `P = grid / patch`. In engine space (left-handed,
+//! patch ..` in z, where `P = grid / patch`. In engine space (right-handed,
 //! +Y up, see [`crate::model::gltf`]) lattice point `(ix, iz)` sits at
 //!
 //! ```text
@@ -215,8 +215,9 @@ pub struct Tern {
     pub water: Option<Water>,
 }
 
-/// The ground of a map. All positions are in engine space unless a name
-/// says `gltf`; see the module docs for the lattice placement.
+/// The ground of a map. All positions are in engine space, which is also
+/// the glTF space of [`crate::model::gltf`]; see the module docs for the
+/// lattice placement.
 #[derive(Debug, Clone)]
 pub struct Terrain {
     pub name: String,
@@ -585,17 +586,6 @@ impl Terrain {
     /// Baked light (RGB, 0..255) at x, z, bilinear.
     pub fn light_at(&self, x: f32, z: f32) -> [f32; 3] {
         std::array::from_fn(|i| self.bilinear(x, z, |ix, iz| f32::from(self.light(ix, iz)[i])))
-    }
-
-    /// [`Terrain::height_at`] for a glTF-space x, z (X mirrored, see
-    /// [`crate::model::gltf::to_gltf_space`]).
-    pub fn height_at_gltf(&self, x: f32, z: f32) -> f32 {
-        self.height_at(-x, z)
-    }
-
-    /// [`Terrain::normal_at`] for a glTF-space x, z, as a glTF-space normal.
-    pub fn normal_at_gltf(&self, x: f32, z: f32) -> [f32; 3] {
-        crate::model::gltf::to_gltf_space(self.normal_at(-x, z))
     }
 
     /// Engine-space x/z bounds of the lattice: `[min_x, min_z, max_x, max_z]`.

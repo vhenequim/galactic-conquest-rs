@@ -63,10 +63,10 @@ bias + step * scale. Identical curves are stored once and shared by offset.
   `0xFFFFFFFF`, ASCII lowercased (`anim::zero_crc`). Not the FNV-1a of other
   chunks. `zero_crc("bone_root") = 0x16e27226`.
 - Every track is the bone's full local transform relative to its parent
-  (not a delta from the bind pose), in the engine's left-handed space, the
-  same as a `skel` node: `anim::quat_to_transform` gives the
-  `model::Transform` convention (`p' = R p + t`). `anim::quat_to_gltf` maps a
-  quaternion to glTF space (X mirrored, as `model::gltf::to_gltf_space`).
+  (not a delta from the bind pose), in the engine's right-handed space
+  (+Y up, characters facing +Z, the same space as glTF), the same as a
+  `skel` node: `anim::quat_to_transform` gives the `model::Transform`
+  convention (`p' = R p + t`). No conversion is needed for glTF.
 - Root motion is on `DummyRoot`: `human_rifle_stand_runforward` moves it
   +4.01 m along +Z (forward) over the clip. `bone_root` bobs (up to 9 cm).
 - Frame rate: 30 fps (assumed: no field holds it). It gives the run 6.7 m/s

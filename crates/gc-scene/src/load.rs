@@ -322,13 +322,13 @@ mod tests {
         let scene = load_level(&file).unwrap();
         assert_eq!(scene.nodes.keys().collect::<Vec<_>>(), ["star01", "tat"]);
         let tat = &scene.nodes["tat"];
-        // Mirrored X.
-        assert_eq!(tat.pose.translation, [-10.0, 0.0, 5.0]);
+        // Placed as stored: scene space is the game's.
+        assert_eq!(tat.pose.translation, [10.0, 0.0, 5.0]);
         // Slots ordered by number, not file order.
         assert_eq!(tat.fleet_slots.len(), 2);
-        assert_eq!(tat.fleet_slots[0].translation, [-9.5, 0.0, 5.0]);
-        assert_eq!(tat.camera.unwrap().translation, [-11.0, 0.0, 5.0]);
-        assert_eq!(scene.nodes["star01"].camera.unwrap().translation, [3.0, 2.0, 2.0]);
+        assert_eq!(tat.fleet_slots[0].translation, [9.5, 0.0, 5.0]);
+        assert_eq!(tat.camera.unwrap().translation, [11.0, 0.0, 5.0]);
+        assert_eq!(scene.nodes["star01"].camera.unwrap().translation, [-3.0, 2.0, 2.0]);
         // The marker class names a model, but markers draw nothing.
         assert_eq!(scene.class_models[MARKER_CLASS], "gal_prp_yavin");
         assert_eq!(scene.nodes["star01"].model, None);

@@ -9,9 +9,9 @@
 //! # Space
 //!
 //! Everything is right-handed with +Y up, the convention of glTF and Bevy.
-//! The game's own space is left-handed; the loader mirrors X in positions,
-//! normals and transforms (and reverses triangle winding), the same
-//! conversion as `swbf_assets::model::gltf`. Units are the game's (meters).
+//! That is also the game's own space (models face +Z), so the loader keeps
+//! positions, normals, transforms and triangle winding as stored, like
+//! `swbf_assets::model::gltf`. Units are the game's (meters).
 //!
 //! # What becomes a node
 //!
@@ -41,9 +41,9 @@
 //!
 //! # Cameras
 //!
-//! A camera pose looks along its local +Z (in the game and, after the
-//! mirror, here too): `tat_camera`'s +Z points at Tatooine. Renderers whose
-//! cameras look along -Z (Bevy) turn it half a turn about local Y.
+//! A camera pose looks along its local +Z: `tat_camera`'s +Z points at
+//! Tatooine. Renderers whose cameras look along -Z (Bevy) turn it half a
+//! turn about local Y.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ mod convert;
 mod load;
 pub mod world;
 
-pub use convert::{mirror, pose_from_game};
+pub use convert::pose_from_game;
 
 /// Entity class of the deep-space markers and node cameras. It names a
 /// model the game never draws for it (see the crate docs).

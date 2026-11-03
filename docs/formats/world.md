@@ -92,21 +92,52 @@ plan
 
 ## Coordinates (the part that matters for the shooter)
 
-Everything the API returns is right-handed, +Y up, metres, the same space as
-`model::gltf` (engine X mirrored), so an exported model placed with an
-instance `Pose` lands where the game puts it.
+Everything the API returns is in the engine's own space: right-handed, +Y
+up, metres, models facing +Z. That is also glTF's space, so `model::gltf`
+exports as stored and an exported model placed with an instance `Pose`
+lands where the game puts it. Nothing is mirrored.
 
 - `wrld` XFRM (instances, regions, hints, barriers) and `plan` hub positions
-  are engine space: mirror X. `Pose::rotation` columns are the local axes
-  (column vectors), `S R^T S` of the stored rows.
+  are stored in engine space. `Pose::rotation` columns are the local axes
+  (column vectors), the stored rows.
 - `path` positions are **not**: they keep the editor frame, whose Z is the
-  negation of the engine's. Converted as (x, y, z) -> (-x, y, -z), and the
-  quaternion (w, x, y, z) -> (w, -x, y, -z) (the same half turn about +Y).
+  negation of the engine's. Converted as (x, y, z) -> (x, y, -z), and a
+  rotation `R` as `M R M` with `M = diag(1, 1, -1)`: the quaternion
+  (w, x, y, z) -> (w, -x, -y, z), so a turn about the vertical changes sign.
 - Every `BARR` XFRM has determinant -1 (a mirrored local X). The rectangle is
   symmetric, so the pose is made proper (`Pose::proper`) without moving it.
 - Sphere/cylinder sizes: the decoder takes radius = max(x, z) (and y for
   spheres), half height = y. Inferred from the data (most store x = z; some
   spheres put the radius in one axis), not verified.
+
+### Why right-handed (handedness evidence)
+
+Until S1 the project assumed a left-handed engine and mirrored X on import.
+The data says otherwise, and the mirror is gone:
+
+- Map texture. `tat2.lvl` holds `tat2_map` (512x512, L8), the in-game map
+  of Mos Eisley. A top view of the decoded world with +X right and +Z down
+  (`gctool battle`, `gctool world`) has the same chirality as that texture:
+  the docking bay on the left, the notch in the town wall top right with the
+  small CP8 yard inside it, the arc of buildings bending around the docking
+  bay. Scaled onto the town wall, the texture's shapes lie on the building
+  footprints. With X mirrored the picture was the texture's mirror image,
+  which no rotation can undo. The texture decoder is upright (the shell's
+  `gamespy_logo_256x64` reads correctly), so this compares like with like.
+  The texture is also the orientation the pictures use: +X right, +Z down.
+- Soldiers. Every soldier holds its rifle in `bone_r_hand` (`hp_weapons`
+  hangs from it), and in the bind pose that hand is at -X while the model
+  faces +Z. A viewer facing +Z with +Y up has -X on the right only in a
+  right-handed frame. In first person the arms and weapon sit at -X while
+  `hp_camera` looks along +Z, so the weapon is on the right of the screen,
+  as in the game. The `soldier` install test `handedness` pins this.
+- Models. Index order agrees with the vertex normals under a right-handed
+  cross product: counter-clockwise front faces in a right-handed frame,
+  glTF's convention, with no re-winding. Collision leaves are the opposite
+  (inward), which `collision::build` reverses.
+- The galaxy map now puts Yavin, Felucia, Kashyyyk, Kamino and Tatooine on
+  the +X side, which is the east of the usual Star Wars galaxy map (weak
+  evidence: the game need not follow it).
 
 ## What was verified, and how
 
@@ -126,17 +157,18 @@ instance `Pose` lands where the game puts it.
 - XFRM row-vector convention: the docking bay in tat2 is turned 60 degrees.
   With rows as local axes its inner structure runs along the same diagonal
   as the AI barriers and CP7's capture box; with the matrix transposed it
-  does not (`gctool world tat2.lvl --view 73,21,55`; rendering both ways was
+  does not (`gctool world tat2.lvl --view=-73,21,55`; rendering both ways was
   a one-off experiment). This is also the convention `model` uses for `skel`.
 - Path Z flip: each conquest post's spawn path lies 1.8 to 5.6 m from the
   post with Z negated, 16 to 158 m without. Install-wide, post to spawn path
   nearest node has a median of 9.9 m (78 of 444 over 25 m: team bases,
   invisible posts, hunt spawns, a path called `junk`); post to nearest hub,
   6.9 m.
-- Looked at: `out/world/tat2.png` reads as Mos Eisley: a walled town, the
-  round docking bay with CP7 inside, streets carrying the AI graph, posts CP1
-  CP3 CP8 west/south-west, CP2 north, CP6 north-east, team 1 posts red, team
-  2 blue. A zoom on CP1 shows the post, its capture box and its spawn path
+- Looked at: `out/world/tat2.png` reads as Mos Eisley and matches the map
+  texture `tat2_map`: a walled town, the round docking bay with CP7 inside
+  on the left (-X), streets carrying the AI graph, CP1 and CP8 on the right
+  (+X), CP3 at the bottom (+Z), CP2 top right, CP6 top left, team 1 posts
+  red, team 2 blue. A zoom on CP1 shows the post, its capture box and its spawn path
   in a street with hubs and connections running along it. `nab2.png` shows
   Theed's radial plaza with CP2 at the fountain and CP4 in the palace dome.
 - Command posts: 484 (each sub-level viewed on its own), all found through

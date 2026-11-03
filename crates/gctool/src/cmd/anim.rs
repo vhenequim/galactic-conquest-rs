@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use swbf_assets::anim::{self, AnimBank, AnimSkeleton, NameTable, names::zero_crc};
-use swbf_assets::model::{self, Model, Skeleton, gltf::to_gltf_space};
+use swbf_assets::model::{self, Model, Skeleton};
 use ucfb::Chunk;
 
 #[derive(clap::Args)]
@@ -383,13 +383,13 @@ fn normalize(a: V3) -> V3 {
 }
 
 /// View bases in glTF space (right, up, toward the viewer): side (from the
-/// model's right), front, three-quarter.
+/// model's right, which is -X as it faces +Z), front, three-quarter.
 fn views() -> [[V3; 3]; 3] {
     let (yaw, pitch) = (35f32.to_radians(), 20f32.to_radians());
     let toward = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
     let right = normalize(cross([0.0, 1.0, 0.0], toward));
     [
-        [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         [right, cross(toward, right), toward],
     ]
@@ -431,8 +431,8 @@ fn render_sheet(model: &Model, poses: &[Skeleton], cell: u32) -> Image {
                     None => rigid,
                 };
                 for t in s.indices.as_chunks::<3>().0 {
-                    let get = |i: u32| p.positions.get(i as usize).map(|&v| to_gltf_space(v));
-                    if let (Some(a), Some(b), Some(c)) = (get(t[0]), get(t[2]), get(t[1])) {
+                    let get = |i: u32| p.positions.get(i as usize).copied();
+                    if let (Some(a), Some(b), Some(c)) = (get(t[0]), get(t[1]), get(t[2])) {
                         out.push(([a, b, c], color(t[0])));
                     }
                 }

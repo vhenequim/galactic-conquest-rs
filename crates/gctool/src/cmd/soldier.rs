@@ -22,8 +22,11 @@
 //! `--clip <name>` renders one clip instead (sampled over its length on the
 //! bind pose, root motion removed); `humanfp_*` clips render first person.
 //!
-//! Space is the scene space of the `soldier` crate (X mirrored from the
-//! game), so the sheets show exactly what a renderer of that space draws.
+//! Space is the scene space of the `soldier` crate (the game's own space,
+//! right-handed, soldiers facing +Z), so the sheets show exactly what a
+//! renderer of that space draws. The front view looks at the soldier's
+//! face, so its right hand (and rifle) is on the left of the picture; the
+//! first-person sheets look along +Z, so -X is on the right of the screen.
 
 use std::path::{Path, PathBuf};
 

@@ -35,14 +35,16 @@
 //! carries the same name. Paths are grouped per layer by the hash of the
 //! layer name; plans sit at top level and in some sub-levels.
 //!
-//! Everything spatial is converted to the same right-handed, +Y up space as
-//! the glTF export ([`crate::model::gltf::to_gltf_space`] mirrors X), so a
+//! Everything spatial is in the engine's own space: right-handed, +Y up,
+//! metres, the same space as the glTF export ([`crate::model::gltf`]), so a
 //! model exported there and placed with an instance's [`Pose`] lands where
-//! the game puts it. `wrld` transforms and `plan` positions are engine space
-//! (mirror X); `path` positions keep the editor frame, whose Z is negated
+//! the game puts it. `wrld` transforms and `plan` positions are stored in
+//! that space; `path` positions keep the editor frame, whose Z is negated
 //! (see [`path`]). The XFRM row convention was checked on tat2's docking bay,
 //! turned 60 degrees: only rows-as-local-axes lines its inner structure up
-//! with the barriers and capture region placed around it.
+//! with the barriers and capture region placed around it. The handedness
+//! was checked against the map texture `tat2_map`: a top view of the decoded
+//! world (+X right, +Z down) has the same chirality as that picture.
 
 pub mod config;
 pub mod path;
@@ -75,11 +77,6 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Engine space to the right-handed space used here (mirror X).
-pub fn mirror(p: [f32; 3]) -> [f32; 3] {
-    crate::model::gltf::to_gltf_space(p)
-}
-
 /// Rotate `v` by the unit quaternion `q` (`[x, y, z, w]`).
 pub fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = q;
@@ -92,7 +89,7 @@ pub fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Where an object sits: right-handed, +Y up.
+/// Where an object sits: right-handed, +Y up (the engine's space).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     pub position: [f32; 3],
@@ -108,19 +105,11 @@ impl Default for Pose {
 }
 
 impl Pose {
-    /// From a munged `XFRM` (engine space, row-vector rotation). With the
-    /// mirror S = diag(-1, 1, 1) the right-handed rotation is S R^T S, so
-    /// column `j` is row `j` mirrored and, for `j = 0`, negated.
+    /// From a munged `XFRM` (row-vector rotation): the stored rows are the
+    /// local axes, so they become the columns here.
     pub fn from_xfrm(m: &[f32; 12]) -> Self {
         let row = |j: usize| [m[3 * j], m[3 * j + 1], m[3 * j + 2]];
-        let flip = |v: [f32; 3], s: f32| {
-            let v = mirror(v);
-            [v[0] * s, v[1] * s, v[2] * s]
-        };
-        Self {
-            position: mirror([m[9], m[10], m[11]]),
-            rotation: [flip(row(0), -1.0), flip(row(1), 1.0), flip(row(2), 1.0)],
-        }
+        Self { position: [m[9], m[10], m[11]], rotation: [row(0), row(1), row(2)] }
     }
 
     /// Determinant of the rotation: +1 for a proper rotation, -1 when it
@@ -140,7 +129,7 @@ impl Pose {
         self
     }
 
-    /// A local point (right-handed model space, as glTF exports it) in world space.
+    /// A local point (model space, as glTF exports it) in world space.
     pub fn transform_point(&self, p: [f32; 3]) -> [f32; 3] {
         let r = &self.rotation;
         std::array::from_fn(|i| r[0][i] * p[0] + r[1][i] * p[1] + r[2][i] * p[2] + self.position[i])
@@ -954,14 +943,14 @@ mod tests {
         let (w, errors) = World::read(Chunk::root(&file).unwrap());
         assert!(errors.is_empty(), "{errors:?}");
         let l = &w.layers[0];
-        assert_eq!(l.instances[0].pose.position, [-10.0, 0.0, 5.0]);
+        assert_eq!(l.instances[0].pose.position, [10.0, 0.0, 5.0]);
         assert_eq!(l.barriers[0].flags, 31);
         let cps = w.command_posts(&ClassParents::default());
         assert_eq!(cps.len(), 1);
         assert_eq!(cps[0].team, 1);
         let cap = cps[0].capture.as_ref().expect("capture region resolved");
-        assert!(cap.contains([-12.0, 1.0, 7.0]));
-        assert!(!cap.contains([-15.0, 0.0, 5.0]));
+        assert!(cap.contains([12.0, 1.0, 7.0]));
+        assert!(!cap.contains([15.0, 0.0, 5.0]));
     }
 
     #[test]
@@ -975,13 +964,15 @@ mod tests {
     }
 
     #[test]
-    fn pose_mirrors_and_keeps_handedness() {
+    fn pose_keeps_engine_space() {
         // 90 degrees about +Y in engine space, row-vector convention:
         // local +Z maps to engine +X (row 2 = (1, 0, 0)).
         let p = Pose::from_xfrm(&[0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
-        assert_eq!(p.position, [-1.0, 2.0, 3.0]);
-        // Engine +X is right-handed -X.
-        assert_eq!(p.forward(), [-1.0, 0.0, 0.0]);
+        assert_eq!(p.position, [1.0, 2.0, 3.0]);
+        // No conversion: the engine is right-handed, and a turn about +Y by
+        // +90 degrees takes +Z to +X there.
+        assert_eq!(p.forward(), [1.0, 0.0, 0.0]);
+        assert!((p.yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((p.determinant() - 1.0).abs() < 1e-6);
         // A mirroring matrix (as BARR stores) is made proper without moving its rectangle.
         let m = Pose::from_xfrm(&[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);

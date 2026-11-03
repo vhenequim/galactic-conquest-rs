@@ -1,39 +1,26 @@
-//! Conversion from the game's left-handed space to the scene's right-handed
-//! one: mirror X (`S = diag(-1, 1, 1)`), the same as
-//! `swbf_assets::model::gltf::to_gltf_space`. Points and directions become
-//! `S p`, rigid transforms `S R S` with translation `S t`, so a model point
-//! placed by an instance lands at `S (R p + t)`, the mirror of where the
-//! game puts it. Triangles are re-wound so front faces stay front faces.
+//! Conversion of decoded game data into scene types. The game's space is
+//! already the scene's (right-handed, +Y up, models facing +Z, as
+//! `swbf_assets::model::gltf`), so points, transforms, keys and triangle
+//! order pass through unchanged: a model point placed by an instance lands
+//! at `R p + t`, where the game puts it.
 
 use swbf_assets::model::{self, Skeleton, Transform, material_flags};
 
 use crate::{Key, Material, MeshPart, Model, Pose};
 
-/// Mirror a point or direction from game space into scene space (and back).
-pub fn mirror(p: [f32; 3]) -> [f32; 3] {
-    [-p[0], p[1], p[2]]
-}
-
-/// A game-space rigid transform as a scene-space [`Pose`].
+/// A game rigid transform as a [`Pose`].
 pub fn pose_from_game(t: &Transform) -> Pose {
-    let s = [-1.0f32, 1.0, 1.0];
-    let r = &t.rotation;
-    Pose {
-        rotation: std::array::from_fn(|i| std::array::from_fn(|j| s[i] * r[i][j] * s[j])),
-        translation: mirror(t.translation),
-    }
+    Pose { rotation: t.rotation, translation: t.translation }
 }
 
-/// Euler rotation key: mirroring X keeps turns about X and negates turns
-/// about Y and Z (`S Rx(a) S = Rx(a)`, `S Ry(b) S = Ry(-b)`, `S Rz(c) S =
-/// Rz(-c)`), whatever order they compose in.
+/// Euler rotation key, as stored.
 pub fn rotation_key(time: f32, v: [f32; 3]) -> Key {
-    Key { time, value: [v[0], -v[1], -v[2]] }
+    Key { time, value: v }
 }
 
-/// Offset key: a plain mirrored vector.
+/// Offset key, as stored.
 pub fn position_key(time: f32, v: [f32; 3]) -> Key {
-    Key { time, value: mirror(v) }
+    Key { time, value: v }
 }
 
 /// The scene material for a segment. `texture` maps a stored texture name
@@ -60,8 +47,8 @@ pub fn material(m: &model::Material, texture: &mut impl FnMut(&str) -> Option<St
     }
 }
 
-/// A decoded model posed into model space with its skeleton and converted
-/// to scene space. Segments without triangles are dropped.
+/// A decoded model posed into model space with its skeleton. Segments
+/// without triangles are dropped.
 pub fn model(
     name: &str,
     m: &model::Model,
@@ -76,11 +63,11 @@ pub fn model(
         }
         let n = p.positions.len();
         let part = MeshPart {
-            positions: p.positions.iter().map(|&v| mirror(v)).collect(),
-            normals: if p.normals.len() == n { p.normals.iter().map(|&v| mirror(v)).collect() } else { Vec::new() },
+            positions: p.positions.clone(),
+            normals: if p.normals.len() == n { p.normals.clone() } else { Vec::new() },
             uvs: if s.uvs.len() == n { s.uvs.clone() } else { Vec::new() },
             colors: if s.colors.len() == n { s.colors.clone() } else { Vec::new() },
-            indices: s.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect(),
+            indices: s.indices.clone(),
             material: material(&s.material, texture),
         };
         parts.push(part);
@@ -111,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn pose_conversion_mirrors_placed_points() {
+    fn pose_conversion_places_points_where_the_game_does() {
         // A turn about Y and a turn about X, then a move.
         let (s, c) = 0.7f32.sin_cos();
         let ry = Transform { rotation: [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], translation: [3.0, -1.0, 5.0] };
@@ -119,9 +106,7 @@ mod tests {
         let t = ry.then_after(&rx);
         let pose = pose_from_game(&t);
         for p in [[1.0, 2.0, 3.0], [-4.0, 0.5, 0.0]] {
-            // Placing the mirrored point with the converted pose is the
-            // mirror of placing the point in the game.
-            assert!(close(pose.apply(mirror(p)), mirror(t.apply(p))));
+            assert!(close(pose.apply(p), t.apply(p)));
         }
         // Still a rotation (determinant +1).
         let r = pose.rotation;
@@ -143,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn model_is_mirrored_and_rewound() {
+    fn model_keeps_game_space_and_winding() {
         let seg = Segment {
             material: model::Material {
                 flags: material_flags::TRANSPARENT | material_flags::SCROLLING | material_flags::BUMPMAP,
@@ -162,9 +147,9 @@ mod tests {
         let mut lookup = |t: &str| (t == "Clouds").then(|| t.to_ascii_lowercase());
         let out = model("m", &m, None, &mut lookup);
         let p = &out.parts[0];
-        assert_eq!(p.positions[0], [-1.0, 0.0, 0.0]);
-        assert_eq!(p.normals[0], [-1.0, 0.0, 0.0]);
-        assert_eq!(p.indices, vec![0, 2, 1]);
+        assert_eq!(p.positions[0], [1.0, 0.0, 0.0]);
+        assert_eq!(p.normals[0], [1.0, 0.0, 0.0]);
+        assert_eq!(p.indices, vec![0, 1, 2]);
         assert_eq!(p.material.texture.as_deref(), Some("clouds"));
         assert_eq!(p.material.normal_map, None);
         assert!(p.material.transparent && !p.material.additive);

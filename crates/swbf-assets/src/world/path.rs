@@ -18,24 +18,25 @@
 //!
 //! Unlike `wrld` transforms, paths keep the editor's frame: the stored Z is
 //! the negation of the engine's (every retail spawn path lies 2 to 10 m from
-//! its command post with Z negated, 60 to 200 m away without). Relative to
-//! the right-handed space of [`super`] (engine X mirrored) that frame is a
-//! half turn about +Y, so positions convert as (x, y, z) -> (-x, y, -z) and
-//! quaternions by the same half turn, (w, x, y, z) -> (w, -x, y, -z). The
-//! quaternion is stored `w x y z`: spawn nodes, which only turn about the
-//! vertical, have their second and fourth components at zero, which only
-//! that order makes a yaw. That the editor's quaternion is a plain rotation
-//! of its frame is assumed (facing is not verified in game).
+//! its command post with Z negated, 60 to 200 m away without). That frame is
+//! the engine's space mirrored in Z (`M = diag(1, 1, -1)`), so positions
+//! convert as (x, y, z) -> (x, y, -z) and a rotation `R` as `M R M`, which
+//! for a quaternion is (w, x, y, z) -> (w, -x, -y, z): a turn about the
+//! vertical changes sign. The quaternion is stored `w x y z`: spawn nodes,
+//! which only turn about the vertical, have their second and fourth
+//! components at zero, which only that order makes a yaw. That the editor's
+//! quaternion is a plain rotation of its frame is assumed (facing is not
+//! verified in game).
 
 use ucfb::{Chunk, fnv1a};
 
 use super::config::{self, Entry, Value};
 use super::{Error, Result};
 
-/// A stored path position in the right-handed world space of [`super`]: the
-/// editor frame turned half a turn about +Y.
+/// A stored path position in the world space of [`super`] (the engine's):
+/// the editor frame with Z negated.
 pub fn editor_to_world(p: [f32; 3]) -> [f32; 3] {
-    [-p[0], p[1], -p[2]]
+    [p[0], p[1], -p[2]]
 }
 
 /// A config key/value pair whose key is known only by hash.
@@ -57,7 +58,7 @@ impl ConfigProperty {
 pub struct PathNode {
     /// Right-handed, +Y up.
     pub position: [f32; 3],
-    /// Unit quaternion `[x, y, z, w]` (glTF order), right-handed.
+    /// Unit quaternion `[x, y, z, w]` (glTF order), in the engine's space.
     pub rotation: [f32; 4],
     pub time: f32,
     pub pause_time: f32,
@@ -200,8 +201,8 @@ fn parse_path(e: &Entry, stored: String, layer_hash: u32, sublevel: Option<u32>)
         let g = |k: u32| n.child(k).and_then(Entry::f32).unwrap_or(0.0);
         nodes.push(PathNode {
             position: editor_to_world([x, y, z]),
-            // The same half turn about +Y applied to the rotation.
-            rotation: [-qx, qy, -qz, w],
+            // The same Z mirror applied to the rotation: M R M.
+            rotation: [-qx, -qy, qz, w],
             time: g(key::TIME),
             pause_time: g(key::PAUSE_TIME),
             knot: g(key::KNOT),
@@ -291,9 +292,11 @@ mod tests {
         let p = &p[0];
         assert_eq!((p.name.as_str(), p.kind.as_deref(), p.spline.as_str()), ("CP1_SpawnPath", None, "Hermite"));
         assert_eq!(p.layer_hash, fnv1a("tat2"));
-        assert_eq!(p.nodes[0].position, [-1.0, 2.0, -3.0]);
-        // A quarter turn about +Y keeps its angle under the half turn.
-        assert!((p.nodes[0].yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert_eq!(p.nodes[0].position, [1.0, 2.0, -3.0]);
+        // A stored quarter turn about +Y faces editor +X. The editor's +Z is
+        // the engine's -Z, so the model's forward is M Ry(90) M (0, 0, 1) =
+        // M Ry(90) (0, 0, -1) = (-1, 0, 0): a quarter turn the other way.
+        assert!((p.nodes[0].yaw() + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
     }
 
     #[test]

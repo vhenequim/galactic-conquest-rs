@@ -31,9 +31,10 @@
 //!
 //! # Space and units
 //!
-//! Metres and seconds. Right-handed, +Y up: the engine's left-handed space
-//! with X mirrored, the same conversion as `swbf_assets::model::gltf` and
-//! [`gc_scene`]. A model point `p` of an instance lands at
+//! Metres and seconds. Right-handed, +Y up: the engine's own space, kept as
+//! stored, the same as `swbf_assets::model::gltf` and [`gc_scene`]. Seen from
+//! above with +X to the right, +Z points down the picture, as on the game's
+//! map texture (`tat2_map`). A model point `p` of an instance lands at
 //! `instance.pose.apply(p)`. Headings (`yaw`) are radians about +Y, 0 facing
 //! +Z and positive turning toward +X (`atan2(forward.x, forward.z)`). Models
 //! face their local +Z.
@@ -349,11 +350,11 @@ pub struct TerrainLayer {
 
 impl TerrainLayer {
     /// Texture coordinates of a world point: a top-down projection repeating
-    /// every [`TerrainLayer::scale`] metres, the game's projection with X
-    /// mirrored like everything else.
+    /// every [`TerrainLayer::scale`] metres, the game's projection
+    /// (`swbf_assets::terrain::Layer::uv`).
     pub fn uv(&self, p: [f32; 3]) -> [f32; 2] {
         let s = if self.scale.is_finite() && self.scale != 0.0 { self.scale } else { 1.0 };
-        [-p[0] / s, p[2] / s]
+        [p[0] / s, p[2] / s]
     }
 }
 

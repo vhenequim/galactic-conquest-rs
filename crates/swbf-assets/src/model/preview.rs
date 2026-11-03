@@ -6,7 +6,6 @@
 //! same orientation a glTF viewer shows). Each segment gets its own tint;
 //! back faces are drawn red, so inverted winding stands out.
 
-use super::gltf::to_gltf_space;
 use super::{Model, Skeleton};
 
 type V3 = [f32; 3];
@@ -43,7 +42,8 @@ fn views() -> [View; 4] {
     let up = cross(toward, right);
     [
         View { right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], toward: [0.0, 0.0, 1.0] },
-        View { right: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], toward: [1.0, 0.0, 0.0] },
+        // From the model's right (-X, as it faces +Z), so it faces screen right.
+        View { right: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], toward: [-1.0, 0.0, 0.0] },
         View { right: [1.0, 0.0, 0.0], up: [0.0, 0.0, -1.0], toward: [0.0, 1.0, 0.0] },
         View { right, up, toward },
     ]
@@ -73,9 +73,9 @@ pub fn render(model: &Model, skel: Option<&Skeleton>, size: u32) -> Vec<u8> {
         .enumerate()
         .flat_map(|(si, (s, p))| {
             s.indices.as_chunks::<3>().0.iter().filter_map(move |t| {
-                let get = |i: u32| p.positions.get(i as usize).map(|&v| to_gltf_space(v));
-                // glTF winding: (a, c, b), as the exporter writes it.
-                Some((si, [get(t[0])?, get(t[2])?, get(t[1])?]))
+                let get = |i: u32| p.positions.get(i as usize).copied();
+                // Stored winding, as the exporter writes it.
+                Some((si, [get(t[0])?, get(t[1])?, get(t[2])?]))
             })
         })
         .collect();

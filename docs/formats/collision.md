@@ -10,8 +10,8 @@ chunks.
 
 ## Layout
 
-All values are little-endian. Positions are in the engine's left-handed
-space (+Y up), in the space of the named skel node.
+All values are little-endian. Positions are in the engine's right-handed
+space (+Y up, the same space as glTF), in the space of the named skel node.
 
 ### `coll` (one per collision mesh)
 
@@ -34,10 +34,11 @@ space (+Y up), in the space of the named skel node.
 - A leaf is one convex, planar polygon (3 to 30 vertices in retail), with
   its vertices in order around the edge. Triangulate it as a fan from
   vertex 0.
-- Winding: under a right-handed cross product in engine space, a leaf's
-  normal points the opposite way to the render triangle beside it. Once X
-  is mirrored (into glTF space), the stored order is counter-clockwise seen
-  from outside. `build` keeps that order.
+- Winding: under a right-handed cross product, a leaf's normal points the
+  opposite way to the render triangle beside it, so the stored order is
+  clockwise seen from outside (every retail mesh has negative signed
+  volume). `build` reverses each triangle, so its output is
+  counter-clockwise seen from outside, as glTF wants.
 
 ### `prim` (every primitive of one model)
 
@@ -108,8 +109,8 @@ properties. Retail classes also have `BuildingCollisionPrim` and
 `parse_mesh(coll)` returns a `CollisionMesh`; `parse_primitives(prim)`
 returns a `PrimitiveSet`. Then
 `build(model, &meshes, prims, skel, &class)` returns a `ModelCollision`: a
-list of `CollisionShape`s in model space. Model space is right-handed, +Y
-up, with X mirrored (`model::gltf::to_gltf_space`). Each shape has:
+list of `CollisionShape`s in model space. Model space is the engine's:
+right-handed, +Y up, the same as `model::gltf`. Each shape has:
 
 - `shape`: a `ColliderShape`, ready for a physics engine:
   - `TriMesh { vertices, triangles }`: vertices already in model space.

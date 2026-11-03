@@ -28,10 +28,10 @@
 //!   XFRM  per node: f32x9 rotation (for row vectors, p * M), f32x3 translation
 //! ```
 //!
-//! Positions are in the engine's left-handed space (+Y up). Rigid segments
-//! are in the space of their `BNAM` node; skinned segments are in the space
-//! of the bone each vertex is bound to. [`Model::posed`] resolves both into
-//! model space using the skeleton.
+//! Positions are in the engine's right-handed space (+Y up, models facing
+//! +Z; see [`gltf`]). Rigid segments are in the space of their `BNAM` node;
+//! skinned segments are in the space of the bone each vertex is bound to.
+//! [`Model::posed`] resolves both into model space using the skeleton.
 
 pub mod gltf;
 pub mod preview;

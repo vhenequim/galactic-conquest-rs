@@ -11,8 +11,9 @@
 //! - `blend.png`: the weights alone, one colour per layer.
 //! - `terrain.obj`: the render mesh ([`Terrain::mesh`]).
 //!
-//! Images are seen from above in glTF space: right is +X, down is +Z (the
-//! engine's x grows to the left). `--check` only verifies (no files) and
+//! Images are seen from above in engine space (which is also glTF space):
+//! right is +X, down is +Z, as the game's map textures (`tat2_map`) are
+//! drawn. `--check` only verifies (no files) and
 //! prints the format checks; the run fails when any `tern` fails to parse.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -511,10 +512,10 @@ fn write_outputs(args: &Args, out: &Path, root: Chunk<'_>, tern: &Tern, t: &Terr
     let (g, side) = (t.grid(), t.side());
     let (lo, hi) = t.heights().iter().fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
     let range = (hi - lo).max(1e-6);
-    // Heightmap: right = +X glTF = decreasing engine ix.
+    // Heightmap: right = +X (increasing ix), down = +Z (increasing iz).
     let mut grey = Vec::with_capacity(side * side);
     for iz in 0..side {
-        grey.extend((0..side).map(|c| ((t.height(g - c, iz) - lo) / range * 255.0).round() as u8));
+        grey.extend((0..side).map(|ix| ((t.height(ix, iz) - lo) / range * 255.0).round() as u8));
     }
     write_png(&out.join("heightmap.png"), &grey, side as u32, side as u32, png::ColorType::Grayscale)?;
 
@@ -544,8 +545,7 @@ fn write_outputs(args: &Args, out: &Path, root: Chunk<'_>, tern: &Tern, t: &Terr
     let mut blend = vec![0u8; (size * size * 3) as usize];
     for py in 0..size {
         for pxi in 0..size {
-            // glTF x grows to the right: engine x = x1 - ...
-            let x = x1 - (pxi as f32 + 0.5) / size as f32 * (x1 - x0);
+            let x = x0 + (pxi as f32 + 0.5) / size as f32 * (x1 - x0);
             let z = z0 + (py as f32 + 0.5) / size as f32 * (x1 - x0);
             let mut col = [0f32; 3];
             let mut bcol = [0f32; 3];
@@ -561,7 +561,6 @@ fn write_outputs(args: &Args, out: &Path, root: Chunk<'_>, tern: &Tern, t: &Terr
                 }
             }
             let n = t.normal_at(x, z);
-            let n = [-n[0], n[1], n[2]];
             let lambert = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0);
             let light = t.light_at(x, z).map(|l| l / f32::from(max_light));
             let shade = 0.35 + 0.75 * lambert;

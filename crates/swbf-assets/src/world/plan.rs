@@ -27,7 +27,7 @@
 
 use ucfb::Chunk;
 
-use super::{Error, Result, mirror};
+use super::{Error, Result};
 
 /// Connection class flags (`ARCS` word 1). Names follow the editor's filter
 /// order; the bit-to-layer link is verified, the names are not.
@@ -188,7 +188,7 @@ pub fn parse_plan(c: Chunk<'_>, sublevel: Option<u32>) -> Result<Plan> {
     let mut r = node.reader();
     for i in 0..nh {
         let name = name16(r.bytes(16)?);
-        let position = mirror([r.f32()?, r.f32()?, r.f32()?]);
+        let position = [r.f32()?, r.f32()?, r.f32()?];
         let radius = r.f32()?;
         let slots = r.bytes(8)?;
         let table_counts: [u8; LAYERS] = r.bytes(LAYERS)?.try_into().unwrap();
@@ -265,7 +265,8 @@ mod tests {
         let c = ucfb::ChunkIter::new(&file, 0).next().unwrap().unwrap();
         let p = parse_plan(c, None).unwrap();
         assert_eq!(p.hubs.len(), 2);
-        assert_eq!(p.hubs[0].position, [-1.0, 0.0, 0.0]);
+        // Stored as is: the plan is in the engine's space.
+        assert_eq!(p.hubs[0].position, [1.0, 0.0, 0.0]);
         assert_eq!(p.hubs[0].branch(2, 0, 0, 1), Some(Branch { slot: 0, weight: 31 }));
         assert_eq!(p.hubs[0].branch(2, 0, 0, 0), None);
         assert_eq!(p.neighbours(0, CLASS_SOLDIER).collect::<Vec<_>>(), vec![(1, 0)]);

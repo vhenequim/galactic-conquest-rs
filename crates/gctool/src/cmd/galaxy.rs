@@ -3,7 +3,8 @@
 //! picture (`topdown.png`) and the placements (`scene.json`, no mesh data).
 //!
 //! The picture is a software orthographic view from above (+Y) of the
-//! scene's right-handed space: +X to the right, +Z down the image. Nodes
+//! scene's space (the game's, right-handed): +X to the right, +Z down the
+//! image. Nodes
 //! are dots labelled with their ids (planets large, deep-space markers
 //! small, nodes neither era uses hollow), lanes are lines (Clone Wars blue,
 //! Galactic Civil War red; a lane in both eras is drawn as a pair), fleet
@@ -231,7 +232,7 @@ fn scene_json(s: &GalaxyScene) -> Value {
         .map(|g| json!({ "name": g.name, "play_at_start": g.play_at_start, "members": g.members }))
         .collect();
     json!({
-        "space": "right-handed, +Y up, game X mirrored",
+        "space": "right-handed, +Y up, the game's own space",
         "nodes": nodes,
         "props": props,
         "class_models": s.class_models,
