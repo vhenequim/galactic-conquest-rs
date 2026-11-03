@@ -371,6 +371,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "battle-scene"
+version = "0.1.0"
+dependencies = [
+ "gc-data",
+ "gc-scene",
+ "swbf-assets",
+ "thiserror 2.0.21",
+ "ucfb",
+]
+
+[[package]]
 name = "bevy"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2299,6 +2310,7 @@ name = "gctool"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "battle-scene",
  "clap",
  "gc-core",
  "gc-data",
