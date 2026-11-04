@@ -1,52 +1,45 @@
-//! A real battle map in the shooter: loading it from the install
-//! ([`MapData::load`]), choosing spawns, kill zones, the original unit
-//! numbers, and the [`MapPlugin`] that spawns everything.
+//! A battle map in the shooter: loading it from the install
+//! ([`MapData::load`]) with its collision world and both teams' soldier
+//! classes, the original unit numbers, and the [`MapPlugin`] that draws it.
 //!
-//! What the plugin does at startup:
-//!
-//! * draws the map ([`crate::scenery`]) and its lights,
-//! * turns every collider into an avian static collider on the layers its
-//!   [`battle_scene::Blocks`] ask for ([`crate::colliders`]),
-//! * puts the player at an Empire command post spawn ([`team_spawns`]),
-//!   cycling through them on every respawn,
-//! * places the rebel targets ([`crate::bots`]), or capsule dummies when
-//!   the rebel soldier did not load.
-//!
-//! Death regions and falling below the map kill the player ([`KillZones`]).
+//! What the plugin does at startup: draws the map ([`crate::scenery`]) and
+//! its lights, a light haze, and the sky that follows the camera. The
+//! match itself ([`crate::game`]) plays on the map's
+//! [`battle_sim::SceneWorld`], built here once.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use avian3d::prelude::Collider as AvianCollider;
-use battle_scene::{BattleScene, RegionKind, UnitData, Volume};
+use battle_scene::{BattleScene, UnitData};
+use battle_sim::SceneWorld;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use soldier::SoldierAsset;
 
 use crate::atmosphere::Atmosphere;
 use crate::camera::WorldCamera;
-use crate::colliders::{blocks_of, shooter_colliders};
-use crate::physics::static_collider;
-use crate::player::PlayerSpawn;
 use crate::terrain::{TerrainMaterial, TerrainPlugin};
 use crate::tuning::Tuning;
 
 /// The side the player fights for.
 pub const PLAYER_SIDE: &str = "imp";
-/// The side of the targets.
-pub const TARGET_SIDE: &str = "all";
-/// The player's capsule, for spawn checks (radius, height, step).
-const SPAWN_BODY: (f32, f32, f32) = (0.35, 1.9, 0.45);
+/// The other side.
+pub const ENEMY_SIDE: &str = "all";
 
 /// Everything loaded for one map.
 pub struct MapData {
-    pub scene: BattleScene,
+    pub scene: Arc<BattleScene>,
+    /// The static collision world of the match.
+    pub world: Arc<SceneWorld>,
     pub atmosphere: Atmosphere,
-    /// The player's soldier class (first-person arms and rifle).
+    /// The player's soldier class (first-person arms and rifle, and the
+    /// third-person rig of its team).
     pub player: Option<SoldierAsset>,
-    /// The targets' soldier class.
+    /// The other team's soldier class.
     pub target: Option<SoldierAsset>,
+    /// The game's map of the battlefield (`tat2_map`), for the HUD.
+    pub minimap: Option<battle_scene::Texture>,
     /// Wall-clock load times.
     pub report: LoadReport,
 }
@@ -57,6 +50,8 @@ pub struct LoadReport {
     pub scene: Duration,
     pub soldiers: Duration,
     pub atmosphere: Duration,
+    /// Building the collision world.
+    pub world: Duration,
     pub total: Duration,
 }
 
@@ -83,6 +78,29 @@ pub fn side_class(scene: &BattleScene, side: &str) -> Option<String> {
 }
 
 impl MapData {
+    /// A map that needs no install, for tests and the arena: its scene and
+    /// collision world, a default desert light, no soldier assets.
+    pub fn synthetic(scene: BattleScene) -> MapData {
+        let t = Instant::now();
+        let world = Arc::new(SceneWorld::build(&scene));
+        let world_time = t.elapsed();
+        let report = LoadReport { world: world_time, total: world_time, ..Default::default() };
+        MapData {
+            scene: Arc::new(scene),
+            world,
+            atmosphere: Atmosphere::default(),
+            player: None,
+            target: None,
+            minimap: None,
+            report,
+        }
+    }
+
+    /// The loaded soldier asset of class `class`, if any.
+    pub fn class_asset(&self, class: &str) -> Option<&SoldierAsset> {
+        [&self.player, &self.target].into_iter().flatten().find(|a| a.class.eq_ignore_ascii_case(class))
+    }
+
     /// The player's class numbers. `None` when the player's soldier did not
     /// load: then the tuning file's numbers are used, at start and after
     /// every reload alike.
@@ -106,7 +124,7 @@ impl MapData {
         let scene = battle_scene::load_battle(&dir, mission).map_err(|e| format!("loading {mission}: {e}"))?;
         let scene_time = t.elapsed();
         let player_class = side_class(&scene, PLAYER_SIDE).unwrap_or_else(|| "imp_inf_rifleman".into());
-        let target_class = side_class(&scene, TARGET_SIDE).unwrap_or_else(|| "all_inf_rifleman".into());
+        let target_class = side_class(&scene, ENEMY_SIDE).unwrap_or_else(|| "all_inf_rifleman".into());
         let t = Instant::now();
         let (player, target) = std::thread::scope(|s| {
             let load = |class: String| {
@@ -125,8 +143,20 @@ impl MapData {
             warn!("no light data ({e}); using a default desert noon");
             Atmosphere::default()
         });
-        let report = LoadReport { scene: scene_time, soldiers, atmosphere: t.elapsed(), total: start.elapsed() };
-        Ok(MapData { scene, atmosphere, player, target, report })
+        let minimap = crate::minimap::load_texture(&world_file(&dir, &scene.map), &format!("{}_map", scene.map))
+            .map_err(|e| warn!("no map texture: {e}"))
+            .ok();
+        let atmosphere_time = t.elapsed();
+        let t = Instant::now();
+        let world = Arc::new(SceneWorld::build(&scene));
+        let report = LoadReport {
+            scene: scene_time,
+            soldiers,
+            atmosphere: atmosphere_time,
+            world: t.elapsed(),
+            total: start.elapsed(),
+        };
+        Ok(MapData { scene: Arc::new(scene), world, atmosphere, player, target, minimap, report })
     }
 }
 
@@ -136,66 +166,10 @@ pub fn side_team(scene: &BattleScene, side: &str) -> Option<i32> {
     scene.teams.iter().find(|t| is(&t.side) || is(&t.name)).map(|t| t.id)
 }
 
-/// A scene heading (radians, 0 facing +Z, positive toward +X) as the
-/// player's view yaw (degrees, 0 looking along -Z).
+/// A scene heading (radians, 0 facing +Z, positive toward +X) as a view
+/// yaw (degrees, 0 looking along -Z).
 pub fn view_yaw_of_heading(heading: f32) -> f32 {
     (heading.to_degrees() + 180.0).rem_euclid(360.0)
-}
-
-/// The spawn points of every command post `team` starts with, where a
-/// standing soldier fits, in post order.
-pub fn team_spawns(scene: &BattleScene, team: i32) -> Vec<PlayerSpawn> {
-    let (r, h, step) = SPAWN_BODY;
-    scene
-        .command_posts
-        .iter()
-        .filter(|cp| i64::from(cp.team) == i64::from(team))
-        .flat_map(|cp| cp.spawns.iter())
-        .filter(|s| s.position.iter().all(|v| v.is_finite()))
-        // Lifted a little so the capsule clears the floor it stands on.
-        .filter(|s| scene.is_clear([s.position[0], s.position[1] + 0.05, s.position[2]], r, h, step))
-        .map(|s| PlayerSpawn { feet: Vec3::from(s.position) + Vec3::Y * 0.02, yaw: view_yaw_of_heading(s.yaw) })
-        .collect()
-}
-
-/// Where the player spawns, taken in turn.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct SpawnCycle {
-    pub spawns: Vec<PlayerSpawn>,
-    pub next: usize,
-}
-
-impl SpawnCycle {
-    /// The next spawn, or `None` without spawns.
-    pub fn take(&mut self) -> Option<PlayerSpawn> {
-        if self.spawns.is_empty() {
-            return None;
-        }
-        let s = self.spawns[self.next % self.spawns.len()];
-        self.next = (self.next + 1) % self.spawns.len();
-        Some(s)
-    }
-}
-
-/// Places that kill the player: death regions and the void under the map.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct KillZones {
-    pub volumes: Vec<Volume>,
-    /// Feet below this height die.
-    pub floor: f32,
-}
-
-impl KillZones {
-    pub fn from_scene(scene: &BattleScene) -> KillZones {
-        let volumes = scene.regions.iter().filter(|r| r.kind == RegionKind::Death).map(|r| r.volume.clone()).collect();
-        let floor = if scene.bounds.is_empty() { -100.0 } else { scene.bounds.min[1] - 20.0 };
-        KillZones { volumes, floor }
-    }
-
-    /// True when feet at `p` are in a kill zone.
-    pub fn kills(&self, p: Vec3) -> bool {
-        p.y < self.floor || self.volumes.iter().any(|v| v.contains(p.to_array()))
-    }
 }
 
 /// The original numbers of a soldier class and its primary weapon, put
@@ -212,26 +186,14 @@ pub fn apply_unit_stats(t: &mut Tuning, unit: &UnitData) {
 #[derive(Resource, Debug, Clone)]
 pub struct UnitStats(pub UnitData);
 
-/// Draws the map, makes its colliders, places the player and the targets.
+/// Draws the map and its lights.
 pub struct MapPlugin {
     pub data: Arc<MapData>,
 }
 
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
-        let scene = &self.data.scene;
-        let team = side_team(scene, PLAYER_SIDE).unwrap_or(1);
-        let mut cycle = SpawnCycle { spawns: team_spawns(scene, team), next: 0 };
-        let first = cycle.take().unwrap_or_else(|| {
-            warn!("no clear spawn for team {team}; starting at the map centre");
-            let c = scene.play_area.center();
-            PlayerSpawn { feet: Vec3::new(c[0], scene.ground_height(c[0], c[2]) + 0.5, c[2]), yaw: 0.0 }
-        });
-        info!("player spawns at {:.1} facing {:.0} ({} spawns)", first.feet, first.yaw, cycle.spawns.len());
         app.insert_resource(Map(self.data.clone()))
-            .insert_resource(first)
-            .insert_resource(cycle)
-            .insert_resource(KillZones::from_scene(scene))
             .insert_resource(ClearColor(Color::srgb(0.78, 0.7, 0.58)))
             .add_plugins(TerrainPlugin)
             .add_systems(Startup, (spawn_map, map_fog.after(crate::camera::spawn_rig)))
@@ -239,11 +201,10 @@ impl Plugin for MapPlugin {
         if let Some(unit) = self.data.player_unit() {
             app.insert_resource(UnitStats(unit.clone()));
         }
-        crate::bots::add_targets(app, &self.data);
     }
 }
 
-/// Spawns the scenery, lights and colliders.
+/// Spawns the scenery and lights.
 fn spawn_map(
     mut commands: Commands,
     map: Res<Map>,
@@ -266,29 +227,21 @@ fn spawn_map(
         &mut images,
     );
     crate::scenery::spawn_lights(&mut commands, &data.atmosphere);
-    let mut colliders = 0;
-    for (c, shape, rot, pos) in shooter_colliders(scene) {
-        let b = blocks_of(c);
-        commands.spawn((
-            Name::new(format!("collider {}", c.name)),
-            Transform::from_translation(pos).with_rotation(rot),
-            static_collider(AvianCollider::from(shape), b.bodies, b.bolts),
-        ));
-        colliders += 1;
-    }
+    let (bodies, bolts) = data.world.counts();
     info!(
-        "map {}: {} instances ({} parts, {} meshes), {} colliders, spawned in {:.0} ms; loaded in {:.0} ms \
-         (scene {:.0}, soldiers {:.0}, lights {:.0})",
+        "map {}: {} instances ({} parts, {} meshes), spawned in {:.0} ms; loaded in {:.0} ms \
+         (scene {:.0}, soldiers {:.0}, lights {:.0}, collision world {:.0}: {bodies} shapes stop bodies, \
+         {bolts} stop bolts)",
         scene.mission,
         stats.instances,
         stats.parts,
         stats.meshes,
-        colliders,
         t.elapsed().as_secs_f64() * 1000.0,
         data.report.total.as_secs_f64() * 1000.0,
         data.report.scene.as_secs_f64() * 1000.0,
         data.report.soldiers.as_secs_f64() * 1000.0,
         data.report.atmosphere.as_secs_f64() * 1000.0,
+        data.report.world.as_secs_f64() * 1000.0,
     );
 }
 
@@ -306,56 +259,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empire_spawns_come_from_its_posts_and_face_their_heading() {
+    fn sides_classes_and_headings() {
         let scene = battle_scene::test_arena();
-        let team = side_team(&scene, PLAYER_SIDE).expect("the arena has an imperial team");
-        assert_eq!(team, 1);
-        let spawns = team_spawns(&scene, team);
-        assert_eq!(spawns.len(), 4, "cp1's four spawns");
-        let cp = &scene.command_posts[0];
-        for (s, p) in spawns.iter().zip(&cp.spawns) {
-            assert!((s.feet.x - p.position[0]).abs() < 1e-4 && (s.feet.z - p.position[2]).abs() < 1e-4);
-            // The view looks where the spawn faces.
-            let yaw = s.yaw.to_radians();
-            let view = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-            let facing = Vec3::new(p.yaw.sin(), 0.0, p.yaw.cos());
-            assert!(view.abs_diff_eq(facing, 1e-4), "{view} vs {facing}");
-        }
-        let mut cycle = SpawnCycle { spawns, next: 0 };
-        let order: Vec<Vec3> = (0..5).map(|_| cycle.take().unwrap().feet).collect();
-        assert_eq!(order[0], order[4], "the cycle wraps");
-        assert_ne!(order[0], order[1]);
-        assert!(SpawnCycle::default().take().is_none());
-        assert_eq!(side_class(&scene, TARGET_SIDE).as_deref(), Some("all_inf_rifleman"));
-    }
-
-    #[test]
-    fn a_blocked_spawn_is_skipped() {
-        let mut scene = battle_scene::test_arena();
-        let p = scene.command_posts[0].spawns[0].position;
-        let shape = battle_scene::Shape::Cuboid { half_extents: [1.0, 1.0, 1.0] };
-        let pose = battle_scene::Pose::at([p[0], 1.0, p[2]]);
-        let aabb = battle_scene::geom::shape_aabb(&shape, &pose);
-        scene.colliders.push(battle_scene::Collider {
-            shape,
-            pose,
-            mask: battle_scene::Mask::ALL,
-            blocks: battle_scene::Blocks::ALL,
-            owner: battle_scene::Owner::Arena,
-            name: "crate".into(),
-            aabb,
-        });
-        assert_eq!(team_spawns(&scene, 1).len(), 3);
-    }
-
-    #[test]
-    fn kill_zones() {
-        let scene = battle_scene::test_arena();
-        let k = KillZones::from_scene(&scene);
-        assert_eq!(k.volumes.len(), 1);
-        assert!(k.kills(Vec3::new(0.0, -20.0, 0.0)), "inside the death region");
-        assert!(!k.kills(Vec3::new(0.0, 0.0, 0.0)));
-        assert!(k.kills(Vec3::new(500.0, k.floor - 1.0, 500.0)), "under the map");
+        assert_eq!(side_team(&scene, PLAYER_SIDE), Some(1));
+        assert_eq!(side_class(&scene, ENEMY_SIDE).as_deref(), Some("all_inf_rifleman"));
+        // A spawn facing +X is a view yaw looking along +X.
+        let yaw = view_yaw_of_heading(std::f32::consts::FRAC_PI_2).to_radians();
+        assert!(Vec3::new(-yaw.sin(), 0.0, -yaw.cos()).abs_diff_eq(Vec3::X, 1e-5));
+        let data = MapData::synthetic(scene);
+        assert!(data.world.counts().0 > 4);
+        assert!(data.class_asset("imp_inf_rifleman").is_none());
     }
 
     #[test]

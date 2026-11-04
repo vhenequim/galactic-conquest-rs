@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use battle_sim::tuning::{
-    BoltTuning, DamageTuning, Falloff, MoveTuning, PlayerTuning, RecoilTuning, SpreadTuning, WeaponTuning,
+    BoltTuning, DamageTuning, Falloff, MoveTuning, PlayerTuning, RecoilTuning, SimTuning, SpreadTuning, WeaponTuning,
 };
 
 /// Why a tuning file could not be used.
@@ -46,7 +46,6 @@ pub struct Tuning {
     pub bolt: BoltTuning,
     pub damage: DamageTuning,
     pub player: PlayerTuning,
-    pub dummy: DummyTuning,
     pub hud: HudTuning,
     pub audio: AudioTuning,
     pub viewmodel: ViewmodelTuning,
@@ -146,31 +145,6 @@ impl Default for CameraTuning {
     }
 }
 
-/// Target dummies.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DummyTuning {
-    pub health: f32,
-    pub respawn_time: f32,
-    /// Seconds between shots of the dummies that shoot back.
-    pub shooter_interval: f32,
-    /// Their aim error, degrees.
-    pub shooter_spread_deg: f32,
-    pub shooter_damage: f32,
-}
-
-impl Default for DummyTuning {
-    fn default() -> Self {
-        DummyTuning {
-            health: 400.0,
-            respawn_time: 3.0,
-            shooter_interval: 1.5,
-            shooter_spread_deg: 0.5,
-            shooter_damage: 40.0,
-        }
-    }
-}
-
 /// HUD timings and looks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -249,6 +223,20 @@ pub fn default_path() -> PathBuf {
 }
 
 impl Tuning {
+    /// The match's tuning: this file's controller, rifle, bolts, damage
+    /// and health, with the Conquest and separation defaults. The match
+    /// applies each class's original numbers on top.
+    pub fn sim(&self) -> SimTuning {
+        SimTuning {
+            movement: self.movement.clone(),
+            weapon: self.weapon.clone(),
+            bolt: self.bolt.clone(),
+            damage: self.damage.clone(),
+            soldier: self.player.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Parses RON text; missing fields keep their defaults. The result is
     /// [sanitized](Tuning::sanitized).
     pub fn from_ron(text: &str, path: &Path) -> Result<Tuning, TuningError> {
@@ -403,12 +391,6 @@ impl Tuning {
         c(&mut p.regen_delay, 0.0, 1000.0);
         c(&mut p.regen_rate, 0.0, 1_000_000.0);
         c(&mut p.respawn_time, 0.0, 1000.0);
-        let du = &mut self.dummy;
-        c(&mut du.health, 1.0, 1_000_000.0);
-        c(&mut du.respawn_time, 0.0, 1000.0);
-        c(&mut du.shooter_interval, 0.05, 1000.0);
-        c(&mut du.shooter_spread_deg, 0.0, 45.0);
-        c(&mut du.shooter_damage, 0.0, 1_000_000.0);
         let h = &mut self.hud;
         c(&mut h.crosshair_min_gap, 0.0, 200.0);
         c(&mut h.crosshair_length, 0.0, 200.0);
@@ -464,6 +446,12 @@ mod tests {
         let loaded = Tuning::load(&path);
         let _ = std::fs::remove_file(&path);
         assert_eq!(loaded.unwrap().weapon.clip, 30);
+    }
+
+    #[test]
+    fn the_file_defaults_are_the_simulation_defaults() {
+        // So a match in the app plays like the lab's for the same seed.
+        assert_eq!(Tuning::default().sim(), SimTuning::default());
     }
 
     #[test]

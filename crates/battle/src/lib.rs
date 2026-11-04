@@ -1,49 +1,49 @@
-//! `battle`: the first-person shooter core of the battles, built with
-//! Bevy. Modern movement (Source-style acceleration, sprint, slide,
-//! crouch, mantle, coyote time and jump buffering), one rifle with modern
-//! gunplay (ADS, a deterministic recoil pattern, bloom, first-shot
-//! accuracy, swept blaster bolts, zoned damage), target dummies, a HUD
-//! and a test arena. See the "Battle" section of the README.
+//! `battle`: the first-person shooter of the battles, built with Bevy: a
+//! Conquest match on Mos Eisley (`tat2g_con`, read from the install) with
+//! bots on both teams, or an 8 v 8 match in a test arena. See the "Battle"
+//! section of the README and `docs/design/s2-bots.md`.
 //!
+//! * The match is a [`battle_sim::Match`] ([`game`]): stepped in
+//!   `FixedUpdate` (120 Hz by default) with the bots' [`battle_ai::Brains`]
+//!   and the human's input ([`player`]), its events forwarded as messages.
+//!   Everything drawn is interpolated between steps.
+//! * Drawing it: [`soldiers`] (every soldier's rig or mannequin),
+//!   [`combat`] and [`effects`] (bolts, impacts, muzzle lights), [`posts`]
+//!   (command posts by owner), [`camera`] and [`viewmodel`] / [`fpview`]
+//!   (the first-person view, following a soldier, the free camera).
+//! * The HUD: [`hud`] (crosshair, hit markers, health, ammo, F3), [`screens`]
+//!   (tickets, posts, kill feed, markers, spawn and end screens),
+//!   [`minimap`], [`aidebug`] (F4).
+//! * The map: [`level`] loads it with its collision world; [`scenery`],
+//!   [`terrain`] and [`atmosphere`] draw it; [`arena`] is the synthetic
+//!   map. [`rig`] draws soldier rigs.
 //! * Pure and unit tested without a GPU: [`tuning`], [`script`],
-//!   [`audio`]'s synthesis, and the math in [`camera`] and [`viewmodel`].
-//!   The simulation's pure modules ([`collide`], [`movement`], [`weapon`],
-//!   [`hitbox`], [`ballistics`]) live in `battle-sim` and are re-exported
-//!   here; S2 moves the whole match into `battle_sim::sim::Match` (see
-//!   `docs/design/s2-bots.md`).
-//! * Bevy systems: [`physics`] (avian3d behind [`collide::CollisionWorld`]),
-//!   [`combat`], [`player`], [`dummy`], [`camera`], [`viewmodel`],
-//!   [`effects`], [`hud`], [`shot`].
-//! * [`arena`] is the test level, behind a module boundary. [`level`]
-//!   loads a real map from the install instead (Mos Eisley, `tat2g_con`,
-//!   by default): [`scenery`] and [`terrain`] draw it, [`colliders`] turns
-//!   its colliders into avian ones, [`bots`] places animated rebel targets
-//!   ([`rig`] draws soldier rigs, [`patrol`] walks the AI graph), and
-//!   [`fpview`] is the real first-person rifle. [`atmosphere`] reads the
-//!   map's lights and sky.
-//!
-//! The simulation runs in `FixedUpdate` ([`BattlePlugin::tick_hz`],
-//! 120 Hz by default) and everything drawn is interpolated between steps.
+//!   [`audio`]'s synthesis, and the math in [`camera`], [`combat`],
+//!   [`minimap`] and [`viewmodel`]. The simulation's modules ([`collide`],
+//!   [`movement`], [`weapon`], [`hitbox`], [`ballistics`]) live in
+//!   `battle-sim` and are re-exported here.
 
+pub mod aidebug;
 pub mod arena;
 pub mod atmosphere;
 pub mod audio;
-pub mod bots;
 pub mod camera;
 pub mod colliders;
 pub mod combat;
-pub mod dummy;
 pub mod effects;
 pub mod fpview;
+pub mod game;
 pub mod hud;
 pub mod level;
-pub mod patrol;
-pub mod physics;
+pub mod minimap;
 pub mod player;
+pub mod posts;
 pub mod rig;
 pub mod scenery;
+pub mod screens;
 pub mod script;
 pub mod shot;
+pub mod soldiers;
 pub mod terrain;
 pub mod tuning;
 pub mod viewmodel;
@@ -54,19 +54,22 @@ pub use battle_sim::{ballistics, collide, hitbox, movement, weapon};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use avian3d::prelude::PhysicsPlugins;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, WindowResolution};
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass};
 
+use crate::game::{
+    AiDifficulty, BrainsRes, ForcedEnd, GameCommands, GameFlags, HumanTrack, MatchFactory, MatchRes, MatchRestarted,
+    ProfileWatch, SimEvent, TicketCurve,
+};
 use crate::hud::{HudState, TuningStatus};
-use crate::player::{DebugOverlay, Feel, InputMode, PlayerIntent, PlayerStatus, ScriptState, ShotRequests};
+use crate::player::{DebugOverlay, Feel, InputMode, PlayerIntent, PlayerStatus, ScriptState, ShotRequests, ShowScores};
 use crate::script::{Action, Script, ScriptRunner, Step};
 use crate::shot::{Captures, Warmup};
 use crate::tuning::Tuning;
 
-/// The tuning in use.
+/// The tuning in use (with the player's class numbers on a map).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TuningRes(pub Tuning);
 
@@ -88,17 +91,16 @@ const WATCH_PERIOD: f32 = 0.25;
 pub enum SimSet {
     /// Script and other input into the intent.
     Input,
-    /// Player, dummies and other shooters.
-    Actors,
-    /// Bolts and damage.
-    Bolts,
-    /// Health, death, respawn.
+    /// The match's step.
+    Step,
+    /// Bookkeeping after the step (ticket curves).
     After,
 }
 
-/// The shooter: tuning, player, dummies' systems, bolts, camera, HUD and
-/// sound. Needs `DefaultPlugins`, avian's `PhysicsPlugins`, the egui
-/// plugin and a level (the [`arena::ArenaPlugin`] or a real map).
+/// The shooter: tuning, input, the match's step, drawing, HUD and sound.
+/// Needs `DefaultPlugins`, the egui plugin, a [`level::MapPlugin`] and
+/// the match's resources ([`MatchRes`], [`BrainsRes`], [`MatchFactory`],
+/// [`GameFlags`]), which [`run`] inserts.
 pub struct BattlePlugin {
     pub tuning: Tuning,
     /// The tuning file to watch for changes, if any.
@@ -145,64 +147,131 @@ impl Plugin for BattlePlugin {
             .init_resource::<Feel>()
             .init_resource::<PlayerStatus>()
             .init_resource::<ShotRequests>()
+            .init_resource::<ShowScores>()
             .init_resource::<Captures>()
             .init_resource::<HudState>()
             .init_resource::<effects::FxRng>()
-            .init_resource::<player::PlayerSpawn>()
             .init_resource::<fpview::ViewmodelMuzzle>()
             .init_resource::<player::GodMode>()
-            .add_message::<combat::FireBolt>()
-            .add_message::<combat::Damaged>()
+            .init_resource::<ForcedEnd>()
+            .init_resource::<TicketCurve>()
+            .init_resource::<HumanTrack>()
+            .init_resource::<GameCommands>()
+            .init_resource::<ProfileWatch>()
+            .init_resource::<camera::CameraView>()
+            .init_resource::<combat::BoltViews>()
+            .init_resource::<soldiers::SoldierMuzzles>()
+            .init_resource::<soldiers::RigLod>()
+            .init_resource::<minimap::TeamSight>()
+            .init_resource::<screens::KillFeed>()
+            .init_resource::<screens::SpawnSelect>()
+            .init_resource::<aidebug::AiDebugView>()
+            .add_message::<SimEvent>()
+            .add_message::<MatchRestarted>()
             .add_message::<combat::Impact>()
+            .add_message::<combat::MuzzleFlashAt>()
             .add_plugins(audio::SoundPlugin { muted: self.muted })
-            .configure_sets(FixedUpdate, (SimSet::Input, SimSet::Actors, SimSet::Bolts, SimSet::After).chain())
+            .configure_sets(FixedUpdate, (SimSet::Input, SimSet::Step, SimSet::After).chain())
             .add_systems(
                 Startup,
                 (
                     camera::spawn_rig,
                     fpview::spawn_viewmodel.after(camera::spawn_rig),
-                    player::spawn_player,
                     effects::setup_effects,
+                    soldiers::spawn_soldier_views,
+                    posts::spawn_posts,
+                    minimap::setup_map_assets,
+                    place_free_camera,
                 ),
             )
             .add_systems(FixedUpdate, player::drive_script.in_set(SimSet::Input))
-            .add_systems(FixedUpdate, (player::simulate_player, dummy::simulate_dummies).chain().in_set(SimSet::Actors))
-            .add_systems(FixedUpdate, combat::step_bolts.in_set(SimSet::Bolts))
-            .add_systems(FixedUpdate, player::player_health.in_set(SimSet::After))
+            .add_systems(FixedUpdate, game::step_match.in_set(SimSet::Step))
+            .add_systems(FixedUpdate, game::sample_tickets.in_set(SimSet::After))
             .add_systems(
                 Update,
                 (
                     watch_tuning,
+                    game::watch_profiles,
+                    game::apply_game_commands,
                     player::read_input,
                     player::apply_vsync,
-                    combat::interpolate,
+                    screens::spawn_input,
+                    camera::fly_camera,
                     camera::update_camera,
+                    soldiers::draw_soldiers,
                     fpview::animate_viewmodel,
-                    effects::draw_bolts,
+                    combat::route_events,
+                    combat::sync_bolts,
+                )
+                    .chain()
+                    .in_set(FrameSet::Draw),
+            )
+            .add_systems(
+                Update,
+                (
                     effects::spawn_impacts,
                     effects::muzzle_lights,
                     effects::age_effects,
                     effects::sync_bolt_materials,
-                    dummy::animate_dummies,
+                    posts::find_post_models,
+                    posts::update_posts,
+                    hud::human_status,
                     hud::hud_events,
+                    screens::update_feed,
+                    minimap::update_team_sight,
+                    aidebug::select_bot,
+                    aidebug::draw_ai_gizmos,
+                )
+                    .chain()
+                    .in_set(FrameSet::Hud),
+            )
+            .configure_sets(Update, (FrameSet::Draw, FrameSet::Hud).chain())
+            .add_systems(
+                EguiPrimaryContextPass,
+                (
+                    hud::draw_hud,
+                    screens::draw_match_hud,
+                    minimap::draw_minimap,
+                    aidebug::draw_ai_panel,
+                    screens::draw_spawn_screen,
+                    screens::draw_end_screen,
                 )
                     .chain(),
-            )
-            .add_systems(EguiPrimaryContextPass, hud::draw_hud);
+            );
         if let Some(script) = &self.script {
             app.insert_resource(ScriptState { runner: ScriptRunner::new(script.clone()), clock: 0.0, quit: false })
-                .add_systems(Update, (shot::take_screenshots, shot::quit_when_done).chain().after(hud::hud_events));
+                .add_systems(Update, (shot::take_screenshots, shot::quit_when_done).chain().after(FrameSet::Hud));
         }
     }
 }
 
+/// Ordering of the per-frame systems: input, the camera and the world
+/// drawn, then the HUD's state.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FrameSet {
+    Draw,
+    Hud,
+}
+
+/// Puts the free camera over the viewer's first post, looking down at it.
+fn place_free_camera(game: Res<MatchRes>, mut view: ResMut<camera::CameraView>) {
+    let m = &game.0;
+    let team = posts::viewer_team(m);
+    let post = m.conquest().owned_by(team).next().and_then(|p| m.scene().command_posts.get(p.index()));
+    let at = post.map_or(Vec3::ZERO, |cp| Vec3::from(cp.pose.translation));
+    view.free = camera::FreeCam { pos: at + Vec3::new(0.0, 40.0, 45.0), yaw: 0.0, pitch: -40.0 };
+}
+
 /// Reloads the tuning file when it changes. A bad file keeps the last
 /// good tuning and shows the error until it is fixed.
+/// The match is retuned with the file's numbers (each class's original
+/// numbers on top, as at the start).
 pub fn watch_tuning(
     time: Res<Time<Real>>,
     mut watch: ResMut<TuningWatch>,
     mut tuning: ResMut<TuningRes>,
     mut status: ResMut<TuningStatus>,
+    mut game: ResMut<MatchRes>,
     unit: Option<Res<level::UnitStats>>,
 ) {
     watch.timer += time.delta_secs();
@@ -219,6 +288,7 @@ pub fn watch_tuning(
     match Tuning::load(&path) {
         Ok(mut t) => {
             info!("tuning reloaded from {}", path.display());
+            game.0.retune(t.sim());
             if let Some(u) = &unit
                 && t.map.unit_stats
             {
@@ -274,8 +344,14 @@ pub struct Options {
     /// frame rates and exit.
     pub bench: Option<f32>,
     /// Conquest match settings from the command line (units, tickets, bot
-    /// difficulty, seed). Parsed now; the S2 game module plays them.
+    /// difficulty, seed).
     pub conquest: battle_sim::MatchOverrides,
+    /// No human: a free camera watches an all-bot match.
+    pub spectate: bool,
+    /// Bots think and spawn.
+    pub bots: bool,
+    /// The soldiers' drawing shortcuts ([`soldiers::RigLod`]).
+    pub rig_lod: bool,
 }
 
 /// Frame length of scripted runs: every frame advances the simulation by
@@ -295,27 +371,61 @@ pub fn run(opts: Options) -> AppExit {
             (Tuning::default(), Some(e.to_string()))
         }
     };
-    let map = opts.mission.as_deref().and_then(|m| match level::MapData::load(m, opts.lvl_dir.clone()) {
+    let loaded = opts.mission.as_deref().and_then(|m| match level::MapData::load(m, opts.lvl_dir.clone()) {
         Ok(d) => {
             eprintln!(
-                "loaded {m} in {:.0} ms (scene {:.0} ms, soldiers {:.0} ms, lights {:.0} ms)",
+                "loaded {m} in {:.0} ms (scene {:.0} ms, soldiers {:.0} ms, lights {:.0} ms, collision {:.0} ms)",
                 d.report.total.as_secs_f64() * 1000.0,
                 d.report.scene.as_secs_f64() * 1000.0,
                 d.report.soldiers.as_secs_f64() * 1000.0,
-                d.report.atmosphere.as_secs_f64() * 1000.0
+                d.report.atmosphere.as_secs_f64() * 1000.0,
+                d.report.world.as_secs_f64() * 1000.0
             );
-            Some(std::sync::Arc::new(d))
+            Some(d)
         }
         Err(e) => {
             eprintln!("warning: {e}; playing the test arena instead");
             None
         }
     });
-    if let Some(d) = &map
-        && tuning.map.unit_stats
-        && let Some(unit) = d.player_unit()
+    let is_map = loaded.is_some();
+    let data = std::sync::Arc::new(loaded.unwrap_or_else(arena::data));
+    // The match plays the file's numbers with each class's own on top.
+    let sim_tuning = tuning.sim();
+    if tuning.map.unit_stats
+        && let Some(unit) = data.player_unit()
     {
         level::apply_unit_stats(&mut tuning, unit);
+    }
+    let factory =
+        MatchFactory::new(&data, sim_tuning, opts.conquest.clone(), !opts.spectate, opts.tick_hz.round() as u32);
+    let (game, brains) = match factory.build() {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: cannot set up the match: {e}");
+            return AppExit::error();
+        }
+    };
+    {
+        let s = game.setup();
+        eprintln!(
+            "match: {} {} ({} units, {} tickets, {}) vs {} {} ({} units, {} tickets, {}), seed {}, {}",
+            s.teams[0].side,
+            s.teams[0].class,
+            s.teams[0].units,
+            s.teams[0].tickets,
+            s.teams[0].difficulty,
+            s.teams[1].side,
+            s.teams[1].class,
+            s.teams[1].units,
+            s.teams[1].tickets,
+            s.teams[1].difficulty,
+            s.seed,
+            if opts.spectate { "spectating" } else { "the human plays for the Empire" }
+        );
+        if let Some(e) = brains.profile_error() {
+            eprintln!("warning: bot profiles: {e}");
+        }
     }
     // A plain screenshot is a script: wait, capture, quit.
     let script = match (&opts.script, &opts.screenshot) {
@@ -352,14 +462,22 @@ pub fn run(opts: Options) -> AppExit {
         CursorOptions { grab_mode: CursorGrabMode::Locked, visible: false, ..default() }
     };
 
+    let ai = AiDifficulty([game.setup().teams[0].difficulty, game.setup().teams[1].difficulty]);
+    let flags = GameFlags { bots: opts.bots, spectate: opts.spectate, spread_spawns: bench.is_some() };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(window),
         primary_cursor_options: Some(cursor),
         ..default()
     }))
-    .add_plugins(PhysicsPlugins::default())
     .add_plugins(EguiPlugin::default())
+    .insert_resource(MatchRes(game))
+    .insert_resource(BrainsRes(brains))
+    .insert_resource(game::NavRes(factory.nav.clone()))
+    .insert_resource(factory)
+    .insert_resource(ai)
+    .insert_resource(flags)
+    .insert_resource(soldiers::RigLod { enabled: opts.rig_lod, ..default() })
     .insert_resource(EguiGlobalSettings { auto_create_primary_context: false, ..default() })
     .add_plugins(BattlePlugin {
         tuning,
@@ -372,15 +490,15 @@ pub fn run(opts: Options) -> AppExit {
         debug_overlay: opts.debug_overlay,
     });
     // A map compiles many pipelines: give them a few seconds.
-    let min_seconds = if map.is_some() { MAP_WARMUP_SECONDS } else { 0.0 };
-    match map {
-        Some(data) => app.add_plugins(level::MapPlugin { data }),
-        None => app.add_plugins(arena::ArenaPlugin),
-    };
+    let min_seconds = if is_map { MAP_WARMUP_SECONDS } else { 0.0 };
+    app.add_plugins(level::MapPlugin { data });
+    if !is_map {
+        app.add_plugins(arena::ArenaPlugin);
+    }
     if let Some(seconds) = bench {
         app.insert_resource(InputMode { scripted: true })
             .insert_resource(shot::Bench { seconds: seconds.max(1.0), settle: min_seconds.max(2.0), ..default() })
-            .add_systems(Update, shot::run_bench);
+            .add_systems(Update, (game::auto_spawn, shot::run_bench).before(FrameSet::Draw));
     }
     if scripted {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(SCRIPT_FRAME)))

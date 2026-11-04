@@ -3,6 +3,11 @@
 //! landing dip, per-shot view punch, slide roll, and the viewmodel's
 //! pose, kick, sway and muzzle flash.
 //!
+//! The camera looks through the human's eyes, through another soldier's
+//! ([`CameraView::follow`]: spectating or the script's `follow`), or flies
+//! free ([`FreeCam`]) when nobody is followed: spectating, and behind the
+//! spawn screen.
+//!
 //! Two cameras: the world camera (layer 0) and, as its child, the
 //! viewmodel camera (layer 1, drawn after it with a cleared depth buffer
 //! and its own field of view). The HUD (egui) draws on the viewmodel
@@ -18,10 +23,15 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy_egui::PrimaryEguiContext;
 
+use battle_sim::soldier::Life;
+use battle_sim::{Match, SoldierId};
+use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+
 use crate::TuningRes;
-use crate::combat::{Health, Interp};
+use crate::game::{HumanTrack, MatchRes};
 use crate::movement::MoveMode;
-use crate::player::{Feel, Gun, Mover, Player, PlayerAim};
+use crate::player::{Feel, InputMode};
 use crate::tuning::Tuning;
 use crate::viewmodel::{self, MuzzleFlash, MuzzleLight, VIEWMODEL_LAYER, ViewmodelRoot};
 
@@ -60,6 +70,61 @@ impl Spring {
     /// A kick whose excursion from rest peaks at `peak`.
     pub fn kick(&mut self, peak: f32, omega: f32) {
         self.v += peak * omega * E;
+    }
+}
+
+/// A camera that flies free: spectating, and behind the spawn screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FreeCam {
+    pub pos: Vec3,
+    /// Degrees; 0 looks along -Z, growing to the left.
+    pub yaw: f32,
+    /// Degrees, up positive.
+    pub pitch: f32,
+}
+
+impl Default for FreeCam {
+    fn default() -> Self {
+        FreeCam { pos: Vec3::new(0.0, 60.0, 80.0), yaw: 0.0, pitch: -35.0 }
+    }
+}
+
+impl FreeCam {
+    /// Turns by degrees on screen (x right, y up), as a mouse does.
+    pub fn turn(&mut self, delta: Vec2) {
+        self.yaw = (self.yaw - delta.x).rem_euclid(360.0);
+        self.pitch = (self.pitch + delta.y).clamp(-89.0, 89.0);
+    }
+
+    pub fn rotation(&self) -> Quat {
+        view_rotation(self.yaw, self.pitch, 0.0)
+    }
+}
+
+/// Whose eyes the camera looks through.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct CameraView {
+    /// A soldier to look through instead of the human.
+    pub follow: Option<SoldierId>,
+    /// The camera when it looks through nobody.
+    pub free: FreeCam,
+    /// Who the camera looked through this frame (that soldier's rig is
+    /// not drawn).
+    pub eyes: Option<SoldierId>,
+}
+
+impl CameraView {
+    /// The soldier the camera looks through: the followed one, or the
+    /// human, unless it waits to spawn.
+    pub fn target(&self, m: &Match) -> Option<SoldierId> {
+        let id = self.follow.or(m.human())?;
+        let s = m.soldier(id)?;
+        (!matches!(s.life, Life::Waiting { .. })).then_some(id)
+    }
+
+    /// True when the camera is the human's own first-person view.
+    pub fn is_human(&self, m: &Match) -> bool {
+        self.eyes.is_some() && self.eyes == m.human()
     }
 }
 
@@ -164,10 +229,12 @@ pub fn update_camera(
     fixed: Res<Time<Fixed>>,
     tuning: Res<TuningRes>,
     mut feel_in: ResMut<Feel>,
-    player: Query<(&Interp, &Mover, &Gun, &PlayerAim, &Health), With<Player>>,
+    game: Res<MatchRes>,
+    track: Res<HumanTrack>,
+    mut view: ResMut<CameraView>,
     mut cams: Query<(&mut Transform, &mut Projection, &mut CameraFeel), (With<WorldCamera>, Without<ViewmodelRoot>)>,
     mut vm_proj: Query<&mut Projection, (With<ViewmodelCamera>, Without<WorldCamera>)>,
-    mut vm_root: Query<&mut Transform, (With<ViewmodelRoot>, Without<WorldCamera>)>,
+    mut vm_root: Query<(&mut Transform, &mut Visibility), (With<ViewmodelRoot>, Without<WorldCamera>)>,
     mut flash: Query<
         (&mut Visibility, &mut Transform),
         (With<MuzzleFlash>, Without<ViewmodelRoot>, Without<WorldCamera>),
@@ -175,15 +242,47 @@ pub fn update_camera(
     mut light: Query<&mut PointLight, With<MuzzleLight>>,
     real: Query<&crate::fpview::FpRig>,
 ) {
-    let Ok((interp, mover, gun, aim, health)) = player.single() else { return };
     let Ok((mut cam_t, mut proj, mut feel)) = cams.single_mut() else { return };
     let t = &tuning.0;
     let c = &t.camera;
     let dt = time.delta_secs().min(0.1);
     let alpha = fixed.overstep_fraction();
-    let m = &mover.0;
-    let g = &gun.0;
     let events = std::mem::take(&mut *feel_in);
+    let m = &game.0;
+    let target = view.target(m);
+    view.eyes = target;
+    let human_view = target.is_some() && target == m.human();
+    if let Ok((_, mut vis)) = vm_root.single_mut() {
+        let alive = target.and_then(|id| m.soldier(id)).is_some_and(|s| s.is_alive());
+        let want = if human_view && alive { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+    let Some(s) = target.and_then(|id| m.soldier(id)) else {
+        // Nobody to look through: the free camera.
+        *cam_t = Transform::from_translation(view.free.pos).with_rotation(view.free.rotation());
+        if let Projection::Perspective(p) = &mut *proj {
+            p.fov = world_fov(t, 0.0);
+        }
+        return;
+    };
+    let feet = s.feet_prev.lerp(s.mover.feet, alpha);
+    let dead = !s.is_alive();
+    if !human_view {
+        // Another soldier's eyes: its view, no feel.
+        let (eye_h, roll) = if dead { (0.35, 0.5) } else { (s.mover.eye, 0.0) };
+        let rot = view_rotation(s.aim.view_yaw(), s.aim.view_pitch(), roll);
+        *cam_t = Transform::from_translation(feet + Vec3::Y * eye_h).with_rotation(rot);
+        if let Projection::Perspective(p) = &mut *proj {
+            p.fov = world_fov(t, s.gun.ads);
+        }
+        keep_free_cam(&mut view.free, &cam_t, s.aim.view_yaw(), s.aim.view_pitch());
+        return;
+    }
+    let m = &s.mover;
+    let g = &s.gun;
+    let run_speed = game.0.classes()[s.class].movement.run_speed.max(0.1);
 
     // Springs and smoothed weights.
     if let Some(speed) = events.landed {
@@ -202,7 +301,7 @@ pub fn update_camera(
     feel.kick_up.step(t.weapon.kick_return, dt);
     let approach = |v: &mut f32, target: f32, rate: f32| *v += (target - *v) * (1.0 - (-rate * dt).exp());
     let walking = m.grounded && m.mode == MoveMode::Walk;
-    let bob_target = if walking { (m.speed() / t.movement.run_speed).min(1.4) } else { 0.0 };
+    let bob_target = if walking { (m.speed() / run_speed).min(1.4) } else { 0.0 };
     approach(&mut feel.bob_weight, bob_target, 10.0);
     approach(&mut feel.roll, if m.is_sliding() { c.slide_roll_deg.to_radians() } else { 0.0 }, 8.0);
     approach(&mut feel.sprint, if m.sprinting || m.is_mantling() { 1.0 } else { 0.0 }, 10.0);
@@ -212,17 +311,16 @@ pub fn update_camera(
     feel.flash = (feel.flash - dt).max(0.0);
 
     // The eye.
-    let feet = interp.lerp(alpha);
     let ads = g.ads;
     let bob_scale = feel.bob_weight * (1.0 + (c.ads_bob_scale - 1.0) * ads);
     let phase = m.step_phase * TAU;
     let bob = Vec2::new((phase).sin() * c.bob_side, (phase * 2.0).sin() * c.bob_height) * bob_scale;
-    let recoil = aim.recoil_prev.lerp(aim.aim.recoil, alpha);
-    let yaw = aim.aim.yaw - recoil.x;
-    let mut pitch = aim.aim.pitch + recoil.y + feel.punch.x;
+    let recoil = track.recoil_prev.lerp(s.aim.recoil, alpha);
+    let yaw = s.aim.yaw - recoil.x;
+    let mut pitch = s.aim.pitch + recoil.y + feel.punch.x;
     let mut roll = feel.roll + bob.x * 0.5;
     let mut eye_h = m.eye;
-    if health.is_dead() {
+    if dead {
         eye_h = 0.35;
         roll = 0.5;
         pitch = pitch.min(10.0);
@@ -230,6 +328,7 @@ pub fn update_camera(
     let rot = view_rotation(yaw, pitch, roll);
     let eye = feet + Vec3::Y * (eye_h + feel.dip.x) + rot * Vec3::new(bob.x, bob.y, 0.0);
     *cam_t = Transform::from_translation(eye).with_rotation(rot);
+    keep_free_cam(&mut view.free, &cam_t, yaw, pitch);
     if let Projection::Perspective(p) = &mut *proj {
         p.fov = world_fov(t, ads);
     }
@@ -240,7 +339,7 @@ pub fn update_camera(
     }
 
     // The rifle.
-    if let Ok(mut root) = vm_root.single_mut() {
+    if let Ok((mut root, _)) = vm_root.single_mut() {
         // The real rifle animates its own sprint, reload and kick; the
         // camera adds only the aim, a lighter kick, sway and bob.
         let fp = real.single().ok();
@@ -256,7 +355,7 @@ pub fn update_camera(
             pose.translation += Vec3::new(-0.02, -0.07, 0.03) * k;
             pose.rotation *= Quat::from_euler(EulerRot::YXZ, 0.2 * k, 0.35 * k, 0.5 * k);
         }
-        if health.is_dead() {
+        if dead {
             pose.translation.y -= 0.4;
         }
         let aim_damp = 1.0 - 0.6 * ads;
@@ -283,6 +382,57 @@ pub fn update_camera(
     }
 }
 
+/// The free camera takes over from the last view, a little above it.
+fn keep_free_cam(free: &mut FreeCam, cam: &Transform, yaw: f32, pitch: f32) {
+    *free = FreeCam { pos: cam.translation + Vec3::Y * 1.5, yaw, pitch: pitch.min(-10.0) };
+}
+
+/// Flies the free camera (WASD, Space and C up and down, Shift faster,
+/// the mouse to look) while it looks through nobody; F follows the next
+/// soldier alive, G goes back to flying.
+#[allow(clippy::too_many_arguments)]
+pub fn fly_camera(
+    time: Res<Time<Real>>,
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    motion: Res<AccumulatedMouseMotion>,
+    tuning: Res<TuningRes>,
+    game: Res<MatchRes>,
+    mut view: ResMut<CameraView>,
+    cursor: Query<&CursorOptions, With<PrimaryWindow>>,
+) {
+    if mode.scripted {
+        return;
+    }
+    let m = &game.0;
+    let spectating = m.human().is_none();
+    if spectating && keys.just_pressed(KeyCode::KeyF) {
+        let alive: Vec<SoldierId> = m.soldiers().iter().filter(|s| s.is_alive()).map(|s| s.id).collect();
+        let next = match view.follow {
+            Some(f) => alive.iter().copied().find(|id| id.0 > f.0).or(alive.first().copied()),
+            None => alive.first().copied(),
+        };
+        view.follow = next;
+    }
+    if keys.just_pressed(KeyCode::KeyG) {
+        view.follow = None;
+    }
+    if view.target(m).is_some() || !spectating {
+        return;
+    }
+    let dt = time.delta_secs().min(0.1);
+    if cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None) {
+        let k = tuning.0.input.degrees_per_count();
+        view.free.turn(Vec2::new(motion.delta.x * k, -motion.delta.y * k));
+    }
+    let axis = |pos: KeyCode, neg: KeyCode| f32::from(keys.pressed(pos)) - f32::from(keys.pressed(neg));
+    let rot = view.free.rotation();
+    let wish = rot * Vec3::new(axis(KeyCode::KeyD, KeyCode::KeyA), 0.0, -axis(KeyCode::KeyW, KeyCode::KeyS))
+        + Vec3::Y * axis(KeyCode::Space, KeyCode::KeyC);
+    let speed = if keys.pressed(KeyCode::ShiftLeft) { 60.0 } else { 18.0 };
+    view.free.pos += wish.normalize_or_zero() * speed * dt;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +454,16 @@ mod tests {
             s.step(50.0, 0.1);
         }
         assert!(s.x.abs() < 1e-3 && s.x.is_finite());
+    }
+
+    #[test]
+    fn the_free_camera_turns_like_a_mouse_view() {
+        let mut f = FreeCam { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 };
+        f.turn(Vec2::new(90.0, 0.0));
+        // Turned right by 90 degrees: looking along +X.
+        assert!((f.rotation() * Vec3::NEG_Z).abs_diff_eq(Vec3::X, 1e-5));
+        f.turn(Vec2::new(0.0, 200.0));
+        assert_eq!(f.pitch, 89.0);
     }
 
     #[test]

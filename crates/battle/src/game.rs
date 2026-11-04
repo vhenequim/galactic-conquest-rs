@@ -1,0 +1,575 @@
+//! The match in the app: one [`battle_sim::Match`] stepped in `FixedUpdate`
+//! with the bots' [`battle_ai::Brains`], the human's input from
+//! [`crate::player::PlayerIntent`], and every tick's events forwarded as
+//! [`SimEvent`] messages (effects, sound, the kill feed, the HUD).
+//!
+//! [`MatchFactory`] keeps what a match is made of (the map, its collision
+//! world, the classes and their rigs, the navigation, the command line's
+//! settings), so the end screen can restart and scripts can change the
+//! bots' difficulty. Nothing here decides gameplay: the match does.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use battle_ai::profile::{self, Profiles};
+use battle_ai::{AiSettings, Brains};
+use battle_nav::{NavConfig, NavMesh};
+use battle_scene::BattleScene;
+use battle_sim::classes::{ClassRig, ClassSpec};
+use battle_sim::events::{MatchEvent, Outcome};
+use battle_sim::setup::{HitboxMode, MatchConfig, MatchOverrides, MatchSetup};
+use battle_sim::soldier::Life;
+use battle_sim::tuning::SimTuning;
+use battle_sim::{
+    AgentNote, Agents, Difficulty, Match, MatchView, PostId, SceneWorld, SoldierId, SoldierInput, TeamId,
+};
+use bevy::prelude::*;
+
+use crate::audio::{Sound, SoundKind};
+use crate::hud::TuningStatus;
+use crate::level::MapData;
+use crate::player::{Feel, GodMode, PlayerIntent};
+
+/// The match being played.
+#[derive(Resource)]
+pub struct MatchRes(pub Match);
+
+/// The bots' brains of the match.
+#[derive(Resource)]
+pub struct BrainsRes(pub Brains);
+
+/// The map's navigation (shared with the brains).
+#[derive(Resource, Clone)]
+pub struct NavRes(pub Arc<NavMesh>);
+
+/// One event of the last fixed step.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct SimEvent(pub MatchEvent);
+
+/// A new match started (the end screen's restart): views and the HUD reset.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct MatchRestarted;
+
+/// How the app runs the match.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct GameFlags {
+    /// Bots think and spawn; off, they neither think nor spawn.
+    pub bots: bool,
+    /// No human: a free camera watches an all-bot match.
+    pub spectate: bool,
+    /// Bots spawn round-robin over every owned post with room, instead of
+    /// where their brains choose (the benchmark, so every soldier is on
+    /// the field even while the brains are stubs).
+    pub spread_spawns: bool,
+}
+
+impl Default for GameFlags {
+    fn default() -> Self {
+        GameFlags { bots: true, spectate: false, spread_spawns: false }
+    }
+}
+
+/// The current bot difficulty per team slot (scripts change it).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AiDifficulty(pub [Difficulty; 2]);
+
+/// A script ended the match without playing it out: the end screen shows
+/// this outcome and the match stops stepping.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct ForcedEnd(pub Option<Outcome>);
+
+impl ForcedEnd {
+    /// The match's own outcome, or the forced one.
+    pub fn outcome(&self, m: &Match) -> Option<Outcome> {
+        m.outcome().or(self.0)
+    }
+}
+
+/// Both teams' tickets over the match, for the end screen.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct TicketCurve {
+    /// Seconds into the match and tickets per team slot.
+    pub samples: Vec<(f32, [u32; 2])>,
+}
+
+/// Seconds between ticket samples.
+pub const TICKET_SAMPLE: f32 = 5.0;
+
+/// What the app keeps of the human between fixed steps: the recoil before
+/// the last step (the camera interpolates it) and what tells footsteps
+/// and landings.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct HumanTrack {
+    pub recoil_prev: Vec2,
+    pub grounded: bool,
+    pub vertical_speed: f32,
+    pub step_phase: f32,
+}
+
+/// Changes to the match asked for by the HUD and scripts, applied in
+/// `Update`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GameCommand {
+    /// A new match with the same settings and the next seed.
+    Restart,
+    Difficulty(TeamId, Difficulty),
+}
+
+/// Pending [`GameCommand`]s.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct GameCommands(pub Vec<GameCommand>);
+
+/// Everything a match is made of, to build it again.
+#[derive(Resource, Clone)]
+pub struct MatchFactory {
+    pub scene: Arc<BattleScene>,
+    pub world: Arc<SceneWorld>,
+    pub nav: Arc<NavMesh>,
+    pub tuning: SimTuning,
+    /// Each team slot's rig, when its class loaded.
+    pub rigs: [Option<Arc<ClassRig>>; 2],
+    pub overrides: MatchOverrides,
+    /// A human plays (on the Empire's side).
+    pub human: bool,
+    pub config: MatchConfig,
+}
+
+impl MatchFactory {
+    /// The factory of a map's match: the classes' rigs from the map's
+    /// soldier assets, the navigation loaded from `out/nav` or built.
+    pub fn new(
+        data: &MapData,
+        tuning: SimTuning,
+        overrides: MatchOverrides,
+        human: bool,
+        tick_hz: u32,
+    ) -> MatchFactory {
+        let setup = MatchSetup::from_scene(&data.scene, &overrides, human).ok();
+        let rigs = std::array::from_fn(|slot| {
+            let class = &setup.as_ref()?.teams[slot].class;
+            let asset = data.class_asset(class)?;
+            Some(Arc::new(ClassRig { rig: asset.rig.clone(), hitboxes: asset.hitboxes.clone() }))
+        });
+        let t = std::time::Instant::now();
+        let cfg = NavConfig::from_movement(&tuning.movement);
+        let nav = Arc::new(NavMesh::load_or_build(&data.scene, &data.world, &cfg, Some(&PathBuf::from("out/nav"))));
+        info!("navigation ready in {:.0} ms: {:?}", t.elapsed().as_secs_f64() * 1000.0, nav.report());
+        let threads = std::thread::available_parallelism().map_or(0, |n| (n.get() / 2).min(4));
+        let rigged = rigs.iter().all(Option::is_some);
+        let config = MatchConfig {
+            tick_hz: tick_hz.clamp(10, 1000),
+            threads,
+            hitboxes: if rigged { HitboxMode::Rig } else { HitboxMode::Mannequin },
+            ..Default::default()
+        };
+        MatchFactory {
+            scene: data.scene.clone(),
+            world: data.world.clone(),
+            nav,
+            tuning,
+            rigs,
+            overrides,
+            human,
+            config,
+        }
+    }
+
+    /// A fresh match and its brains.
+    pub fn build(&self) -> Result<(Match, Brains), String> {
+        let setup = MatchSetup::from_scene(&self.scene, &self.overrides, self.human).map_err(|e| e.to_string())?;
+        let classes = (0..2)
+            .map(|slot| {
+                let class = &setup.teams[slot].class;
+                ClassSpec::new(class, &self.tuning, self.scene.unit(class), self.rigs[slot].clone())
+            })
+            .collect();
+        let settings = AiSettings::from_setup(&setup);
+        let m = Match::new(
+            self.scene.clone(),
+            self.world.clone(),
+            self.tuning.clone(),
+            setup,
+            self.config.clone(),
+            classes,
+        );
+        let brains = Brains::new(&m.view(), self.nav.clone(), settings);
+        Ok((m, brains))
+    }
+
+    /// New brains for a running match with these difficulties.
+    pub fn brains(&self, m: &Match, difficulty: [Difficulty; 2]) -> Brains {
+        let settings = AiSettings { difficulty, ..AiSettings::from_setup(m.setup()) };
+        Brains::new(&m.view(), self.nav.clone(), settings)
+    }
+}
+
+/// The match's agents as the app runs them: the brains, or nothing when
+/// bots are off.
+pub struct AppAgents<'a> {
+    pub brains: &'a mut Brains,
+    pub bots: bool,
+    pub spread: bool,
+}
+
+impl Agents for AppAgents<'_> {
+    fn think(&mut self, view: &MatchView<'_>, inputs: &mut [SoldierInput]) {
+        if self.bots {
+            self.brains.think(view, inputs);
+        }
+    }
+
+    fn spawn_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+        if !self.bots {
+            return None;
+        }
+        if self.spread {
+            return spread_choice(view, soldier);
+        }
+        self.brains.spawn_choice(view, soldier)
+    }
+
+    fn drain_notes(&mut self, out: &mut Vec<AgentNote>) {
+        self.brains.drain_notes(out);
+    }
+}
+
+/// A post the soldier's team can spawn at, taken in turn by soldier and
+/// second so a full post passes the soldier on to the next.
+pub fn spread_choice(view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+    let team = view.roster().find(|r| r.id == soldier)?.team;
+    let c = view.conquest();
+    let posts: Vec<PostId> = c.owned_by(team).filter(|&p| c.can_spawn(team, p)).collect();
+    if posts.is_empty() {
+        return None;
+    }
+    let second = (view.time() as usize).wrapping_add(usize::from(soldier.0));
+    Some(posts[second % posts.len()])
+}
+
+/// The display name of a side key.
+pub fn side_name(side: &str) -> String {
+    match side.to_ascii_lowercase().as_str() {
+        "imp" => "Empire".into(),
+        "all" => "Rebels".into(),
+        "rep" => "Republic".into(),
+        "cis" => "CIS".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// A team's display name in a match.
+pub fn team_name(m: &Match, team: TeamId) -> String {
+    side_name(&m.setup().team(team).side)
+}
+
+/// A soldier by `me` (the human), id number or name (any case).
+pub fn find_soldier(m: &Match, who: &str) -> Option<SoldierId> {
+    if who.eq_ignore_ascii_case("me") {
+        return m.human();
+    }
+    if let Ok(n) = who.parse::<u16>() {
+        return m.soldier(SoldierId(n)).map(|s| s.id);
+    }
+    m.soldiers().iter().find(|s| s.name.eq_ignore_ascii_case(who)).map(|s| s.id)
+}
+
+/// A post by name (`cp3`) or its 1-based number on the spawn screen.
+pub fn find_post(scene: &BattleScene, who: &str) -> Option<PostId> {
+    if let Some(i) = scene.command_posts.iter().position(|cp| cp.name.eq_ignore_ascii_case(who)) {
+        return Some(PostId(i as u8));
+    }
+    let n = who.parse::<usize>().ok()?;
+    (1..=scene.command_posts.len()).contains(&n).then(|| PostId((n - 1) as u8))
+}
+
+/// A team by side key (`imp`), team number or display name.
+pub fn find_team(setup: &MatchSetup, who: &str) -> Option<TeamId> {
+    setup
+        .teams
+        .iter()
+        .find(|t| {
+            t.side.eq_ignore_ascii_case(who)
+                || t.team.0.to_string() == who
+                || t.name.eq_ignore_ascii_case(who)
+                || side_name(&t.side).eq_ignore_ascii_case(who)
+        })
+        .map(|t| t.team)
+}
+
+/// One fixed step: the human's input, god mode, the match with the
+/// brains, the events out as messages, the human's footsteps and landings.
+#[allow(clippy::too_many_arguments)]
+pub fn step_match(
+    mut game: ResMut<MatchRes>,
+    mut brains: ResMut<BrainsRes>,
+    flags: Res<GameFlags>,
+    god: Res<GodMode>,
+    forced: Res<ForcedEnd>,
+    mut intent: ResMut<PlayerIntent>,
+    mut track: ResMut<HumanTrack>,
+    mut feel: ResMut<Feel>,
+    mut out: MessageWriter<SimEvent>,
+    mut sounds: MessageWriter<Sound>,
+) {
+    if forced.0.is_some() {
+        return;
+    }
+    let m = &mut game.0;
+    let human = m.human();
+    if let Some(me) = human {
+        let input = intent.take_input();
+        m.set_input(me, input);
+        if god.0
+            && let Some(s) = m.debug_soldier_mut(me)
+            && s.is_alive()
+        {
+            s.health = s.max_health;
+        }
+        if let Some(s) = m.soldier(me) {
+            track.recoil_prev = s.aim.recoil;
+        }
+    }
+    let mut agents = AppAgents { brains: &mut brains.0, bots: flags.bots, spread: flags.spread_spawns };
+    for e in m.step(&mut agents) {
+        if let MatchEvent::Shot { soldier, .. } = e
+            && Some(*soldier) == human
+        {
+            feel.shots += 1;
+        }
+        out.write(SimEvent(e.clone()));
+    }
+    // Footsteps and landings of the human, from its controller.
+    let Some(s) = human.and_then(|me| m.soldier(me)) else { return };
+    let mv = &s.mover;
+    if s.is_alive() {
+        if mv.grounded && !track.grounded && track.vertical_speed < -1.0 {
+            let speed = -track.vertical_speed;
+            feel.landed = Some(feel.landed.map_or(speed, |v: f32| v.max(speed)));
+            if speed > 4.0 {
+                sounds.write(Sound { kind: SoundKind::Land, volume: (speed / 10.0).min(1.0) });
+            }
+        }
+        if mv.grounded && (track.step_phase * 2.0).floor() != (mv.step_phase * 2.0).floor() && mv.speed() > 0.5 {
+            let run = m.classes()[s.class].movement.run_speed.max(0.1);
+            let v = (mv.speed() / run).clamp(0.3, 1.2);
+            sounds.write(Sound { kind: SoundKind::Footstep, volume: 0.5 * v });
+        }
+    }
+    track.grounded = mv.grounded;
+    track.vertical_speed = mv.velocity.y;
+    track.step_phase = mv.step_phase;
+}
+
+/// Samples both teams' tickets every [`TICKET_SAMPLE`] seconds and at the end.
+pub fn sample_tickets(game: Res<MatchRes>, forced: Res<ForcedEnd>, mut curve: ResMut<TicketCurve>) {
+    let m = &game.0;
+    let t = m.time();
+    let over = forced.outcome(m).is_some();
+    let push = match curve.samples.last() {
+        None => true,
+        Some(&(at, _)) => t - at >= TICKET_SAMPLE - 1e-4 || (over && at < t),
+    };
+    if push {
+        curve.samples.push((t, m.conquest().tickets));
+    }
+}
+
+/// Applies restarts and difficulty changes.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_game_commands(
+    mut commands: ResMut<GameCommands>,
+    mut factory: ResMut<MatchFactory>,
+    mut game: ResMut<MatchRes>,
+    mut brains: ResMut<BrainsRes>,
+    mut ai: ResMut<AiDifficulty>,
+    mut forced: ResMut<ForcedEnd>,
+    mut curve: ResMut<TicketCurve>,
+    mut track: ResMut<HumanTrack>,
+    mut status: ResMut<TuningStatus>,
+    mut restarted: MessageWriter<MatchRestarted>,
+) {
+    for c in std::mem::take(&mut commands.0) {
+        match c {
+            GameCommand::Restart => {
+                factory.overrides.seed = Some(game.0.setup().seed.wrapping_add(1));
+                match factory.build() {
+                    Ok((m, b)) => {
+                        info!("new match, seed {}", m.setup().seed);
+                        game.0 = m;
+                        brains.0 = b;
+                        if ai.0 != [game.0.setup().teams[0].difficulty, game.0.setup().teams[1].difficulty] {
+                            brains.0 = factory.brains(&game.0, ai.0);
+                        }
+                        forced.0 = None;
+                        *curve = TicketCurve::default();
+                        *track = HumanTrack::default();
+                        restarted.write(MatchRestarted);
+                    }
+                    Err(e) => status.error = Some(format!("restart: {e}")),
+                }
+            }
+            GameCommand::Difficulty(team, level) => {
+                ai.0[team.slot()] = level;
+                let side = game.0.setup().team(team).side.clone();
+                factory.overrides.difficulty.sides.insert(side, level);
+                brains.0 = factory.brains(&game.0, ai.0);
+                status.notice = Some((format!("{} bots: {level}", team_name(&game.0, team)), 0.0));
+            }
+        }
+    }
+}
+
+/// Where the difficulty profiles come from, for hot reload.
+#[derive(Resource, Debug, Clone)]
+pub struct ProfileWatch {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+    pub timer: f32,
+}
+
+impl Default for ProfileWatch {
+    fn default() -> Self {
+        let path = profile::default_path();
+        let modified = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+        ProfileWatch { path, modified, timer: 0.0 }
+    }
+}
+
+/// Reloads `difficulty.ron` when it changes; a bad file keeps the last
+/// good profiles and shows the error.
+pub fn watch_profiles(
+    time: Res<Time<Real>>,
+    mut watch: ResMut<ProfileWatch>,
+    mut brains: ResMut<BrainsRes>,
+    mut status: ResMut<TuningStatus>,
+) {
+    watch.timer += time.delta_secs();
+    if watch.timer < 0.25 {
+        return;
+    }
+    watch.timer = 0.0;
+    let modified = std::fs::metadata(&watch.path).ok().and_then(|m| m.modified().ok());
+    if modified.is_none() || modified == watch.modified {
+        return;
+    }
+    watch.modified = modified;
+    match Profiles::load(&watch.path) {
+        Ok(p) => {
+            info!("bot profiles reloaded from {}", watch.path.display());
+            brains.0.set_profiles(p);
+            status.notice = Some(("difficulty reloaded".into(), 0.0));
+        }
+        Err(e) => {
+            warn!("{e}");
+            status.error = Some(format!("difficulty: {e}"));
+        }
+    }
+}
+
+/// Requests a spawn for a waiting human at the first post it can use (the
+/// benchmark, which has nobody to press a key).
+pub fn auto_spawn(mut game: ResMut<MatchRes>) {
+    let m = &mut game.0;
+    let Some(me) = m.human() else { return };
+    let Some(s) = m.soldier(me) else { return };
+    if !matches!(s.life, Life::Waiting { choice: None, .. }) {
+        return;
+    }
+    let team = s.team;
+    let post = m.conquest().owned_by(team).find(|&p| m.conquest().can_spawn(team, p));
+    if let Some(p) = post {
+        let _ = m.request_spawn(me, p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::ecs::message::Messages;
+    use bevy::time::TimeUpdateStrategy;
+
+    use super::*;
+
+    fn factory(human: bool) -> MatchFactory {
+        let data = MapData::synthetic(battle_scene::test_arena());
+        MatchFactory::new(&data, SimTuning::default(), MatchOverrides::default(), human, 120)
+    }
+
+    #[test]
+    fn names_of_soldiers_posts_and_teams() {
+        let (m, _) = factory(true).build().unwrap();
+        assert_eq!(find_soldier(&m, "me"), Some(SoldierId(0)));
+        assert_eq!(find_soldier(&m, "3"), Some(SoldierId(3)));
+        assert_eq!(find_soldier(&m, "all-02"), Some(SoldierId(9)));
+        assert_eq!(find_soldier(&m, "nobody"), None);
+        assert_eq!(find_post(m.scene(), "CP2"), Some(PostId(1)));
+        assert_eq!(find_post(m.scene(), "1"), Some(PostId(0)));
+        assert_eq!(find_post(m.scene(), "3"), None);
+        assert_eq!(find_team(m.setup(), "imp"), Some(TeamId::ONE));
+        assert_eq!(find_team(m.setup(), "2"), Some(TeamId::TWO));
+        assert_eq!(find_team(m.setup(), "rebels"), Some(TeamId::TWO));
+        assert_eq!(team_name(&m, TeamId::ONE), "Empire");
+    }
+
+    /// The fixed step in an app without a window: the human spawns where
+    /// it asked and walks, bots spawn, events arrive as messages; with bots
+    /// off nobody else spawns.
+    #[test]
+    fn the_app_steps_the_match() {
+        let run = |bots: bool| {
+            let f = factory(true);
+            let (m, b) = f.build().unwrap();
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+                .insert_resource(Time::<Fixed>::from_hz(120.0))
+                .insert_resource(MatchRes(m))
+                .insert_resource(BrainsRes(b))
+                .insert_resource(GameFlags { bots, ..Default::default() })
+                .init_resource::<GodMode>()
+                .init_resource::<ForcedEnd>()
+                .init_resource::<PlayerIntent>()
+                .init_resource::<HumanTrack>()
+                .init_resource::<Feel>()
+                .add_message::<SimEvent>()
+                .add_message::<Sound>()
+                .add_systems(FixedUpdate, step_match);
+            let me = app.world().resource::<MatchRes>().0.human().unwrap();
+            app.world_mut().resource_mut::<MatchRes>().0.request_spawn(me, PostId(0)).unwrap();
+            app.world_mut().resource_mut::<PlayerIntent>().wish = Vec2::Y;
+            let mut spawned = 0;
+            for _ in 0..(4 * 60) {
+                app.update();
+                let events = app.world().resource::<Messages<SimEvent>>();
+                spawned +=
+                    events.iter_current_update_messages().filter(|e| matches!(e.0, MatchEvent::Spawned { .. })).count();
+            }
+            let m = &app.world().resource::<MatchRes>().0;
+            let s = m.soldier(me).unwrap();
+            let post = Vec3::new(-20.0, 0.0, -20.0);
+            assert!(s.is_alive());
+            assert!(s.mover.feet.distance(post) > 8.0, "the human walked: {}", s.mover.feet);
+            (spawned, m.soldiers().iter().filter(|s| s.is_alive()).count())
+        };
+        let (events, alive) = run(true);
+        assert!(alive >= 8 && events == alive, "{events} spawn events, {alive} alive");
+        assert_eq!(run(false), (1, 1), "only the human");
+    }
+
+    #[test]
+    fn spread_spawns_put_everyone_on_the_field() {
+        let f = factory(false);
+        let (mut m, mut b) = f.build().unwrap();
+        let mut agents = AppAgents { brains: &mut b, bots: true, spread: true };
+        for _ in 0..(5 * 120) {
+            m.step(&mut agents);
+        }
+        // One post per team with four spawn points: four stand at each, and
+        // the others keep asking.
+        let alive: Vec<_> = m.soldiers().iter().filter(|s| s.is_alive()).collect();
+        assert_eq!(alive.len(), 8);
+        assert_eq!(alive.iter().filter(|s| s.team == TeamId::ONE).count(), 4);
+    }
+}

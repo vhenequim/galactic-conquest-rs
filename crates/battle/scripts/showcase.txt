@@ -1,18 +1,23 @@
-# Gunplay showcase: hip fire, ADS, an uncompensated and a compensated
-# burst, a kill, the damage indicator, a slide, the debug overlay.
+# Gunplay showcase in the test arena: hip fire and ADS at the rebels
+# standing at cp2, an uncompensated and a compensated burst into the long
+# wall, a slide, the debug overlay.
 # Run from the repository root:
 #   cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
-# Times are simulation seconds; screenshots go to out/battle/.
+# Times are simulation seconds; screenshots go to out/battle/. The S1
+# dummies are gone: the targets are the match's rebel mannequins (bots
+# stand at cp2 until the AI moves them). Shots, bolts and hits come from
+# the match's weapons.
 
-# Hip fire at the standing dummy 15 m ahead (its chest).
-0.00  tp      0 0 20 0 0
-0.00  lookat  0 -2.4
+0.00  spawn   cp1
+0.00  god     on
+
+# Hip fire at the rebels at cp2, about 15 m away.
+0.20  tp      6 0 0 242 -3
 0.50  fire    on
 0.69  shot    out/battle/hip_fire.png
 0.70  fire    off
 
-# Aimed down sights at its head.
-1.20  lookat  0 -0.4
+# Aimed down sights.
 1.20  ads     on
 1.60  shot    out/battle/ads.png
 1.70  fire    on
@@ -20,9 +25,9 @@
 2.00  fire    off
 2.00  ads     off
 
-# A 2 s hip burst at the backstop 30 m away, not compensated: the view
+# A 2 s hip burst at the long wall 10 m away, not compensated: the view
 # climbs and sways, the crosshair blooms, the scorch marks show the pattern.
-2.60  tp      30 0 -150 0 0
+2.60  tp      -8 0 10 180 0
 3.00  shot    out/battle/burst_before.png
 3.00  fire    on
 4.01  shot    out/battle/burst_streak.png
@@ -31,7 +36,7 @@
 5.80  shot    out/battle/burst_recovered.png
 
 # The same aimed, pulling down against the climb.
-6.20  tp      40 0 -150 0 0
+6.20  tp      6 0 10 180 0
 6.20  ads     on
 6.60  fire    on
 6.60  look    0 -3.5 1.33
@@ -41,28 +46,14 @@
 8.60  ads     off
 9.40  shot    out/battle/compensated_recovered.png
 
-# Back at the first dummy (40 HP left): one shot kills it.
-10.00 tp      0 0 20 0 -2.4
-10.50 fire    on
-10.60 fire    off
-10.60 shot    out/battle/kill.png
-11.00 shot    out/battle/kill_fall.png
-
-# Next to the dummy that shoots back, facing away: its bolts hit and the
-# indicator points at it.
-11.50 tp      20 0 -10 60 0
-11.50 debug   on
-11.75 shot    out/battle/damage_indicator.png
-12.50 lookat  -32.5 0
-13.08 shot    out/battle/enemy_bolt.png
-
-# A slide from a sprint.
-16.00 tp      -30 0 30 0 0
-16.10 move    1 0
-16.10 sprint  on
-17.00 crouch  on
-17.25 shot    out/battle/slide.png
-17.90 crouch  off
-17.90 sprint  off
-17.90 move    0 0
-18.20 quit
+# A slide from a sprint, with the debug overlay.
+10.00 debug   on
+10.00 tp      -25 0 -5 270 0
+10.10 move    1 0
+10.10 sprint  on
+11.00 crouch  on
+11.25 shot    out/battle/slide.png
+11.90 crouch  off
+11.90 sprint  off
+11.90 move    0 0
+12.20 quit

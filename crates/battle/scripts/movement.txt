@@ -1,48 +1,55 @@
-# Movement through the arena with avian's collision: stairs, the ramp,
-# a vault onto the 1.3 m block, a jump and mantle onto the 2.6 m wall,
-# the corridor's crawl space. The debug overlay shows the state and feet.
+# Movement through the test arena on the match's collision world: up the
+# ramp to the platform, a vault onto the crate, a jump and mantle onto the
+# 2 m platform and onto the 3 m block, a slide. The debug overlay shows
+# the state and the feet.
 #   cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
+# (S1's arena had stairs and a crawl space; the S2 arena is battle-scene's
+# synthetic map, the lab's, which has neither.)
 
-0.00  debug   on
+0.00  spawn   cp1
+0.00  god     on
+0.10  debug   on
 
-# Stairs (0.25 m steps) up to the 2.5 m platform.
-0.00  tp      12 0 0 -90 -10
-0.20  move    1 0
-1.60  move    0 0
-1.80  shot    out/battle/move_stairs.png
+# Up the 15 degree ramp onto the 2 m platform.
+0.20  tp      12 0 3 0 -10
+0.40  move    1 0
+2.40  move    0 0
+2.60  shot    out/battle/move_ramp.png
 
-# Down the 20 degree ramp and back up.
-2.00  tp      22 0 14 0 -10
-2.20  move    1 0
-3.80  move    0 0
-4.00  shot    out/battle/move_ramp.png
+# Walk up to the 1 m crate and vault onto it (jump pressed at the crate).
+2.80  tp      5 0 8.6 0 -20
+3.00  walk    on
+3.00  move    1 0
+3.80  press   jump
+3.85  move    0 0
+3.85  walk    off
+3.90  shot    out/battle/move_vault.png
+4.50  shot    out/battle/move_on_crate.png
 
-# Walk up to the 1.3 m block and vault onto it (jump pressed at the wall).
-4.20  tp      -14 0 11.5 0 -20
-4.40  walk    on
-4.40  move    1 0
-4.98  press   jump
-5.00  move    0 0
-5.00  walk    off
-5.08  shot    out/battle/move_vault.png
-5.60  shot    out/battle/move_on_block.png
+# Jump and mantle onto the platform from its west side.
+4.70  tp      6.4 0 -12 270 -15
+4.90  move    1 0
+5.00  jump    on
+5.30  shot    out/battle/move_mantle.png
+5.60  jump    off
+5.70  move    0 0
+6.00  shot    out/battle/move_on_platform.png
 
-# Jump and mantle onto the 2.6 m wall.
-5.80  tp      -14 0 4 0 -20
-6.00  move    1 0
-6.10  jump    on
-6.50  shot    out/battle/move_mantle.png
-6.80  jump    off
-6.80  move    0 0
-7.20  shot    out/battle/move_on_wall.png
+# Jump and mantle onto the 3 m block.
+6.20  tp      -5.2 0 0 90 -15
+6.40  move    1 0
+6.50  jump    on
+7.30  jump    off
+7.40  move    0 0
+7.60  shot    out/battle/move_on_block.png
 
-# The corridor: standing stops at the crawl space, crouching gets through.
-7.40  tp      -19.8 0 -3 0 0
-7.60  move    1 0
-9.80  shot    out/battle/move_crawl_blocked.png
-9.80  crouch  on
-11.20 shot    out/battle/move_crawl.png
-12.00 crouch  off
-12.20 move    0 0
-12.40 shot    out/battle/move_corridor_out.png
-12.50 quit
+# A slide from a sprint, along the long wall.
+7.80  tp      -14 0 16 270 0
+7.90  move    1 0
+7.90  sprint  on
+8.80  crouch  on
+9.00  shot    out/battle/move_slide.png
+9.60  crouch  off
+9.60  sprint  off
+9.60  move    0 0
+9.80  quit

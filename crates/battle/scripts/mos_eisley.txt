@@ -1,13 +1,16 @@
 # A tour of Mos Eisley (tat2g_con) and the gunplay on it: the spawn view,
 # a street, the stairs up to a roof, the docking bay, the cantina door,
-# then hip fire and ADS at a rebel guard 21 m away, a hit marker, a kill
-# and the death clip, and bolts seen from the side with their scorch marks.
+# hip fire and ADS down a street, the rebels at cp3 under fire, bolts seen
+# from the side and their scorch marks. (S1 shot a placeholder guard down
+# the street; S2's rebels are the match's bots, standing at their posts
+# until the AI moves them.)
 # Run from the repository root (needs the install):
 #   cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
 # Positions are scene space (metres, see the battle-scene docs); yaw 0
 # looks along -Z. Screenshots go to out/battle/.
 
-# The player takes no lasting damage during the tour.
+# The player spawns at cp1 and takes no lasting damage during the tour.
+0.00  spawn   cp1
 0.00  god     on
 
 # The Empire spawn at cp1, then a run down the street ahead.
@@ -35,15 +38,12 @@
 5.50  tp      2 0 57.5 270 0
 5.80  shot    out/battle/me_cantina_door.png
 
-# Back at the spawn: the rebel guard 21 m down the street. Hip fire at
-# his chest...
+# Back near the spawn: hip fire down the street...
 6.00  tp      131.8 0 49.3 185.9 -1.4
 6.50  fire    on
 6.52  shot    out/battle/me_hip_fire.png
 6.70  fire    off
-6.75  shot    out/battle/me_hit_marker.png
-# ...then aimed at his chest, pulling down against the climb, until he
-# falls.
+# ...then aimed, pulling down against the climb.
 7.20  ads     on
 7.60  shot    out/battle/me_ads.png
 7.70  fire    on
@@ -51,8 +51,15 @@
 7.95  shot    out/battle/me_ads_fire.png
 8.62  fire    off
 8.62  ads     off
-8.66  shot    out/battle/me_kill.png
-9.60  shot    out/battle/me_death.png
+
+# The rebels at cp3, inside the cantina: aimed fire at them.
+8.80  tp      39.3 0.6 73 150 -3
+9.20  shot    out/battle/me_rebels.png
+9.30  ads     on
+9.60  fire    on
+9.95  shot    out/battle/me_rebels_fire.png
+10.00 fire    off
+10.00 ads     off
 
 # A bolt down the street, seen from the side: one shot over the guard's
 # head in slow motion (1/50 of the time per frame), a turn while it flies.

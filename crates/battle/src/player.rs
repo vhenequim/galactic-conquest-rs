@@ -1,68 +1,31 @@
-//! The player: input (raw mouse and keyboard, or a script), the fixed-step
-//! simulation of the controller and the rifle, health, regeneration and
-//! respawn.
+//! The human player's input: raw mouse and keyboard, or a script, into
+//! [`PlayerIntent`], which becomes the match's [`SoldierInput`] every
+//! fixed step ([`PlayerIntent::take_input`]).
 //!
-//! Mouse look is applied every rendered frame for the lowest latency;
-//! movement and the rifle step at the fixed rate and read the current
-//! view. Presses (jump, crouch, reload) are latched until a fixed step
-//! consumes them, so none is lost or doubled at any frame rate.
+//! Mouse look goes straight into the match every rendered frame
+//! ([`battle_sim::Match::look`]) for the lowest latency; movement and the
+//! rifle step at the fixed rate and read the current view. Presses (jump,
+//! crouch, reload) are latched until a fixed step consumes them, so none
+//! is lost or doubled at any frame rate.
 
-use avian3d::character_controller::move_and_slide::MoveAndSlide;
-use avian3d::prelude::SpatialQuery;
+use battle_sim::events::{MatchEvent, Outcome};
+use battle_sim::hitbox::Zone;
+use battle_sim::movement::MoveState;
+use battle_sim::soldier::Life;
+use battle_sim::weapon::Aim;
+use battle_sim::{Match, SoldierId, SoldierInput};
+use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, PrimaryWindow};
 
 use crate::TuningRes;
-use crate::audio::{Sound, SoundKind};
-use crate::camera::{view_rotation, world_fov};
-use crate::combat::{BoltDamage, BoltLook, FireBolt, FollowInterp, Health, Interp, Target};
-use crate::hitbox::mannequin;
-use crate::movement::{MoveInput, MoveState};
-use crate::physics::AvianWorld;
+use crate::aidebug::AiDebugView;
+use crate::camera::{CameraView, world_fov};
+use crate::game::{
+    ForcedEnd, GameCommand, GameCommands, GameFlags, HumanTrack, MatchRes, SimEvent, find_post, find_soldier, find_team,
+};
 use crate::script::{Action, Button, Press, ScriptRunner};
-use crate::viewmodel::{carry_over, muzzle_in_view};
-use crate::weapon::{Aim, WeaponInput, WeaponState};
-
-/// The player's team (bolts never hit their own team).
-pub const PLAYER_TEAM: u8 = 1;
-
-/// Marks the player entity.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct Player;
-
-/// The character controller's state.
-#[derive(Component, Debug, Clone)]
-pub struct Mover(pub MoveState);
-
-/// The rifle's state.
-#[derive(Component, Debug, Clone)]
-pub struct Gun(pub WeaponState);
-
-/// The view, and the recoil before the last fixed step (for interpolation).
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct PlayerAim {
-    pub aim: Aim,
-    pub recoil_prev: Vec2,
-}
-
-/// Seconds until respawn while dead.
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct Respawn(pub f32);
-
-/// Where the player starts and respawns.
-#[derive(Resource, Debug, Clone, Copy)]
-pub struct PlayerSpawn {
-    pub feet: Vec3,
-    /// Degrees; 0 looks along -Z.
-    pub yaw: f32,
-}
-
-impl Default for PlayerSpawn {
-    fn default() -> Self {
-        PlayerSpawn { feet: Vec3::ZERO, yaw: 0.0 }
-    }
-}
 
 /// What the player wants, from the keyboard and mouse or a script.
 #[derive(Resource, Debug, Clone, Default)]
@@ -79,7 +42,25 @@ pub struct PlayerIntent {
     pub jump_pressed: bool,
     pub crouch_pressed: bool,
     pub reload_pressed: bool,
-    pub respawn_pressed: bool,
+}
+
+impl PlayerIntent {
+    /// The input of one fixed step; the latched presses are used up.
+    pub fn take_input(&mut self) -> SoldierInput {
+        SoldierInput {
+            wish: self.wish.clamp_length_max(1.0),
+            look: Vec2::ZERO,
+            jump_pressed: std::mem::take(&mut self.jump_pressed),
+            jump_held: self.jump_held,
+            crouch: self.crouch,
+            crouch_pressed: std::mem::take(&mut self.crouch_pressed),
+            sprint: self.sprint,
+            walk: self.walk,
+            fire: self.fire,
+            ads: self.ads,
+            reload_pressed: std::mem::take(&mut self.reload_pressed),
+        }
+    }
 }
 
 /// What the fixed steps did since the last frame, for the camera's feel.
@@ -120,6 +101,10 @@ pub struct DebugOverlay(pub bool);
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct GodMode(pub bool);
 
+/// The scoreboard is held open (Tab).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct ShowScores(pub bool);
+
 /// A running script and its clock (simulation seconds).
 #[derive(Resource, Debug, Clone)]
 pub struct ScriptState {
@@ -132,27 +117,23 @@ pub struct ScriptState {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ShotRequests(pub Vec<std::path::PathBuf>);
 
-/// Spawns the player at the spawn point.
-pub fn spawn_player(mut commands: Commands, tuning: Res<TuningRes>, spawn: Res<PlayerSpawn>) {
-    let t = &tuning.0;
-    let aim = Aim { yaw: spawn.yaw, pitch: 0.0, recoil: Vec2::ZERO };
-    commands.spawn((
-        Player,
-        Name::new("player"),
-        Mover(MoveState::new(spawn.feet, &t.movement)),
-        Gun(WeaponState::new(&t.weapon, 1)),
-        PlayerAim { aim, recoil_prev: Vec2::ZERO },
-        Interp::at(spawn.feet),
-        Target { team: PLAYER_TEAM, hitboxes: Vec::new() },
-        Health::new(t.player.health),
-        Transform::from_translation(spawn.feet),
-        FollowInterp,
-    ));
+/// True while a screen that needs the mouse is up: the spawn screen (the
+/// human waits to spawn) or the end screen.
+pub fn menu_open(m: &Match, forced: &ForcedEnd) -> bool {
+    let waiting = m.human().and_then(|me| m.soldier(me)).is_some_and(|s| matches!(s.life, Life::Waiting { .. }));
+    waiting || forced.outcome(m).is_some()
+}
+
+/// The human, when the camera looks through its eyes and it is alive.
+pub fn controlled(m: &Match, view: &CameraView) -> Option<SoldierId> {
+    let me = m.human()?;
+    (view.follow.is_none_or(|f| f == me) && m.soldier(me)?.is_alive()).then_some(me)
 }
 
 /// Keyboard and mouse into [`PlayerIntent`]; mouse look straight into the
-/// aim. Esc frees the cursor, a click captures it, F3 toggles the debug
-/// overlay, F7 v-sync, K respawns.
+/// match. Esc frees the cursor, a click captures it, F3 toggles the debug
+/// overlay, F4 the AI debug view, F7 v-sync, Tab holds the scoreboard.
+/// While the spawn or end screen is up the cursor is free for clicking.
 #[allow(clippy::too_many_arguments)]
 pub fn read_input(
     mode: Res<InputMode>,
@@ -162,17 +143,24 @@ pub fn read_input(
     mut tuning: ResMut<TuningRes>,
     mut intent: ResMut<PlayerIntent>,
     mut feel: ResMut<Feel>,
-    mut overlay: ResMut<DebugOverlay>,
+    mut toggles: Toggles,
+    mut game: ResMut<MatchRes>,
+    view: Res<CameraView>,
+    forced: Res<ForcedEnd>,
     mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    mut player: Query<(&mut PlayerAim, &Gun), With<Player>>,
+    mut was_menu: Local<bool>,
 ) {
     if keys.just_pressed(KeyCode::F3) {
-        overlay.0 = !overlay.0;
+        toggles.overlay.0 = !toggles.overlay.0;
+    }
+    if keys.just_pressed(KeyCode::F4) {
+        toggles.ai.on = !toggles.ai.on;
     }
     if keys.just_pressed(KeyCode::F7) {
         let v = !tuning.0.input.vsync;
         tuning.0.input.vsync = v;
     }
+    toggles.scores.0 = keys.pressed(KeyCode::Tab);
     if mode.scripted {
         return;
     }
@@ -186,6 +174,21 @@ pub fn read_input(
         }
         *intent = PlayerIntent::default();
         return;
+    }
+    let menu = menu_open(&game.0, &forced);
+    if menu {
+        if cursor.grab_mode != CursorGrabMode::None {
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+        *was_menu = true;
+        *intent = PlayerIntent::default();
+        return;
+    }
+    if std::mem::take(&mut *was_menu) {
+        // Back from the spawn screen: play at once.
+        cursor.grab_mode = CursorGrabMode::Locked;
+        cursor.visible = false;
     }
     if keys.just_pressed(KeyCode::Escape) {
         cursor.grab_mode = CursorGrabMode::None;
@@ -221,23 +224,29 @@ pub fn read_input(
         intent.crouch = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::KeyC);
     }
     intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
-    intent.respawn_pressed |= keys.just_pressed(KeyCode::KeyK);
 
     // Raw mouse counts, no smoothing; ADS scales by the zoom
     // (focal-length matching) times the ADS setting.
-    if let Ok((mut aim, gun)) = player.single_mut() {
-        let ads = gun.0.ads;
-        let hip = (world_fov(t, 0.0) * 0.5).tan();
-        let now = (world_fov(t, ads) * 0.5).tan();
-        let scale = now / hip * (1.0 + (t.input.ads_sensitivity - 1.0) * ads);
-        let k = t.input.degrees_per_count() * scale;
-        let invert = if t.input.invert_y { -1.0 } else { 1.0 };
-        let delta = Vec2::new(motion.delta.x * k, -motion.delta.y * k * invert);
-        if delta != Vec2::ZERO {
-            aim.aim.look(delta);
-            feel.look += delta;
-        }
+    let Some(me) = controlled(&game.0, &view) else { return };
+    let ads = game.0.soldier(me).map_or(0.0, |s| s.gun.ads);
+    let hip = (world_fov(t, 0.0) * 0.5).tan();
+    let now = (world_fov(t, ads) * 0.5).tan();
+    let scale = now / hip * (1.0 + (t.input.ads_sensitivity - 1.0) * ads);
+    let k = t.input.degrees_per_count() * scale;
+    let invert = if t.input.invert_y { -1.0 } else { 1.0 };
+    let delta = Vec2::new(motion.delta.x * k, -motion.delta.y * k * invert);
+    if delta != Vec2::ZERO {
+        game.0.look(me, delta);
+        feel.look += delta;
     }
+}
+
+/// The on/off views the keys toggle.
+#[derive(SystemParam)]
+pub struct Toggles<'w> {
+    pub overlay: ResMut<'w, DebugOverlay>,
+    pub ai: ResMut<'w, AiDebugView>,
+    pub scores: ResMut<'w, ShowScores>,
 }
 
 /// Applies v-sync changes to the window.
@@ -250,19 +259,33 @@ pub fn apply_vsync(tuning: Res<TuningRes>, mut windows: Query<&mut Window, With<
     }
 }
 
-/// Plays the script: runs its due actions and turns, on the simulation
-/// clock.
+/// What a script changes besides the player's intent.
+#[derive(SystemParam)]
+pub struct ScriptTargets<'w> {
+    pub flags: ResMut<'w, GameFlags>,
+    pub forced: ResMut<'w, ForcedEnd>,
+    pub commands: ResMut<'w, GameCommands>,
+    pub view: ResMut<'w, CameraView>,
+    pub ai: ResMut<'w, AiDebugView>,
+    pub overlay: ResMut<'w, DebugOverlay>,
+    pub god: ResMut<'w, GodMode>,
+    pub shots: ResMut<'w, ShotRequests>,
+    pub track: ResMut<'w, HumanTrack>,
+}
+
+/// Plays the script on the simulation clock: its due actions and turns,
+/// before the match steps. Without a human (spectating), `tp`, `look` and
+/// `lookat` move the free camera.
 #[allow(clippy::too_many_arguments)]
 pub fn drive_script(
     mut commands: Commands,
     time: Res<Time>,
     state: Option<ResMut<ScriptState>>,
     mut intent: ResMut<PlayerIntent>,
-    mut overlay: ResMut<DebugOverlay>,
-    mut god: ResMut<GodMode>,
-    mut shots: ResMut<ShotRequests>,
     mut feel: ResMut<Feel>,
-    mut player: Query<(&mut PlayerAim, &mut Mover, &mut Interp), With<Player>>,
+    mut game: ResMut<MatchRes>,
+    mut out: ScriptTargets,
+    mut events: MessageWriter<SimEvent>,
 ) {
     let Some(mut state) = state else { return };
     let dt = time.delta_secs();
@@ -270,25 +293,42 @@ pub fn drive_script(
     let clock = state.clock;
     let actions = state.runner.due(clock);
     let turn = state.runner.turn(dt);
-    let Ok((mut aim, mut mover, mut interp)) = player.single_mut() else { return };
+    let m = &mut game.0;
+    let me = m.human();
     for a in actions {
         match a {
-            Action::Teleport { feet, yaw, pitch } => {
-                mover.0.feet = feet;
-                mover.0.velocity = Vec3::ZERO;
-                interp.snap(feet);
-                aim.aim = Aim { yaw, pitch, recoil: Vec2::ZERO };
-                aim.recoil_prev = Vec2::ZERO;
-            }
+            Action::Teleport { feet, yaw, pitch } => match me {
+                Some(me) => {
+                    let class = m.soldier(me).map_or(0, |s| s.class);
+                    let movement = m.classes()[class].movement.clone();
+                    if let Some(s) = m.debug_soldier_mut(me) {
+                        if !s.is_alive() {
+                            warn!("script line {}: tp while not spawned (spawn first)", state.runner_line());
+                        }
+                        s.mover = MoveState::new(feet, &movement);
+                        s.feet_prev = feet;
+                        s.aim = Aim { yaw, pitch, recoil: Vec2::ZERO };
+                        out.track.recoil_prev = Vec2::ZERO;
+                    }
+                }
+                None => {
+                    out.view.free.pos = feet + Vec3::Y * 1.8;
+                    out.view.free.yaw = yaw;
+                    out.view.free.pitch = pitch;
+                }
+            },
             Action::Move { forward, right } => intent.wish = Vec2::new(right, forward).clamp_length_max(1.0),
-            Action::Look { delta, .. } => {
-                aim.aim.look(delta);
-                feel.look += delta;
-            }
-            Action::LookAt { yaw, pitch } => {
-                aim.aim.yaw = yaw;
-                aim.aim.pitch = pitch;
-            }
+            Action::Look { delta, .. } => look(m, me, &mut out.view, &mut feel, delta),
+            Action::LookAt { yaw, pitch } => match me.and_then(|me| m.debug_soldier_mut(me)) {
+                Some(s) => {
+                    s.aim.yaw = yaw;
+                    s.aim.pitch = pitch;
+                }
+                None => {
+                    out.view.free.yaw = yaw;
+                    out.view.free.pitch = pitch;
+                }
+            },
             Action::Hold { button, on } => match button {
                 Button::Fire => intent.fire = on,
                 Button::Ads => intent.ads = on,
@@ -307,208 +347,88 @@ pub fn drive_script(
                 Press::Jump => intent.jump_pressed = true,
                 Press::Crouch => intent.crouch_pressed = true,
                 Press::Reload => intent.reload_pressed = true,
-                Press::Respawn => intent.respawn_pressed = true,
             },
-            Action::Shot(path) => shots.0.push(path),
-            Action::Debug(on) => overlay.0 = on,
-            Action::God(on) => god.0 = on,
+            Action::Shot(path) => out.shots.0.push(path),
+            Action::Debug(on) => out.overlay.0 = on,
+            Action::God(on) => out.god.0 = on,
             Action::Slowmo(f) => commands.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_secs_f64(crate::SCRIPT_FRAME * f64::from(f)),
             )),
+            Action::Spawn(post) => match (me, find_post(m.scene(), &post)) {
+                (Some(me), Some(p)) => {
+                    if let Err(e) = m.request_spawn(me, p) {
+                        warn!("script: spawn {post}: {e}");
+                    }
+                }
+                (None, _) => warn!("script: spawn {post}: no human plays"),
+                (_, None) => warn!("script: spawn {post}: no such post"),
+            },
+            Action::Post { post, owner, charge } => {
+                let team = owner.as_deref().map(|o| find_team(m.setup(), o));
+                match (find_post(m.scene(), &post), team) {
+                    (Some(p), Some(Some(t))) => m.debug_set_post(p, Some(t), charge),
+                    (Some(p), None) => m.debug_set_post(p, None, charge),
+                    _ => warn!("script: post {post} {owner:?}: no such post or team"),
+                }
+            }
+            Action::Difficulty { team, level } => match find_team(m.setup(), &team) {
+                Some(t) => out.commands.0.push(GameCommand::Difficulty(t, level)),
+                None => warn!("script: difficulty: no team {team}"),
+            },
+            Action::Bots(on) => out.flags.bots = on,
+            Action::Follow(who) => {
+                out.view.follow = who.as_deref().and_then(|w| {
+                    let id = find_soldier(m, w);
+                    if id.is_none() {
+                        warn!("script: follow {w}: no such soldier");
+                    }
+                    id
+                });
+            }
+            Action::Select(who) => out.ai.selected = find_soldier(m, &who),
+            Action::AiDebug(on) => out.ai.on = on,
+            Action::Kill { killer, victim, head } => {
+                let killer = killer.as_deref().and_then(|k| find_soldier(m, k));
+                match find_soldier(m, &victim) {
+                    Some(victim) => events.write(SimEvent(MatchEvent::Killed {
+                        victim,
+                        killer,
+                        zone: Some(if head { Zone::Head } else { Zone::Torso }),
+                        distance: 20.0,
+                    })),
+                    None => {
+                        warn!("script: kill: no soldier {victim}");
+                        continue;
+                    }
+                };
+            }
+            Action::End { winner, reason } => {
+                let winner = winner.as_deref().and_then(|w| find_team(m.setup(), w));
+                out.forced.0 = Some(Outcome { winner, reason, at: m.time() });
+            }
             Action::Quit => state.quit = true,
         }
     }
     if turn != Vec2::ZERO {
-        aim.aim.look(turn);
-        feel.look += turn;
+        look(m, me, &mut out.view, &mut feel, turn);
     }
 }
 
-/// One fixed step of the player: controller, rifle, shots, hitboxes.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn simulate_player(
-    time: Res<Time>,
-    tuning: Res<TuningRes>,
-    spatial: SpatialQuery,
-    mover_query: MoveAndSlide,
-    mut intent: ResMut<PlayerIntent>,
-    mut feel: ResMut<Feel>,
-    mut status: ResMut<PlayerStatus>,
-    mut fire: MessageWriter<FireBolt>,
-    mut sounds: MessageWriter<Sound>,
-    vm_muzzle: Res<crate::fpview::ViewmodelMuzzle>,
-    mut player: Query<
-        (Entity, &mut Mover, &mut Gun, &mut PlayerAim, &mut Interp, &mut Target, &Health),
-        (With<Player>, Without<Respawn>),
-    >,
-) {
-    let Ok((entity, mut mover, mut gun, mut aim, mut interp, mut target, health)) = player.single_mut() else {
-        return;
-    };
-    let t = &tuning.0;
-    let dt = time.delta_secs();
-    let world = AvianWorld { query: &spatial, mover: &mover_query };
-    aim.recoil_prev = aim.aim.recoil;
-    if health.is_dead() {
-        return;
-    }
-
-    let jump_pressed = std::mem::take(&mut intent.jump_pressed);
-    let crouch_pressed = std::mem::take(&mut intent.crouch_pressed);
-    let reload_pressed = std::mem::take(&mut intent.reload_pressed);
-    // Aiming, firing or reloading cancels a sprint.
-    let sprint = intent.sprint && !intent.fire && !intent.ads && !gun.0.holds_sprint(reload_pressed, &t.weapon);
-    let input = MoveInput {
-        wish: intent.wish,
-        yaw: aim.aim.view_yaw().to_radians(),
-        jump_pressed,
-        jump_held: intent.jump_held,
-        crouch: intent.crouch,
-        crouch_pressed,
-        sprint,
-        walk: intent.walk,
-        ads: gun.0.ads,
-    };
-    let m = &mut mover.0;
-    let ev = m.step(&input, &t.movement, &world, dt);
-    if ev.footstep && m.grounded {
-        let v = (m.speed() / t.movement.run_speed).clamp(0.3, 1.2);
-        sounds.write(Sound { kind: SoundKind::Footstep, volume: 0.5 * v });
-    }
-    if let Some(speed) = ev.landed {
-        feel.landed = Some(feel.landed.map_or(speed, |s: f32| s.max(speed)));
-        if speed > 4.0 {
-            sounds.write(Sound { kind: SoundKind::Land, volume: (speed / 10.0).min(1.0) });
+/// A script's turn: the human's view, or the free camera's.
+fn look(m: &mut Match, me: Option<SoldierId>, view: &mut CameraView, feel: &mut Feel, delta: Vec2) {
+    match me {
+        Some(me) => {
+            m.look(me, delta);
+            feel.look += delta;
         }
+        None => view.free.turn(delta),
     }
-
-    let winput = WeaponInput {
-        trigger: intent.fire,
-        ads: intent.ads,
-        reload: reload_pressed,
-        sprinting: m.sprinting,
-        blocked: m.is_mantling(),
-        speed_frac: m.speed() / t.movement.run_speed,
-        airborne: !m.grounded,
-        crouched: m.crouched,
-    };
-    let wev = gun.0.tick(&winput, &t.weapon, dt);
-    let eye = m.eye_position();
-    for shot in &wev.shots {
-        // The shot leaves where the crosshair is, then the view kicks.
-        let view = view_rotation(aim.aim.view_yaw(), aim.aim.view_pitch(), 0.0);
-        let cone = Quat::from_euler(EulerRot::YXZ, (-shot.spread.x).to_radians(), shot.spread.y.to_radians(), 0.0);
-        let dir = view * cone * Vec3::NEG_Z;
-        let fov = world_fov(t, gun.0.ads);
-        let offset = match vm_muzzle.0 {
-            Some(p) => carry_over(p, crate::camera::viewmodel_fov(t, true), fov),
-            None => muzzle_in_view(gun.0.ads, crate::camera::viewmodel_fov(t, false), fov),
-        };
-        let muzzle = eye + view * offset;
-        fire.write(FireBolt {
-            origin: eye,
-            dir,
-            muzzle: Some(muzzle),
-            speed: t.bolt.speed,
-            age: shot.age,
-            team: PLAYER_TEAM,
-            shooter: Some(entity),
-            damage: BoltDamage::Rifle,
-            look: BoltLook::Player,
-        });
-        aim.aim.kick(shot.kick);
-        sounds.write(Sound::new(SoundKind::Blaster));
-        feel.shots += 1;
-    }
-    if wev.dry_fire {
-        sounds.write(Sound::new(SoundKind::DryFire));
-    }
-    if wev.reload_started {
-        sounds.write(Sound::new(SoundKind::Reload));
-    }
-    let since = gun.0.since_shot;
-    aim.aim.recover(since, &t.weapon.recoil, dt);
-
-    interp.push(m.feet);
-    let height = if m.crouched { t.movement.crouch_height } else { t.movement.stand_height };
-    let yaw = aim.aim.view_yaw().to_radians();
-    target.hitboxes = mannequin(height).iter().map(|h| h.placed(m.feet, yaw)).collect();
-
-    *status = PlayerStatus {
-        spread: gun.0.spread(&winput, &t.weapon),
-        speed: m.speed(),
-        vertical_speed: m.velocity.y,
-        state: m.label(),
-        recoil: aim.aim.recoil,
-        pattern_index: gun.0.pattern_index,
-        bloom: gun.0.bloom,
-        fov_deg: world_fov(t, gun.0.ads).to_degrees(),
-    };
 }
 
-/// Health regeneration, death (also in kill zones), and respawn after a
-/// delay or at once on request, at the next spawn point of the cycle.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn player_health(
-    mut commands: Commands,
-    time: Res<Time>,
-    tuning: Res<TuningRes>,
-    mut spawn: ResMut<PlayerSpawn>,
-    mut intent: ResMut<PlayerIntent>,
-    god: Res<GodMode>,
-    zones: Option<Res<crate::level::KillZones>>,
-    cycle: Option<ResMut<crate::level::SpawnCycle>>,
-    mut player: Query<
-        (Entity, &mut Health, &mut Mover, &mut Gun, &mut PlayerAim, &mut Interp, &mut Target, Option<&mut Respawn>),
-        With<Player>,
-    >,
-) {
-    let Ok((e, mut health, mut mover, mut gun, mut aim, mut interp, mut target, respawn)) = player.single_mut() else {
-        return;
-    };
-    let t = &tuning.0;
-    let dt = time.delta_secs();
-    health.since_damage += dt;
-    if god.0 && respawn.is_none() {
-        health.current = health.max;
-    }
-    if respawn.is_none() && zones.is_some_and(|z| z.kills(mover.0.feet)) {
-        health.current = 0.0;
-    }
-    let respawn_now = std::mem::take(&mut intent.respawn_pressed);
-    if respawn_now && respawn.is_none() {
-        commands.entity(e).insert(Respawn(0.0));
-        target.hitboxes.clear();
-        return;
-    }
-    match respawn {
-        None if health.is_dead() => {
-            commands.entity(e).insert(Respawn(t.player.respawn_time));
-            target.hitboxes.clear();
-        }
-        None => {
-            if t.player.regen_rate > 0.0 && health.since_damage >= t.player.regen_delay {
-                health.current = (health.current + t.player.regen_rate * dt).min(health.max);
-            }
-        }
-        Some(mut r) => {
-            if respawn_now {
-                r.0 = 0.0;
-            }
-            r.0 -= dt;
-            if r.0 <= 0.0 {
-                if let Some(next) = cycle.and_then(|mut c| c.take()) {
-                    *spawn = next;
-                }
-                commands.entity(e).remove::<Respawn>();
-                *health = Health::new(t.player.health);
-                mover.0 = MoveState::new(spawn.feet, &t.movement);
-                gun.0 = WeaponState::new(&t.weapon, 1);
-                *aim =
-                    PlayerAim { aim: Aim { yaw: spawn.yaw, pitch: 0.0, recoil: Vec2::ZERO }, recoil_prev: Vec2::ZERO };
-                interp.snap(spawn.feet);
-            }
-        }
+impl ScriptState {
+    /// The line of the last action run, for warnings.
+    fn runner_line(&self) -> usize {
+        self.runner.last_line()
     }
 }
 
@@ -517,8 +437,16 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+    use crate::game::MatchFactory;
+    use crate::level::MapData;
 
     fn input_world(focused: bool) -> World {
+        let data = MapData::synthetic(battle_scene::test_arena());
+        let f = MatchFactory::new(&data, Default::default(), Default::default(), true, 120);
+        let (mut m, _) = f.build().unwrap();
+        let me = m.human().unwrap();
+        m.request_spawn(me, battle_sim::PostId(0)).unwrap();
+        m.step(&mut battle_sim::NoAgents);
         let mut world = World::new();
         world.insert_resource(InputMode::default());
         world.insert_resource(ButtonInput::<KeyCode>::default());
@@ -528,6 +456,11 @@ mod tests {
         world.insert_resource(PlayerIntent { fire: true, ..default() });
         world.insert_resource(Feel::default());
         world.insert_resource(DebugOverlay::default());
+        world.insert_resource(AiDebugView::default());
+        world.insert_resource(ShowScores::default());
+        world.insert_resource(MatchRes(m));
+        world.insert_resource(CameraView::default());
+        world.insert_resource(ForcedEnd::default());
         world.spawn((
             Window { focused, ..default() },
             CursorOptions { grab_mode: CursorGrabMode::Locked, visible: false, ..default() },
@@ -563,42 +496,25 @@ mod tests {
         assert!(world.resource::<PlayerIntent>().fire);
     }
 
-    fn dead_player(world: &mut World, respawn_pressed: bool) -> Entity {
-        let t = Tuning::default();
-        world.insert_resource(Time::<()>::default());
-        world.insert_resource(TuningRes(t.clone()));
-        world.insert_resource(PlayerSpawn { feet: Vec3::new(5.0, 0.0, 5.0), yaw: 90.0 });
-        world.insert_resource(PlayerIntent { respawn_pressed, ..default() });
-        world.insert_resource(GodMode(false));
-        let mut health = Health::new(t.player.health);
-        health.current = 0.0;
-        world
-            .spawn((
-                Player,
-                health,
-                Mover(MoveState::new(Vec3::ZERO, &t.movement)),
-                Gun(WeaponState::new(&t.weapon, 1)),
-                PlayerAim::default(),
-                Interp::at(Vec3::ZERO),
-                Target { team: PLAYER_TEAM, hitboxes: Vec::new() },
-                Respawn(t.player.respawn_time.max(1.0)),
-            ))
-            .id()
+    #[test]
+    fn mouse_look_turns_the_human_in_the_match() {
+        let mut world = input_world(true);
+        let yaw = |w: &World| w.resource::<MatchRes>().0.soldiers()[0].aim.yaw;
+        let before = yaw(&world);
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(100.0, 0.0);
+        world.run_system_once(read_input).unwrap();
+        let after = yaw(&world);
+        // Moving the mouse right turns right: yaw grows to the left.
+        let turned = (before - after).rem_euclid(360.0);
+        assert!(turned > 0.5 && turned < 10.0, "{before} -> {after}");
     }
 
-    use crate::tuning::Tuning;
-
     #[test]
-    fn k_respawns_at_once_while_dead() {
-        let mut world = World::new();
-        let e = dead_player(&mut world, false);
-        world.run_system_once(player_health).unwrap();
-        assert!(world.get::<Respawn>(e).is_some(), "waits without K");
-        let mut world = World::new();
-        let e = dead_player(&mut world, true);
-        world.run_system_once(player_health).unwrap();
-        assert!(world.get::<Respawn>(e).is_none(), "K skips the wait");
-        assert!(!world.get::<Health>(e).unwrap().is_dead());
-        assert!(world.get::<Mover>(e).unwrap().0.feet.abs_diff_eq(Vec3::new(5.0, 0.0, 5.0), 1e-4));
+    fn presses_last_one_step() {
+        let mut i = PlayerIntent { jump_pressed: true, jump_held: true, wish: Vec2::new(3.0, 0.0), ..default() };
+        let a = i.take_input();
+        assert!(a.jump_pressed && a.jump_held && (a.wish.length() - 1.0).abs() < 1e-6);
+        let b = i.take_input();
+        assert!(!b.jump_pressed && b.jump_held);
     }
 }

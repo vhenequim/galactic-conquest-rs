@@ -113,26 +113,42 @@ cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.
 
 ## Battle
 
-`battle` (crate `crates/battle`) is the first-person shooter: Mos Eisley
-(`tat2g_con`) read from your install, modern movement, one rifle with modern
-gunplay, and animated rebel soldiers to shoot. `--arena` plays a test arena
-instead, which needs no game files; so does a run that cannot find the
-install (it says so and falls back to the arena).
+`battle` (crate `crates/battle`) is the first-person shooter: a Conquest
+match on Mos Eisley (`tat2g_con`) read from your install, the Empire
+against the Rebels, 28 soldiers and 150 reinforcement tickets a side, bots
+on both teams and you fighting for the Empire. The match itself is
+`battle_sim::Match`, the same simulation the headless lab plays (see
+`docs/design/s2-bots.md`); the bots are `battle_ai`'s, moving on
+`battle_nav`'s navigation. `--arena` plays an 8 v 8 match on a small
+synthetic map instead (capsule mannequins, no game files needed); so does a
+run that cannot find the install (it says so and falls back to the arena).
 
 To play Mos Eisley, build in release mode and run the binary from the
 repository root. The install is found the same way as everywhere else (the
-`SWBF2_DIR` variable or the default Steam folder) and is only read. Click in
-the window to capture the mouse.
+`SWBF2_DIR` variable or the default Steam folder) and is only read.
 
 ```bash
-cargo run --release -p battle                       # Mos Eisley (click to capture the mouse)
-cargo run --release -p battle -- --arena            # the test arena
+cargo run --release -p battle                       # Conquest on Mos Eisley
+cargo run --release -p battle -- --arena            # 8 v 8 in the test arena
+cargo run --release -p battle -- --units 12 --tickets 50 --difficulty imp=hard,all=easy --seed 7
+cargo run --release -p battle -- --spectate --seed 3  # all bots, free camera
+cargo run --release -p battle -- --bots off         # alone on the map
 cargo run --release -p battle -- --mission tat2g_con --lvl-dir "<install>/GameData/data/_lvl_pc"
 cargo run --release -p battle -- --debug --tick-hz 240
 cargo run --release -p battle -- --tuning my.ron   # another tuning file
 cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then exit
 ```
 
+- Match settings: `--units` (soldiers on the field per team, the human
+  counts), `--tickets`, `--difficulty` (`easy`, `normal`, `hard`, `elite`;
+  default normal) take one value for both teams or one per side
+  (`imp=20,all=28`, or team numbers `1=20,2=28`); `--seed` picks the match
+  (a seed with the same settings plays the same match as `battle-lab`'s).
+  `--spectate` leaves the human out: a free camera watches (WASD, Space and
+  C up and down, Shift faster, the mouse to look; F follows the next
+  soldier, G flies again). `--bots off` keeps the bots from thinking and
+  spawning. `--no-rig-lod` draws every soldier at full cost (for
+  measurements).
 - Controls:
 
   | Input | Action |
@@ -146,10 +162,43 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   | `Space` | Jump; hold forward to mantle a ledge up to chest height |
   | `Alt` | Walk |
   | `R` | Reload |
-  | `K` | Respawn at the next spawn (also skips the wait after dying) |
-  | `F3` | Debug overlay |
+  | `Tab` | Scoreboard (hold) |
+  | `1` to `6`, click | Choose a command post on the spawn screen |
+  | `Enter` or `Space` | Spawn at it (spawn screen); play again (end screen) |
+  | `F3` | Debug overlay (on the spawn screen: the map calibration overlay) |
+  | `F4` | AI debug view (`[` and `]` pick another bot) |
   | `F7` | V-sync on or off (kept when the tuning file reloads) |
-  | `Esc` | Free the mouse (so does switching to another window) |
+  | `Esc` | Free the mouse (so does switching to another window); quit on the end screen |
+- Conquest, as the original's rules: standing in a post's capture region
+  neutralises an enemy post and then captures it, faster with more
+  soldiers inside; both teams inside contest it. A death costs a ticket;
+  holding more posts makes the other team bleed tickets; holding every
+  post starts a 20 s defeat timer; a team out of tickets loses. Everyone
+  spawns at an owned post with no enemy inside, 5 s after dying. Friendly
+  fire is off.
+- The spawn screen (at the start and after every death) shows the game's
+  own map of Mos Eisley with the posts on it: click a post you own (or
+  press its number), then Enter or Space; the countdown shows when you can
+  spawn. Bots pick their post themselves.
+- The HUD: both teams' tickets at the top with an arrow while a team
+  bleeds, a pip per post (blue yours, red the enemy's, white neutral, a ring
+  for the capture progress, flashing while contested), the defeat timer's
+  banner; the kill feed top right (`killer [E-11] victim`, headshots,
+  captures and neutralisations); a minimap bottom right (the game's map,
+  north up, friends as chevrons, enemies only while one of your soldiers
+  sees them, you as the yellow arrow); a chevron over every friend within
+  40 m and the names of those within 25 m you can see; health, ammo and the
+  crosshair (its gap is the true cone of fire); hit markers and damage
+  direction arcs. The end screen shows the winner and why, both teams'
+  ticket curves and the scoreboard (kills, deaths, captures, accuracy).
+- The posts show their owner in the world too: a coloured light column
+  (growing with a capture in progress) and light over each post, and the
+  post model tinted the same.
+- The F4 AI debug view draws the navigation's corridor nodes and cover
+  points near you, every bot's view direction, and for the selected bot
+  (the one under the crosshair) its path, cover spot, target and contacts,
+  with a panel of its goal, action, aim error, reaction and awareness, and
+  every nearby bot's goal over its head.
 - The map: every placed model with its textures (alpha-tested, blended and
   glowing parts as the model asks), the terrain with its texture layers
   blended by the per-vertex weights, a detail texture and the baked light,
@@ -157,38 +206,37 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   The lights come from the map's own light data: the sun (with shadows), the
   sand's upward bounce light and the global ambient. A light desert haze is
   added (the original has no fog on tat2).
-- Collision: every collider of the map (meshes, boxes, balls, cylinders and
-  the terrain heightfield) as avian static colliders. Colliders that stop
-  soldiers stop the player; those that stop ordnance stop bolts; the
-  invisible `com_inv_col` walls stop the player and let bolts through.
-  Building meshes are open shells: they block from both faces.
-- You play an Imperial rifleman (`imp_inf_rifleman`): you start at an Empire
-  command post spawn, facing the way its spawn path points, and every
-  respawn takes the next one. Death regions and
-  falling under the map kill you. The rifle's rate, clip, reload and damage,
-  your health, run and strafe speed, jump and eye heights come from the
-  class's original data (`map: (unit_stats: true)` in the tuning file);
-  sprint, ADS, spread, recoil and the 600 m/s bolts stay modern choices.
+- Collision is the match's `battle_sim::SceneWorld`: every collider of the
+  map (meshes, boxes, balls, cylinders and the terrain heightfield) in
+  BVHs. Colliders that stop soldiers stop everyone; those that stop
+  ordnance stop bolts; the invisible `com_inv_col` walls stop soldiers and
+  let bolts through. Building meshes are open shells: they block from both
+  faces.
+- Soldiers are both teams' riflemen (`imp_inf_rifleman`,
+  `all_inf_rifleman`) with the original third-person rigs, animated by the
+  original clips (walking, running, crouching, aiming, firing, reloading,
+  hit reactions, death), hit through capsules fitted to their skeleton
+  (head x2, torso x1, limbs x0.75). Rate of fire, clip, reload, damage,
+  health, run and strafe speed, jump and eye heights come from each
+  class's original data; sprint, ADS, spread, recoil and the 600 m/s bolts
+  are modern choices from the tuning file. To keep 56 soldiers fast, rigs
+  beyond 40 m cast no shadow, rigs outside the view are not posed, and
+  distant rigs are animated less often (drawing only).
 - The first-person arms and E-11 are the game's own models, animated by the
   original first-person clips (idle, run, reload, the shot kick) with
-  procedural sprint, air and landing poses (the original jump and landing
-  clips swing the rifle off the screen, so they are not played). Aiming down sights lines the eye up over the top of
-  the scope (`viewmodel` in the tuning file: the rifle has no sight
-  hardpoint). The muzzle flash sits at the rifle's `hp_fire`.
-- Targets are rebel riflemen (`all_inf_rifleman`) animated by the original
-  third-person clips, hit through capsules fitted to their skeleton (head x2,
-  torso x1, limbs x0.75): at every rebel command post one shoots back, one
-  stands guard and one strafes; three more stand, strafe and walk in sight
-  of your spawn; six patrol the AI graph, walking or running. They play hit
-  reactions and death clips, and come back at their post 3 s after dying.
+  procedural sprint, air and landing poses. Aiming down sights lines the eye
+  up over the top of the scope (`viewmodel` in the tuning file: the rifle has
+  no sight hardpoint). The muzzle flash sits at the rifle's `hp_fire`, and
+  your bolts' streaks start there.
 - Every feel number lives in `crates/battle/assets/tuning.ron`: mouse
   sensitivity in cm/360 and DPI, field of view (vertical, 59 = 90 horizontal
   at 16:9), speeds, acceleration and friction, jump, slide, mantle, the
   rifle's rate, spread, recoil pattern, reload and ADS times, bolt speed and
   look, damage by zone, HUD timings, volume, the first-person sight. Save the
-  file while the game runs and it reloads; a broken file keeps the last good
-  tuning and shows the error at the top of the screen. Values left out keep
-  their defaults.
+  file while the game runs and it reloads into the match; a broken file
+  keeps the last good tuning and shows the error at the top of the screen.
+  Values left out keep their defaults. The bots' difficulty numbers live in
+  `crates/battle-ai/assets/difficulty.ron` and reload the same way.
 - The simulation steps at 120 Hz and everything drawn is interpolated
   between steps. Sounds are synthesized placeholders (`--mute` silences
   them).
@@ -196,21 +244,34 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
 Verification runs render with a fixed 1/60 s per frame after a warm-up (at
 least 6 s of wall-clock time on a map, while its pipelines compile), so they
 are reproducible, and write screenshots under `out/battle/`.
-`--screenshot FILE` captures the spawn view; `--script FILE` plays timed
-actions (one per line: `time action args`, `#` comments) and can take many
-screenshots. Actions: `tp x y z yaw pitch`, `move forward right`,
-`look right up [seconds]`, `lookat yaw pitch`, `fire|ads|sprint|crouch|walk|jump on|off`,
-`press jump|crouch|reload|respawn`, `shot FILE`, `debug on|off`,
-`god on|off` (no lasting damage), `slowmo FRACTION` (simulated time per
-frame, for screenshots of fast bolts), `quit`. Map positions are scene space
-(metres, yaw 0 looks along -Z).
+`--screenshot FILE` captures the first view (the spawn screen); `--script
+FILE` plays timed actions (one per line: `time action args`, `#` comments)
+and can take many screenshots. Actions: `tp x y z yaw pitch`, `move forward
+right`, `look right up [seconds]`, `lookat yaw pitch`,
+`fire|ads|sprint|crouch|walk|jump on|off`, `press jump|crouch|reload`,
+`shot FILE`, `debug on|off`, `god on|off` (no lasting damage),
+`slowmo FRACTION` (simulated time per frame, for screenshots of fast
+bolts), `spawn POST` (a name like `cp1` or the spawn screen's number),
+`post POST imp|all|none CHARGE`, `difficulty imp|all LEVEL`,
+`bots on|off`, `follow SOLDIER|me|none` (look through a soldier, by name
+like `ALL-03` or id), `select SOLDIER` and `aidebug on|off` (the F4 view),
+`kill KILLER|none VICTIM [head]` (a made-up kill feed line),
+`end imp|all|none tickets|posts|timelimit` (the end screen now), `quit`.
+Scripts start on the spawn screen: `spawn` first. Without a human
+(`--spectate`), `tp`, `look` and `lookat` move the free camera. Map
+positions are scene space (metres, yaw 0 looks along -Z).
 
 ```bash
 cargo run --release -p battle -- --screenshot out/battle/spawn.png
+cargo run --release -p battle -- --script crates/battle/scripts/conquest.txt --mute
 cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
 ```
+
+The headless match simulator, `battle-lab`, plays the same matches without
+rendering, many times faster than real time, to measure the bots over many
+seeds (`docs/design/s2-bots.md`, "Headless lab").
 
 ## Using gctool
 

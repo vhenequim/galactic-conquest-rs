@@ -1,17 +1,21 @@
-//! The HUD, drawn with egui: a crosshair whose gap is the true cone of
-//! fire, hit markers (body, head, kill), damage direction indicators,
-//! health, ammo and reload, and the F3 debug overlay for tuning.
+//! The soldier's HUD, drawn with egui: a crosshair whose gap is the true
+//! cone of fire, hit markers (body, head, kill), damage direction
+//! indicators, health, ammo and reload, and the F3 debug overlay for
+//! tuning. The Conquest HUD (tickets, posts, the kill feed, the screens)
+//! is [`crate::screens`], the minimap [`crate::minimap`].
 
+use battle_sim::events::MatchEvent;
+use battle_sim::weapon::WeaponInput;
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Stroke};
 
 use crate::TuningRes;
 use crate::audio::{Sound, SoundKind};
-use crate::camera::world_fov;
-use crate::combat::{Damaged, Health, Interp};
+use crate::camera::{CameraView, world_fov};
+use crate::game::{ForcedEnd, MatchRes, MatchRestarted, SimEvent};
 use crate::hitbox::Zone;
-use crate::player::{DebugOverlay, Gun, InputMode, Mover, Player, PlayerAim, PlayerStatus, Respawn};
+use crate::player::{DebugOverlay, InputMode, PlayerStatus, menu_open};
 use crate::tuning::Tuning;
 
 /// What a hit marker shows.
@@ -44,16 +48,21 @@ pub struct TuningStatus {
     pub notice: Option<(String, f32)>,
 }
 
-/// Turns damage into hit markers, indicators and their sounds.
+/// Turns the match's damage into hit markers, indicators and their sounds.
+#[allow(clippy::too_many_arguments)]
 pub fn hud_events(
     time: Res<Time>,
     tuning: Res<TuningRes>,
+    game: Res<MatchRes>,
     mut hud: ResMut<HudState>,
-    mut damaged: MessageReader<Damaged>,
+    mut events: MessageReader<SimEvent>,
+    mut restarted: MessageReader<MatchRestarted>,
     mut sounds: MessageWriter<Sound>,
     mut status: ResMut<TuningStatus>,
-    player: Query<Entity, With<Player>>,
 ) {
+    if restarted.read().count() > 0 {
+        *hud = HudState { frame_time: hud.frame_time, ..default() };
+    }
     let dt = time.delta_secs();
     let t = &tuning.0.hud;
     hud.frame_time = if hud.frame_time == 0.0 { dt } else { hud.frame_time + (dt - hud.frame_time) * 0.05 };
@@ -75,13 +84,17 @@ pub fn hud_events(
             status.notice = None;
         }
     }
-    let Ok(me) = player.single() else { return };
+    let Some(me) = game.0.human() else {
+        events.clear();
+        return;
+    };
     let mut best: Option<HitKind> = None;
-    for d in damaged.read() {
-        if d.shooter == Some(me) && d.target != me {
-            let kind = if d.killed {
+    for SimEvent(e) in events.read() {
+        let MatchEvent::Damaged { target, shooter, amount, zone, from, killed, .. } = e else { continue };
+        if *shooter == me && *target != me {
+            let kind = if *killed {
                 HitKind::Kill
-            } else if d.zone == Zone::Head {
+            } else if *zone == Zone::Head {
                 HitKind::Head
             } else {
                 HitKind::Body
@@ -90,17 +103,17 @@ pub fn hud_events(
             debug!(
                 "t {:.3}: hit {:?} for {:.0}{}",
                 time.elapsed_secs(),
-                d.zone,
-                d.amount,
-                if d.killed { ", killed" } else { "" }
+                zone,
+                amount,
+                if *killed { ", killed" } else { "" }
             );
             hud.hits += 1;
-            hud.kills += u32::from(d.killed);
+            hud.kills += u32::from(*killed);
         }
-        if d.target == me {
-            info!("t {:.3}: player hit for {:.0} from {:.1}", time.elapsed_secs(), d.amount, d.from);
-            hud.indicators.push((d.from, 0.0));
-            hud.hurt = (hud.hurt + d.amount / 150.0).min(1.0);
+        if *target == me {
+            info!("t {:.3}: player hit for {:.0} from {:.1}", time.elapsed_secs(), amount, from);
+            hud.indicators.push((*from, 0.0));
+            hud.hurt = (hud.hurt + amount / 150.0).min(1.0);
             sounds.write(Sound::new(SoundKind::Hurt));
         }
     }
@@ -112,6 +125,34 @@ pub fn hud_events(
             HitKind::Kill => SoundKind::Kill,
         }));
     }
+}
+
+/// The human's numbers for the HUD and the debug overlay, every frame.
+pub fn human_status(game: Res<MatchRes>, tuning: Res<TuningRes>, mut status: ResMut<PlayerStatus>) {
+    let m = &game.0;
+    let Some(s) = m.human().and_then(|me| m.soldier(me)) else { return };
+    let class = &m.classes()[s.class];
+    let mv = &s.mover;
+    let input = WeaponInput {
+        trigger: s.input.fire,
+        ads: s.input.ads,
+        reload: false,
+        sprinting: mv.sprinting,
+        blocked: mv.is_mantling(),
+        speed_frac: mv.speed() / class.movement.run_speed.max(0.1),
+        airborne: !mv.grounded,
+        crouched: mv.crouched,
+    };
+    *status = PlayerStatus {
+        spread: s.gun.spread(&input, &class.weapon),
+        speed: mv.speed(),
+        vertical_speed: mv.velocity.y,
+        state: mv.label(),
+        recoil: s.aim.recoil,
+        pattern_index: s.gun.pattern_index,
+        bloom: s.gun.bloom,
+        fov_deg: world_fov(&tuning.0, s.gun.ads).to_degrees(),
+    };
 }
 
 /// Pixels from the screen centre of a cone half-angle in degrees.
@@ -134,8 +175,9 @@ fn fade(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a) as u8)
 }
 
-/// Draws the HUD.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Draws the soldier's HUD (and the tuning overlay and status lines,
+/// which also show while spectating).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_hud(
     mut contexts: EguiContexts,
     tuning: Res<TuningRes>,
@@ -145,19 +187,63 @@ pub fn draw_hud(
     overlay: Res<DebugOverlay>,
     mode: Res<InputMode>,
     fixed: Res<Time<Fixed>>,
+    game: Res<MatchRes>,
+    view: Res<CameraView>,
+    forced: Res<ForcedEnd>,
     cursor: Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
-    player: Query<(&Gun, &Mover, &PlayerAim, &Health, &Interp, Option<&Respawn>), With<Player>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    let Ok((gun, mover, aim, health, interp, respawn)) = player.single() else { return Ok(()) };
     let t: &Tuning = &tuning.0;
     let screen = ctx.viewport_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud")));
     let c = screen.center();
-    let g = &gun.0;
-    let m = &mover.0;
     let white = Color32::from_rgb(240, 240, 235);
     let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
+    let mt = &game.0;
+
+    // Tuning file state, top centre (under the Conquest bar).
+    if let Some(e) = &tuning_status.error {
+        text(
+            &painter,
+            Pos2::new(c.x, screen.min.y + 84.0),
+            Align2::CENTER_TOP,
+            e,
+            15.0,
+            Color32::from_rgb(255, 90, 70),
+        );
+    } else if let Some((n, age)) = &tuning_status.notice {
+        let a = (2.5 - age).clamp(0.0, 1.0);
+        text(&painter, Pos2::new(c.x, screen.min.y + 84.0), Align2::CENTER_TOP, n, 15.0, fade(white, a));
+    }
+    let menu = menu_open(mt, &forced);
+    if !mode.scripted && !menu && cursor.single().is_ok_and(|cur| cur.grab_mode == bevy::window::CursorGrabMode::None) {
+        text(
+            &painter,
+            Pos2::new(c.x, c.y - 80.0),
+            Align2::CENTER_CENTER,
+            "click to play  (Esc frees the mouse, F3 tuning overlay, F4 AI debug, Tab scores)",
+            18.0,
+            white,
+        );
+    }
+    let fps = if hud.frame_time > 0.0 { 1.0 / hud.frame_time } else { 0.0 };
+    let soldier = mt.human().and_then(|me| mt.soldier(me)).filter(|_| view.is_human(mt));
+    let Some(soldier) = soldier.filter(|_| !menu) else {
+        if overlay.0 {
+            let who = view.eyes.and_then(|id| mt.soldier(id)).map_or_else(|| "free camera".into(), |s| s.name.clone());
+            let lines = [
+                format!("fps {fps:5.0}   sim {:.0} Hz   t {:.1} s", 1.0 / fixed.timestep().as_secs_f32(), mt.time()),
+                format!("viewing {who}   alive {}", mt.soldiers().iter().filter(|s| s.is_alive()).count()),
+            ];
+            overlay_box(&painter, Pos2::new(screen.min.x + 12.0, screen.min.y + 12.0), &lines.join("\n"), white);
+        }
+        return Ok(());
+    };
+    let g = &soldier.gun;
+    let m = &soldier.mover;
+    let aim = &soldier.aim;
+    let class = &mt.classes()[soldier.class];
+    let dead = !soldier.is_alive();
 
     // Crosshair: four lines at the cone's edge, fading out while aiming
     // (the rifle's sight takes over) and dimmed while the rifle is lowered.
@@ -165,7 +251,7 @@ pub fn draw_hud(
     let gap = spread_pixels(status.spread, fov, screen.height()).max(t.hud.crosshair_min_gap);
     let lowered = m.sprinting || m.is_mantling() || g.reload.is_some();
     let alpha = (1.0 - g.ads * 1.6).clamp(0.0, 1.0) * if lowered { 0.35 } else { 1.0 };
-    if alpha > 0.0 && respawn.is_none() {
+    if alpha > 0.0 && !dead {
         let len = t.hud.crosshair_length;
         for d in [egui::vec2(1.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0), egui::vec2(0.0, -1.0)] {
             let a = c + d * gap;
@@ -175,7 +261,7 @@ pub fn draw_hud(
         }
         painter.circle_filled(c, 1.3, fade(white, alpha));
     }
-    if g.ads > 0.6 && respawn.is_none() {
+    if g.ads > 0.6 && !dead {
         let a = ((g.ads - 0.6) / 0.4).clamp(0.0, 1.0);
         painter.circle_filled(c, 2.6, fade(shadow, a));
         painter.circle_filled(c, 1.8, fade(Color32::from_rgb(255, 60, 40), a));
@@ -200,10 +286,10 @@ pub fn draw_hud(
     }
 
     // Damage direction: an arc around the centre pointing at the source.
-    let me = interp.curr;
+    let me = m.feet;
     for (from, age) in &hud.indicators {
         let life = (1.0 - age / t.hud.damage_indicator_time.max(1e-3)).clamp(0.0, 1.0);
-        let theta = indicator_angle(aim.aim.view_yaw(), me, *from);
+        let theta = indicator_angle(aim.view_yaw(), me, *from);
         let r = 120.0;
         let points: Vec<Pos2> = (0..=12)
             .map(|i| {
@@ -229,7 +315,7 @@ pub fn draw_hud(
     }
 
     // Health, bottom left.
-    let frac = (health.current / health.max).clamp(0.0, 1.0);
+    let frac = (soldier.health / soldier.max_health.max(1.0)).clamp(0.0, 1.0);
     let bar = egui::Rect::from_min_size(Pos2::new(screen.min.x + 30.0, screen.max.y - 48.0), egui::vec2(240.0, 14.0));
     painter.rect_filled(bar.expand(2.0), 3.0, shadow);
     let hp_color = if frac > 0.35 { Color32::from_rgb(225, 225, 215) } else { Color32::from_rgb(230, 60, 45) };
@@ -242,7 +328,7 @@ pub fn draw_hud(
         &painter,
         Pos2::new(bar.min.x, bar.min.y - 6.0),
         Align2::LEFT_BOTTOM,
-        &format!("{:.0}", health.current.max(0.0)),
+        &format!("{:.0}", soldier.health.max(0.0)),
         26.0,
         white,
     );
@@ -251,7 +337,7 @@ pub fn draw_hud(
     let right = Pos2::new(screen.max.x - 30.0, screen.max.y - 34.0);
     let clip_color = if g.clip == 0 {
         Color32::from_rgb(230, 60, 45)
-    } else if g.clip * 5 <= t.weapon.clip {
+    } else if g.clip * 5 <= class.weapon.clip {
         Color32::from_rgb(255, 200, 70)
     } else {
         white
@@ -259,7 +345,14 @@ pub fn draw_hud(
     let rect =
         text(&painter, Pos2::new(right.x - 70.0, right.y), Align2::RIGHT_BOTTOM, &g.clip.to_string(), 44.0, clip_color);
     text(&painter, Pos2::new(right.x, right.y - 6.0), Align2::RIGHT_BOTTOM, &format!("/ {}", g.reserve), 22.0, white);
-    text(&painter, Pos2::new(right.x, rect.min.y - 4.0), Align2::RIGHT_BOTTOM, &t.weapon.name, 15.0, fade(white, 0.8));
+    text(
+        &painter,
+        Pos2::new(right.x, rect.min.y - 4.0),
+        Align2::RIGHT_BOTTOM,
+        &class.weapon.name,
+        15.0,
+        fade(white, 0.8),
+    );
     if let Some(r) = g.reload {
         let w = 140.0;
         let bar = egui::Rect::from_min_size(Pos2::new(c.x - w * 0.5, c.y + 46.0), egui::vec2(w, 5.0));
@@ -269,37 +362,8 @@ pub fn draw_hud(
     } else if g.clip == 0 && g.reserve == 0 {
         text(&painter, Pos2::new(c.x, c.y + 46.0), Align2::CENTER_TOP, "NO AMMO", 14.0, clip_color);
     }
-    if let Some(r) = respawn {
-        text(&painter, c, Align2::CENTER_CENTER, &format!("respawn in {:.1}", r.0.max(0.0)), 28.0, white);
-    }
-
-    // Tuning file state, top centre.
-    if let Some(e) = &tuning_status.error {
-        text(
-            &painter,
-            Pos2::new(c.x, screen.min.y + 12.0),
-            Align2::CENTER_TOP,
-            &format!("tuning: {e}"),
-            15.0,
-            Color32::from_rgb(255, 90, 70),
-        );
-    } else if let Some((n, age)) = &tuning_status.notice {
-        let a = (2.5 - age).clamp(0.0, 1.0);
-        text(&painter, Pos2::new(c.x, screen.min.y + 12.0), Align2::CENTER_TOP, n, 15.0, fade(white, a));
-    }
-    if !mode.scripted && cursor.single().is_ok_and(|cur| cur.grab_mode == bevy::window::CursorGrabMode::None) {
-        text(
-            &painter,
-            Pos2::new(c.x, c.y - 80.0),
-            Align2::CENTER_CENTER,
-            "click to play  (Esc frees the mouse, F3 tuning overlay)",
-            18.0,
-            white,
-        );
-    }
 
     if overlay.0 {
-        let fps = if hud.frame_time > 0.0 { 1.0 / hud.frame_time } else { 0.0 };
         let reload = g.reload.map_or("-".to_string(), |r| {
             format!("{:.2}/{:.2}{}", r.elapsed, r.duration, if r.empty { " empty" } else { "" })
         });
@@ -317,17 +381,26 @@ pub fn draw_hud(
                 status.recoil.y, status.recoil.x, status.pattern_index
             ),
             format!("ammo   {}/{}  reload {}  since shot {:.2}", g.clip, g.reserve, reload, g.since_shot.min(99.0)),
-            format!("view   yaw {:6.1} pitch {:+5.1}", aim.aim.view_yaw(), aim.aim.view_pitch()),
-            format!("hits {}  kills {}", hud.hits, hud.kills),
+            format!("view   yaw {:6.1} pitch {:+5.1}", aim.view_yaw(), aim.view_pitch()),
+            format!(
+                "hits {}  kills {}  t {:.1} s  alive {}",
+                hud.hits,
+                hud.kills,
+                mt.time(),
+                mt.soldiers().iter().filter(|s| s.is_alive()).count()
+            ),
         ];
-        let body = lines.join("\n");
-        let pos = Pos2::new(screen.min.x + 12.0, screen.min.y + 12.0);
-        let galley = painter.layout_no_wrap(body, FontId::monospace(13.0), white);
-        let rect = egui::Rect::from_min_size(pos, galley.size()).expand(6.0);
-        painter.rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
-        painter.galley(pos, galley, white);
+        overlay_box(&painter, Pos2::new(screen.min.x + 12.0, screen.min.y + 12.0), &lines.join("\n"), white);
     }
     Ok(())
+}
+
+/// Monospace lines on a dark box.
+fn overlay_box(painter: &egui::Painter, pos: Pos2, body: &str, color: Color32) {
+    let galley = painter.layout_no_wrap(body.to_string(), FontId::monospace(13.0), color);
+    let rect = egui::Rect::from_min_size(pos, galley.size()).expand(6.0);
+    painter.rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+    painter.galley(pos, galley, color);
 }
 
 /// Text with a drop shadow; returns its rectangle.

@@ -3,7 +3,7 @@ name = "battle"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "The first-person shooter of the battles: Mos Eisley from the install, movement, gunplay, animated targets (Bevy)"
+description = "The first-person shooter of the battles: a Conquest match on Mos Eisley from the install, bots on both teams, HUD (Bevy)"
 
 [[bin]]
 name = "battle"
@@ -21,9 +21,6 @@ battle-nav.workspace = true
 battle-ai.workspace = true
 swbf-assets.workspace = true
 ucfb.workspace = true
-# Static colliders and shape casts for the kinematic controller: no scenes,
-# picking or debug drawing.
-avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "parallel"] }
 # gc-map's feature set, plus audio (procedural WAV sounds).
 bevy = { version = "0.20.1", default-features = false, features = [
     "std",

@@ -6,8 +6,10 @@
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 
+use crate::camera::{CameraView, WorldCamera};
 use crate::effects::{EffectAssets, Prewarm, spawn_prewarm};
-use crate::player::{PlayerSpawn, ScriptState, ShotRequests};
+use crate::game::MatchRes;
+use crate::player::{ScriptState, ShotRequests};
 
 /// Frames to wait for screenshots after `quit` before giving up.
 const GIVE_UP_FRAMES: u32 = 600;
@@ -36,7 +38,7 @@ pub fn warm_up(
     mut warm: ResMut<Warmup>,
     mut virt: ResMut<Time<Virtual>>,
     assets: Option<Res<EffectAssets>>,
-    spawn: Res<PlayerSpawn>,
+    camera: Query<&Transform, With<WorldCamera>>,
     prewarm: Query<Entity, With<Prewarm>>,
 ) {
     if warm.frames == 0 {
@@ -47,10 +49,9 @@ pub fn warm_up(
     }
     if !warm.prewarmed
         && let Some(a) = assets
+        && let Ok(cam) = camera.single()
     {
-        let yaw = spawn.yaw.to_radians();
-        let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-        spawn_prewarm(&mut commands, &a, spawn.feet + Vec3::Y * 1.8, forward);
+        spawn_prewarm(&mut commands, &a, cam.translation, cam.rotation * Vec3::NEG_Z);
         warm.prewarmed = true;
     }
     let started = *warm.started.get_or_insert_with(std::time::Instant::now);
@@ -109,9 +110,9 @@ pub fn quit_when_done(
     }
 }
 
-/// A timed run in real time (`battle --bench SECONDS`): the player turns
-/// slowly on the spot while frames are counted, then the frame rates are
-/// printed and the app exits.
+/// A timed run in real time (`battle --bench SECONDS`): the player (or the
+/// free camera, without one) turns slowly on the spot while frames are
+/// counted, then the frame rates are printed and the app exits.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct Bench {
     pub seconds: f32,
@@ -120,6 +121,8 @@ pub struct Bench {
     pub started: Option<std::time::Instant>,
     pub counting: Option<std::time::Instant>,
     pub frame_times: Vec<f32>,
+    /// Most soldiers alive at once during the run.
+    pub alive: usize,
 }
 
 /// What a benchmark measured.
@@ -156,21 +159,28 @@ pub fn bench_result(frame_times: &[f32]) -> Option<BenchResult> {
     })
 }
 
-/// Counts frames, turns the player, and exits with the result (with the
-/// GPU and present mode, since a laptop's power state changes the numbers).
+/// Counts frames, turns the view, and exits with the result (with the
+/// GPU, present mode and soldiers on the field, since a laptop's power
+/// state changes the numbers).
+#[allow(clippy::too_many_arguments)]
 pub fn run_bench(
     time: Res<Time<Real>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut bench: ResMut<Bench>,
-    mut player: Query<&mut crate::player::PlayerAim, With<crate::player::Player>>,
+    mut game: ResMut<MatchRes>,
+    mut view: ResMut<CameraView>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = std::time::Instant::now();
     let started = *bench.started.get_or_insert(now);
-    for mut aim in &mut player {
-        aim.aim.look(Vec2::new(30.0 * time.delta_secs(), 0.0));
+    let turn = Vec2::new(30.0 * time.delta_secs(), 0.0);
+    match game.0.human().filter(|&me| game.0.soldier(me).is_some_and(|s| s.is_alive())) {
+        Some(me) => game.0.look(me, turn),
+        None => view.free.turn(turn),
     }
+    let alive = game.0.soldiers().iter().filter(|s| s.is_alive()).count();
+    bench.alive = bench.alive.max(alive);
     if bench.counting.is_none() {
         if started.elapsed().as_secs_f32() >= bench.settle {
             bench.counting = Some(now);
@@ -184,10 +194,11 @@ pub fn run_bench(
     {
         let gpu = adapter.map_or_else(|| "unknown GPU".into(), |a| format!("{} ({:?})", a.name, a.backend));
         let present = windows.single().map_or_else(|_| "unknown".into(), |w| format!("{:?}", w.present_mode));
+        let size = windows.single().map_or_else(|_| "?".into(), |w| format!("{}x{}", w.width(), w.height()));
         println!(
             "bench: {} frames in {:.1} s: mean {:.0} fps, 1% low {:.0} fps, worst frame {:.1} ms at {:.1} s; \
-             {gpu}, present mode {present}",
-            r.frames, r.seconds, r.mean_fps, r.low_fps, r.worst_ms, r.worst_at
+             {} soldiers alive (most), {size}; {gpu}, present mode {present}",
+            r.frames, r.seconds, r.mean_fps, r.low_fps, r.worst_ms, r.worst_at, bench.alive
         );
         exit.write(AppExit::Success);
     }

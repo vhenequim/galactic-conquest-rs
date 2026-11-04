@@ -1,13 +1,14 @@
-//! Visual effects: bolt streaks, impact sparks and scorch decals, and the
-//! short lights of muzzle flashes and impacts. Everything here only
-//! draws; the simulation lives in [`crate::combat`].
+//! Visual effects: the bolt streaks' look, impact sparks and scorch
+//! decals, and the short lights of muzzle flashes and impacts. Everything
+//! here only draws; [`crate::combat`] turns the match's events into the
+//! messages read here and places the streaks.
 
 use bevy::color::LinearRgba;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 
 use crate::TuningRes;
-use crate::combat::{BoltFlight, BoltLook, FireBolt, Impact};
+use crate::combat::{BoltLook, Impact, MuzzleFlashAt};
 
 /// Decals kept at once; the oldest go first.
 const MAX_DECALS: usize = 160;
@@ -173,36 +174,6 @@ pub fn sync_bolt_materials(
     }
 }
 
-/// Narrowest a bolt is drawn, as an angle from the camera (radians): far
-/// bolts stay a couple of pixels wide.
-pub const MIN_BOLT_ANGLE: f32 = 0.0022;
-
-/// Draws each bolt as a streak whose head sits between its last two
-/// fixed-step positions, never thinner than [`MIN_BOLT_ANGLE`].
-pub fn draw_bolts(
-    fixed: Res<Time<Fixed>>,
-    tuning: Res<TuningRes>,
-    camera: Query<&Transform, (With<crate::camera::WorldCamera>, Without<BoltFlight>)>,
-    mut q: Query<(&BoltFlight, &mut Transform, &mut Visibility)>,
-) {
-    let alpha = fixed.overstep_fraction();
-    let b = &tuning.0.bolt;
-    let eye = camera.single().map(|c| c.translation).ok();
-    for (f, mut t, mut vis) in &mut q {
-        let head = f.drawn_prev.lerp(f.drawn_curr, alpha);
-        let flown = (f.bolt.travelled - f.bolt.speed * fixed.delta_secs() * (1.0 - alpha)).max(0.0);
-        let len = b.length.min(flown + 0.05).max(0.05);
-        let dir = f.bolt.dir;
-        // The capsule mesh is 2 long on Y; stretched, its caps taper the streak.
-        let centre = head - dir * (len * 0.5);
-        let thickness = eye.map_or(b.thickness, |e| b.thickness.max(e.distance(centre) * MIN_BOLT_ANGLE));
-        *t = Transform::from_translation(centre)
-            .with_rotation(Quat::from_rotation_arc(Vec3::Y, dir))
-            .with_scale(Vec3::new(thickness, len * 0.5, thickness));
-        *vis = Visibility::Visible;
-    }
-}
-
 /// Sparks, scorch marks and a flash of light where bolts stop.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_impacts(
@@ -269,16 +240,16 @@ pub fn spawn_impacts(
 }
 
 /// A brief light at the muzzle of every bolt fired.
-pub fn muzzle_lights(mut commands: Commands, mut fire: MessageReader<FireBolt>) {
+pub fn muzzle_lights(mut commands: Commands, mut fire: MessageReader<MuzzleFlashAt>) {
     for f in fire.read() {
-        let (color, at) = match f.look {
-            BoltLook::Player => (Color::srgb(1.0, 0.4, 0.25), f.muzzle.unwrap_or(f.origin) + f.dir * 0.3),
-            BoltLook::Enemy => (Color::srgb(0.35, 1.0, 0.4), f.origin + f.dir * 0.5),
+        let color = match f.look {
+            BoltLook::Player => Color::srgb(1.0, 0.4, 0.25),
+            BoltLook::Enemy => Color::srgb(0.35, 1.0, 0.4),
         };
         commands.spawn((
             Flash { life: 0.045, max_life: 0.045, intensity: 60_000.0 },
             PointLight { color, intensity: 60_000.0, range: 7.0, shadow_maps_enabled: false, ..default() },
-            Transform::from_translation(at),
+            Transform::from_translation(f.at),
         ));
     }
 }

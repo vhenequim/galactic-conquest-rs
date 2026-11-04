@@ -24,8 +24,8 @@ use soldier::{ViewmodelAnimator, ViewmodelConfig, ViewmodelMotion, Xform};
 
 use crate::TuningRes;
 use crate::camera::ViewmodelCamera;
+use crate::game::MatchRes;
 use crate::level::Map;
-use crate::player::{Gun, Mover, Player};
 use crate::rig::{self, DrawOptions};
 use crate::tuning::ViewmodelTuning;
 use crate::viewmodel::{MuzzleFlash, MuzzleLight, VIEWMODEL_LAYER, ViewmodelRoot, smoothstep};
@@ -126,8 +126,8 @@ pub fn spawn_viewmodel(
     commands.entity(cam).add_child(root);
     let flipped = commands.spawn((FpFlip, flip(), Visibility::default(), layer.clone())).id();
     commands.entity(root).add_child(flipped);
-    let opts = DrawOptions { layers: Some(layer.clone()), no_shadows: true };
-    let joints = rig::spawn(&mut commands, flipped, &rig_meshes, &pose, &opts);
+    let opts = DrawOptions { layers: Some(layer.clone()), no_shadows: true, bounds: None };
+    let joints = rig::spawn(&mut commands, flipped, &rig_meshes, &pose, &opts).joints;
     let muzzle = fp.weapon.as_ref().and_then(|w| w.muzzle());
     if let (Some(&j), Some(m)) = (weapon_joint.and_then(|j| joints.get(j)), muzzle) {
         let at = Vec3::from(m.translation);
@@ -174,17 +174,17 @@ pub fn spawn_viewmodel(
 pub fn animate_viewmodel(
     time: Res<Time>,
     map: Option<Res<Map>>,
-    player: Query<(&Mover, &Gun), With<Player>>,
+    game: Res<MatchRes>,
     mut rigs: Query<(&mut FpRig, &Transform), With<ViewmodelRoot>>,
     mut transforms: Query<&mut Transform, Without<ViewmodelRoot>>,
     mut muzzle_out: ResMut<ViewmodelMuzzle>,
 ) {
     let Some(map) = map else { return };
     let Some(fp) = map.0.player.as_ref().and_then(|p| p.first_person.as_ref()) else { return };
-    let Ok((mover, gun)) = player.single() else { return };
+    let Some(soldier) = game.0.human().and_then(|me| game.0.soldier(me)) else { return };
     let Ok((mut rig, root)) = rigs.single_mut() else { return };
-    let m = &mover.0;
-    let g = &gun.0;
+    let m = &soldier.mover;
+    let g = &soldier.gun;
     // Aimed, the rifle sits a hand's width from the eye: the clip's kick
     // would throw it across the screen, so only the camera's own kick plays.
     let shots = u32::from(g.since_shot < rig.last_since_shot && g.ads < 0.3);

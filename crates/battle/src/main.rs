@@ -1,5 +1,6 @@
-//! `battle`: the first-person shooter on Mos Eisley (read from the
-//! install), or in a test arena. See the "Battle" section of the README.
+//! `battle`: the first-person shooter, a Conquest match on Mos Eisley
+//! (read from the install) with bots on both teams, or in a test arena.
+//! See the "Battle" section of the README.
 
 use std::path::PathBuf;
 
@@ -8,7 +9,11 @@ use bevy::app::AppExit;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(name = "battle", version, about = "First-person shooter: Mos Eisley from your install, or a test arena")]
+#[command(
+    name = "battle",
+    version,
+    about = "First-person shooter: a Conquest match on Mos Eisley from your install, or in a test arena"
+)]
 struct Cli {
     /// Mission to play, read from the install
     #[arg(long, default_value = "tat2g_con", conflicts_with = "arena")]
@@ -53,18 +58,36 @@ struct Cli {
     /// Window height in pixels
     #[arg(long, default_value_t = 900)]
     height: u32,
-    /// Conquest (S2, not played yet): soldiers per team, "28" or "imp=20,all=28"
+    /// Soldiers per team (the human counts), "28" or "imp=20,all=28" [default: the mission's]
     #[arg(long, value_name = "N|SIDE=N,..")]
     units: Option<TeamOverride<u16>>,
-    /// Conquest (S2, not played yet): starting tickets per team, "150" or "imp=150,all=100"
+    /// Starting tickets per team, "150" or "imp=150,all=100" [default: the mission's]
     #[arg(long, value_name = "N|SIDE=N,..")]
     tickets: Option<TeamOverride<u16>>,
-    /// Conquest (S2, not played yet): bot difficulty (easy, normal, hard, elite), or "imp=hard,all=normal"
+    /// Bot difficulty (easy, normal, hard, elite), or "imp=hard,all=normal"
     #[arg(long, value_name = "LEVEL|SIDE=LEVEL,..")]
     difficulty: Option<TeamOverride<Difficulty>>,
-    /// Conquest (S2, not played yet): match seed
+    /// Match seed (a seed plays the same match as the lab's)
     #[arg(long)]
     seed: Option<u64>,
+    /// No human: watch an all-bot match with a free camera (F follows a soldier, G flies)
+    #[arg(long)]
+    spectate: bool,
+    /// Bots think and spawn (on), or neither (off: only the human plays)
+    #[arg(long, value_name = "on|off", default_value = "on", value_parser = parse_onoff, action = clap::ArgAction::Set)]
+    bots: bool,
+    /// Draw every soldier's rig at full cost (no shadow cut-off, no culled
+    /// or slowed posing), to measure what the shortcuts save
+    #[arg(long)]
+    no_rig_lod: bool,
+}
+
+fn parse_onoff(s: &str) -> Result<bool, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        _ => Err(format!("{s:?}: on or off")),
+    }
 }
 
 fn main() -> AppExit {
@@ -100,6 +123,9 @@ fn main() -> AppExit {
             seed: cli.seed,
             ..Default::default()
         },
+        spectate: cli.spectate,
+        bots: cli.bots,
+        rig_lod: !cli.no_rig_lod,
     })
 }
 
@@ -111,5 +137,10 @@ mod tests {
     fn cli_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+        let cli = Cli::parse_from(["battle", "--spectate", "--bots", "off", "--units", "imp=20", "--seed", "4"]);
+        assert!(cli.spectate && !cli.bots);
+        assert_eq!(cli.units.unwrap().get("imp", battle_sim::TeamId::ONE), Some(20));
+        assert!(Cli::parse_from(["battle"]).bots);
+        assert!(Cli::try_parse_from(["battle", "--bots", "maybe"]).is_err());
     }
 }
