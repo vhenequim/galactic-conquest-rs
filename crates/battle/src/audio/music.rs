@@ -258,14 +258,16 @@ pub fn drive_music(
             Some(_) | None => player.request(target),
         }
     }
-    // Decode the next segment while this one plays.
+    // Decode the next segment while this one plays, of the mood wanted
+    // now: a mood change (start to middle) also joins without a gap.
     if let Some((_, mood, _)) = player.current
-        && mood == target
         && !mood.is_final()
-        && player.ready.is_none()
+        && !target.is_final()
         && player.pending.is_none()
+        && player.ready.as_ref().is_none_or(|(r, _, _)| *r != target)
     {
-        player.request(mood);
+        player.ready = None;
+        player.request(target);
     }
 }
 
