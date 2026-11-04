@@ -332,17 +332,34 @@ Left:
   (E-11, A280, imperial and rebel voices) and the Clone Wars (DC-15A, E-5,
   the B2's wrist blaster, clone and droid foley, droid deaths, clone and
   droid chatter, the Republic announcer). The mission picks the era.
-- Positional: Bevy's pan, the game's own falloff per sound scaled for a
-  300 m map, a duller distant copy, one occlusion ray per sound.
+- Positional: Bevy's pan (lifted 2.5 dB so a sound ahead matches a
+  non-positional one), the game's own falloff per sound scaled for a
+  300 m map, a duller distant copy of shots, one occlusion ray per sound,
+  a little quieter behind the listener (rodio's pan has no front/back).
 - Bolt impacts by surface (ground or wall, from the hit's normal; the game
-  itself has one impact sound for every material), the desert ambience,
-  low battle music following the tickets and victory or defeat music at
-  the end, announcer lines for posts, bleeding and low tickets.
-- The bot callout hook (`audio::Callout`), with no caller yet.
+  itself has one impact sound for every material: its 21 variants split
+  by how they measure, all played), a near miss as a short pass-by baked
+  from the bolt's looping hum, the desert ambience, low battle music
+  following the tickets (gapless, a missing mood falls back to the one
+  before) and victory or defeat music at the end, announcer lines for
+  posts, bleeding and low tickets (one officer: lines queue).
+- The bots' callouts (`AgentNote::Callout`, the R1 bots) play in their
+  side's voice, with a shout's falloff (10 to 90 m); `covering` uses the
+  stock "defend" line and `reloading` the "need ammo" one.
+- Review fixes (2026-11-04): clips with no or an absurd sample rate (a
+  mod's bank) are refused at load instead of crashing the player; pain
+  chance no longer applied twice; the callout gap starts only when a line
+  plays; same-rifle detection by sample, not by name; neutralizing an
+  enemy post plays the capture stinger lower (the "goodie" sound it used
+  was a held post's idle hum); a post lost then captured rings "lost"
+  once; decoded clips share their bytes.
 - Not done: menu and galaxy music for `gc-map` (it has no audio yet); a
   mods folder for sound overrides (nobody has listened to the WSENF bank,
   so there is no evidence it is better); the cantina's own ambience inside
-  the cantina; per-material footsteps (metal and stone foley exist).
+  the cantina; per-material footsteps (metal and stone foley exist); a
+  stronger stereo image (rodio caps left/right at 6 dB); the posts' own
+  idle hums (goodie/baddie) as positional loops at each post; nothing yet
+  listened to by ear.
 
 ## S3 Playable battle
 

@@ -304,22 +304,27 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   B2's wrist blaster (the game's E-5 sample, played lower), clone steps
   and droid clank, the droid breaking apart. Every faction's rifle sounds
   different, so friend and foe stay apart. Other soldiers' shots,
-  footsteps, pain and deaths, bolt impacts (ground and wall variants) and
-  the hum of a bolt passing close come from where they happen: panned,
-  faded with distance by each sound's own range, duller beyond 60 m, and
-  quieter and duller behind a wall (one ray through the map per sound). At
-  most a few copies of a sound play at once, loudest first. Your side's
-  officer announces posts captured and lost, the fight going for or
-  against you and low tickets; your side's battle music plays low (start,
-  middle and end by your tickets; victory or defeat at the end) over the
-  desert ambience. Hit ticks, the headshot ding and the kill confirm stay
-  synthesized, as the game has none; so does anything the install lacks.
-  The `audio` block of `tuning.ron` sets the master, effects, music,
-  voice and ambience volumes and the falloff, and reloads with the file.
-  Bots can call out (`audio::Callout`: contact, taking fire, moving, man
-  down, reloading, grenade, medic, enemy down, acknowledge; the droids
-  answer "Roger roger"): the hook plays the soldier's side's chatter line
-  where it stands, but no bot sends one yet.
+  footsteps, pain and deaths, bolt impacts (all 21 of the game's
+  variants: five dull ones on the ground, sixteen sizzles on walls) and a
+  short pass-by of the bolt's hum at a near miss come from where they
+  happen: panned, faded with distance by each sound's own range, a shot
+  duller beyond 60 m, any sound quieter and duller behind a wall (one ray
+  through the map per sound) and a little quieter behind you. At most a
+  few copies of a sound play at once, loudest first. Your side's officer
+  announces posts captured and lost, the fight going for or against you
+  and low tickets, one line at a time; your side's battle music plays low
+  (start, middle and end by your tickets, the pieces joined without a
+  gap; victory or defeat at the end) over the desert ambience. Hit ticks,
+  the headshot ding and the kill confirm stay synthesized, as the game has
+  none; so does anything the install lacks. The `audio` block of
+  `tuning.ron` sets the master, effects, music, voice and ambience
+  volumes, the falloff and a few trims (your own hurt grunt, sounds
+  behind you), and reloads with the file.
+  The bots' callouts (contact, taking fire, man down, moving, covering,
+  reloading) play in their side's own voice where the bot stands, one per
+  bot every 4 s; the droids answer "Roger roger" when they move.
+  `audio::Callout` takes a few more (grenade, medic, enemy down,
+  acknowledge) for later callers.
 
 Verification runs render with a fixed 1/60 s per frame after a warm-up (at
 least 6 s of wall-clock time on a map, while its pipelines compile), so they
