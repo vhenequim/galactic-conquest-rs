@@ -30,3 +30,8 @@ battle-sim = { path = "crates/battle-sim" }
 battle-nav = { path = "crates/battle-nav" }
 battle-ai = { path = "crates/battle-ai" }
 battle-lab = { path = "crates/battle-lab" }
+
+# Debug builds keep full debug info only for our own crates. Dependencies such as
+# Bevy get none, which keeps each debug executable and its PDB several times smaller.
+[profile.dev.package."*"]
+debug = false
