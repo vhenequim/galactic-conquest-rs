@@ -10,6 +10,14 @@
 //! [`THREAT_RANGE`] of a member that is shooting at the squad (a member
 //! under fire) or has a clear line to a member. Distant callouts leave
 //! the squad on its way to the objective.
+//!
+//! The **contact drill** (R1, `docs/design/reactive-bots.md` 3.6): a
+//! member's "Taking fire" or "Man down" callout reaching the squad
+//! ([`Squad::alarm`]) makes it update at once (the next tick's serial pass)
+//! and take `GetToCover` from the caller's estimate for at least
+//! [`DRILL_SECONDS`]: the member with the best line to it, not under fire,
+//! gives cover fire, the others take cover facing it. The drill overrides
+//! leapfrogging toward a post and a running flank, then hands back.
 
 use battle_nav::NavMesh;
 use battle_sim::rng::SimRng;
@@ -24,7 +32,11 @@ pub const SQUAD_SIZE: usize = 4;
 /// Seconds between squad updates.
 pub const SQUAD_PERIOD: f32 = 0.5;
 /// A contact this close to a member can make the squad take cover, metres.
-pub const THREAT_RANGE: f32 = 40.0;
+pub const THREAT_RANGE: f32 = 60.0;
+/// A contact drill lasts at least this long after the last alarm, seconds.
+pub const DRILL_SECONDS: f32 = 4.0;
+/// A known contact this close to the drill's estimate replaces it, metres.
+const DRILL_MATCH: f32 = 15.0;
 /// Eye height used for the squad's line-of-sight tests, metres.
 const EYE: f32 = 1.6;
 
@@ -127,6 +139,8 @@ pub struct Squad {
     rolled: Option<(Option<SoldierId>, f32)>,
     pub rng: SimRng,
     pub next_update: f32,
+    /// The contact drill: the threat estimate and until when.
+    pub drill: Option<(Vec3, f32)>,
 }
 
 /// One member as the squad sees it.
@@ -171,7 +185,15 @@ impl Squad {
             rolled: None,
             rng,
             next_update: first_update,
+            drill: None,
         }
+    }
+
+    /// A member's "Taking fire" or "Man down" reached the squad: the
+    /// contact drill on the estimate `at`, from this tick.
+    pub fn alarm(&mut self, at: Vec3, now: f32) {
+        self.drill = Some((at, now + DRILL_SECONDS));
+        self.next_update = self.next_update.min(now);
     }
 
     /// Callouts whose delay is over, removed from the queue.
@@ -241,20 +263,48 @@ impl Squad {
             }
         }
 
-        if let Some(c) = contact
+        // The contact drill overrides everything else while it lasts.
+        if self.drill.is_some_and(|(_, until)| now >= until) {
+            self.drill = None;
+        }
+        let drill_at = self.drill.map(|(at, _)| {
+            self.knowledge
+                .iter()
+                .filter(|k| now - k.last < 3.0 && k.pos.distance(at) < DRILL_MATCH)
+                .min_by(|a, b| a.pos.distance(at).total_cmp(&b.pos.distance(at)))
+                .map_or(at, |k| k.pos)
+        });
+        let mut threat_at = contact.map(|c| c.pos);
+        if let Some(at) = drill_at {
+            threat_at = Some(at);
+            let fire_line = |i: usize| (inp.clear)(inp.members[i].feet + Vec3::Y * EYE, at);
+            let suppressor = alive
+                .iter()
+                .copied()
+                .max_by(|&a, &b| {
+                    let k = |i: usize| (fire_line(i) && !inp.members[i].under_fire, !inp.members[i].under_fire);
+                    k(a).cmp(&k(b)).then(b.cmp(&a))
+                })
+                .map_or(leader.id, |i| inp.members[i].id);
+            let keep = match &self.behaviour {
+                Behaviour::GetToCover { suppressor } => Some(*suppressor),
+                _ => None,
+            };
+            self.behaviour = Behaviour::GetToCover { suppressor: keep.unwrap_or(suppressor) };
+        } else if let Some(c) = contact
             && alive.len() >= 2
         {
             let flanking = matches!(self.behaviour, Behaviour::Flank { .. });
             let static_for = self.watch.map_or(0.0, |(_, _, t)| now - t);
             let rolled = self.rolled.is_some_and(|(id, t)| id == c.soldier && now - t < 15.0);
-            if !flanking && static_for >= 4.0 && alive.len() >= 3 && !rolled {
+            // Flank a known enemy (not a guessed direction), one flanker.
+            if !flanking && c.soldier.is_some() && static_for >= 4.0 && alive.len() >= 3 && !rolled {
                 self.rolled = Some((c.soldier, now));
                 if self.rng.chance(inp.flank_chance) {
                     let from = leader.feet;
                     let sees = |p: Vec3| (inp.clear)(c.pos + Vec3::Y * 0.4, p + Vec3::Y * 1.3);
                     if let Some(route) = flank_route(inp.nav, from, c.pos, &sees) {
-                        let n = if alive.len() >= 4 { 2 } else { 1 };
-                        let flankers: Vec<SoldierId> = alive.iter().rev().take(n).map(|&i| inp.members[i].id).collect();
+                        let flankers: Vec<SoldierId> = alive.iter().rev().take(1).map(|&i| inp.members[i].id).collect();
                         self.behaviour =
                             Behaviour::Flank { flankers, route: route.points, contact: c.pos, until: now + 25.0 };
                     }
@@ -340,7 +390,7 @@ impl Squad {
                     }
                 }
                 Behaviour::GetToCover { suppressor } => {
-                    let at = contact.map_or(m.feet, |c| c.pos);
+                    let at = threat_at.unwrap_or(m.feet);
                     if *suppressor == m.id { MemberOrder::Suppress(at) } else { MemberOrder::TakeCover(at) }
                 }
                 Behaviour::AdvanceCover { phase, .. } => {
@@ -564,8 +614,8 @@ mod tests {
             squad.update(&inp, &mut orders);
             orders
         };
-        // 60 m away across the arena: the squad keeps following its leader.
-        let far = run(Vec3::new(20.0, 1.2, 25.0), false);
+        // Over 70 m away across the arena: the squad keeps following its leader.
+        let far = run(Vec3::new(30.0, 1.2, 35.0), false);
         assert!(far.iter().all(|o| !matches!(o, MemberOrder::TakeCover(_))), "{far:?}");
         // 20 m away and shooting at the squad: cover.
         let near = run(Vec3::new(-5.0, 1.2, -8.0), true);

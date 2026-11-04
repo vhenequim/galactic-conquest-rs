@@ -101,6 +101,54 @@ pub struct BotProfile {
     pub stop_wait: f32,
     /// May jump when hurt at close range.
     pub combat_jump: bool,
+
+    // Reactions (docs/design/reactive-bots.md). Ranges are uniform [lo, hi].
+    /// Delay between being shot at and acting on it.
+    pub startle: [f32; 2],
+    /// Chance of moving when shot at; the rest fight from where they stand.
+    pub react_chance: f32,
+    /// Path radius of the reaction's cover search for an unknown and a
+    /// known shooter, metres.
+    pub react_radius: [f32; 2],
+    /// Delay before a friend's hit or death that a bot saw or heard alerts it.
+    pub alert_reaction: [f32; 2],
+    /// Multiplier on the suppression near misses add.
+    pub suppress_gain: f32,
+    /// The first peek after reaching cover in danger (or on a squad's contact drill).
+    pub first_peek: [f32; 2],
+    /// Chance that an alerted bot without a line to the threat steps out to
+    /// get eyes on it; the rest take cover.
+    pub eyes_on_chance: f32,
+    /// Seconds an enemy seen where the last hit came from is the preferred target.
+    pub revenge: f32,
+    /// Target choice bonus of that enemy.
+    pub revenge_bonus: f32,
+    /// Multiplier on the chance to investigate a contact.
+    pub investigate: f32,
+    /// Threat added by a hit, a near miss, a friend hit and a friend killed
+    /// (seen or within 15 m) and a team mate's callout within 40 m.
+    pub threat_hit: f32,
+    pub threat_near_miss: f32,
+    pub threat_ally_hit: f32,
+    pub threat_ally_killed: f32,
+    pub threat_callout: f32,
+    /// Threat added per enemy burst heard is `threat_heard / (d + 5 m)`,
+    /// and hearing alone never raises threat above `threat_heard_cap`.
+    pub threat_heard: f32,
+    pub threat_heard_cap: f32,
+    /// Share of threat kept after one second.
+    pub threat_keep: f32,
+    /// Threat level thresholds: alert enter and leave, danger enter and leave.
+    pub alert_at: [f32; 2],
+    pub danger_at: [f32; 2],
+    /// Suppression (from near misses in cover) that pins a bot, and how long.
+    pub pinned_at: f32,
+    pub pinned_time: [f32; 2],
+    /// Least time in cover once there, by the level when it arrived (alert,
+    /// danger, pinned), before the calm rule may send it back out.
+    pub hold_alert: [f32; 2],
+    pub hold_danger: [f32; 2],
+    pub hold_pinned: [f32; 2],
 }
 
 impl BotProfile {
@@ -108,11 +156,12 @@ impl BotProfile {
     pub fn for_difficulty(d: Difficulty) -> BotProfile {
         // easy, normal, hard, elite
         let pick = |v: [f32; 4]| v[d as usize];
+        let pair = |v: [[f32; 2]; 4]| v[d as usize];
         BotProfile {
             notice_time: pick([0.50, 0.35, 0.25, 0.20]),
             perception_lag: pick([0.15, 0.11, 0.08, 0.06]),
             reaction_mean: pick([0.60, 0.40, 0.28, 0.20]),
-            callout_delay: pick([1.2, 0.7, 0.5, 0.4]),
+            callout_delay: pick([1.0, 0.6, 0.45, 0.35]),
             memory_seen: pick([8.0, 15.0, 15.0, 20.0]),
             memory_heard: 6.0,
             lead: pick([0.3, 0.6, 0.8, 0.95]),
@@ -148,6 +197,31 @@ impl BotProfile {
             counter_tap: d >= Difficulty::Hard,
             stop_wait: pick([0.08, 0.2, 0.3, 0.4]),
             combat_jump: d == Difficulty::Elite,
+            startle: pair([[0.25, 0.45], [0.12, 0.25], [0.08, 0.18], [0.06, 0.14]]),
+            react_chance: pick([0.55, 0.85, 0.95, 1.0]),
+            react_radius: pair([[8.0, 12.0], [10.0, 16.0], [10.0, 16.0], [12.0, 18.0]]),
+            alert_reaction: pair([[0.4, 0.8], [0.2, 0.45], [0.15, 0.35], [0.12, 0.3]]),
+            suppress_gain: pick([1.3, 1.0, 0.85, 0.7]),
+            first_peek: pair([[1.0, 2.0], [0.4, 1.0], [0.3, 0.8], [0.25, 0.6]]),
+            eyes_on_chance: 0.5,
+            revenge: pick([4.0, 7.5, 7.5, 7.5]),
+            revenge_bonus: 0.5,
+            investigate: pick([0.5, 1.0, 1.0, 1.0]),
+            threat_hit: 0.5,
+            threat_near_miss: 0.25,
+            threat_ally_hit: 0.3,
+            threat_ally_killed: 0.4,
+            threat_callout: 0.15,
+            threat_heard: 1.0,
+            threat_heard_cap: 0.3,
+            threat_keep: 0.6,
+            alert_at: [0.15, 0.08],
+            danger_at: [0.40, 0.25],
+            pinned_at: 1.0,
+            pinned_time: [3.0, 6.0],
+            hold_alert: [1.5, 4.0],
+            hold_danger: [2.0, 5.0],
+            hold_pinned: [3.0, 6.0],
         }
     }
 }
@@ -240,6 +314,23 @@ mod tests {
             assert!(b.reaction_mean <= a.reaction_mean && b.sigma_floor <= a.sigma_floor, "{} {}", w[0], w[1]);
             assert!(b.notice_time <= a.notice_time && b.max_turn_rate >= a.max_turn_rate);
             assert!(b.recoil_comp >= a.recoil_comp && b.lead >= a.lead);
+            // Harder bots react sooner and more often; every level reacts.
+            assert!(b.startle[1] <= a.startle[1] && b.react_chance >= a.react_chance && a.react_chance > 0.0);
+            assert!(b.alert_reaction[1] <= a.alert_reaction[1] && b.first_peek[1] <= a.first_peek[1]);
+            assert!(b.callout_delay <= a.callout_delay && b.suppress_gain <= a.suppress_gain);
+        }
+    }
+
+    #[test]
+    fn ranges_are_ordered_and_threat_levels_have_hysteresis() {
+        for d in Difficulty::ALL {
+            let p = BotProfile::for_difficulty(d);
+            for r in [p.startle, p.alert_reaction, p.first_peek, p.react_radius, p.pinned_time, p.hold_alert] {
+                assert!(r[0] <= r[1], "{d}: {r:?}");
+            }
+            assert!(p.alert_at[1] < p.alert_at[0] && p.danger_at[1] < p.danger_at[0]);
+            // Hearing alone stays below danger (it needs a personal stimulus).
+            assert!(p.threat_heard_cap < p.danger_at[0]);
         }
     }
 

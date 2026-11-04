@@ -4,7 +4,8 @@
 //! threat (the nav module's protect table as a cheap filter when it is
 //! filled in, then rays), a peek pose that can fire back, range, cover
 //! from other threats, distance, the objective, spacing from friends and
-//! their lines of fire; the pick is a softmax over the best five. Threat
+//! their lines of fire; the pick is a softmax over the best five (the
+//! contact reaction has its own rules, [`Purpose::React`]). Threat
 //! positions are percepts (remembered contacts), never true positions.
 
 use std::cell::RefCell;
@@ -35,7 +36,21 @@ pub enum Purpose {
     Retreat,
     /// Cover that also comes at the primary threat from the side.
     Flank,
+    /// The contact reaction (`docs/design/reactive-bots.md` 3.2): the
+    /// nearest spot that hides from the threat's estimated direction and
+    /// 15 degrees either side of it, reached without running toward the
+    /// threat and, when the threat can see the bot, breaking its line
+    /// within [`REACT_BREAK`].
+    React,
 }
+
+/// A reaction's path must leave the threat's sight within this when the
+/// threat sees the bot (about half a second of sprinting), metres.
+pub const REACT_BREAK: f32 = 5.0;
+/// A reaction's path may run toward the threat for at most this, metres.
+pub const REACT_TOWARD: f32 = 2.0;
+/// The reaction's direction error margin, degrees.
+pub const REACT_FAN: f32 = 15.0;
 
 /// A chosen position.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +84,60 @@ pub struct Evaluation<'a> {
     pub radius: f32,
     pub max_candidates: usize,
     pub temperature: f32,
+    /// Score of a peek pose that sees the primary threat (1.5; more for a
+    /// squad's contact drill, whose members should fire back from cover).
+    pub peek_weight: f32,
+    /// [`Purpose::React`]: the threat can see the bot, so the path must
+    /// break its line early.
+    pub seen: bool,
+    /// [`Purpose::React`] inside a capture region: only spots inside it,
+    /// when there are any.
+    pub region: Option<usize>,
+}
+
+impl Evaluation<'_> {
+    /// The default peek weight.
+    pub const PEEK_WEIGHT: f32 = 1.5;
+}
+
+/// The three rays of [`Purpose::React`]: hidden (crouched) from the threat
+/// estimate and from points 15 degrees either side of it at its distance.
+pub fn hides_fan(world: &SceneWorld, p: Vec3, threat: Vec3) -> (bool, bool) {
+    let (crouch, stand) = hides(world, p, threat);
+    if !crouch {
+        return (false, false);
+    }
+    let to = threat - p;
+    let mut stand_all = stand;
+    for deg in [-REACT_FAN, REACT_FAN] {
+        let (s, c) = deg.to_radians().sin_cos();
+        let t = p + Vec3::new(to.x * c + to.z * s, to.y, -to.x * s + to.z * c);
+        let (cr, st) = hides(world, p, t);
+        if !cr {
+            return (false, false);
+        }
+        stand_all &= st;
+    }
+    (true, stand_all)
+}
+
+/// Metres along the straight line from `from` to `to` (1 m steps) until a
+/// standing chest is hidden from `threat`, and the share of the steps it can
+/// see. A line that never breaks returns its length.
+pub fn path_exposure(world: &SceneWorld, from: Vec3, to: Vec3, threat: Vec3) -> (f32, f32) {
+    let len = flat(to - from).length();
+    let steps = (len.ceil() as usize).clamp(1, 16);
+    let eye = threat_eye(threat);
+    let (mut first, mut seen) = (None, 0usize);
+    for k in 1..=steps {
+        let q = from.lerp(to, k as f32 / steps as f32);
+        if world.clear_line(eye, q + Vec3::Y * STAND_CHEST) {
+            seen += 1;
+        } else if first.is_none() {
+            first = Some(len * k as f32 / steps as f32);
+        }
+    }
+    (first.unwrap_or(len), seen as f32 / steps as f32)
 }
 
 /// The eye of a threat at chest `c`.
@@ -111,6 +180,7 @@ fn peeks(p: Vec3, threat: Vec3, high: bool) -> Vec<Vec3> {
 /// Scores the candidates and picks one (`None` when nothing is worth going to).
 pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
     let primary = *ev.threats.first()?;
+    let react = ev.purpose == Purpose::React;
     let mut cands: Vec<(Vec3, Option<&battle_nav::CoverPoint>)> = Vec::new();
     let mut ids = Vec::new();
     ev.nav.covers_near(ev.me, ev.radius, &mut ids);
@@ -118,17 +188,28 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
         let c = ev.nav.cover(*id);
         cands.push((c.pos, Some(c)));
     }
-    let r0 = 3.0f32;
-    for k in 0..RING_SAMPLES {
-        let a = (k as f32 + rng.next_f32()) / RING_SAMPLES as f32 * std::f32::consts::TAU;
-        let r = rng.range(r0, ev.radius.max(r0 + 1.0));
-        let q = ev.me + Vec3::new(a.cos() * r, 0.0, a.sin() * r);
-        let Some(y) = floor_at(ev.world, q.x, q.z, ev.me.y + 2.0, ev.me.y - 3.0) else { continue };
-        let q = Vec3::new(q.x, y, q.z);
-        if ev.nav.walkable_line(ev.me, q) {
-            cands.push((q, None));
+    // A reaction also looks right around the bot (2.5 and 5 m), for a
+    // step that breaks the line.
+    let rings: &[(f32, f32)] = if react { &[(2.5, 2.5), (5.0, 5.0), (3.0, 0.0)] } else { &[(3.0, 0.0)] };
+    for &(lo, hi) in rings {
+        let hi = if hi > 0.0 { hi } else { ev.radius.max(lo + 1.0) };
+        for k in 0..RING_SAMPLES {
+            let a = (k as f32 + rng.next_f32()) / RING_SAMPLES as f32 * std::f32::consts::TAU;
+            let r = if hi > lo { rng.range(lo, hi) } else { lo };
+            let q = ev.me + Vec3::new(a.cos() * r, 0.0, a.sin() * r);
+            let Some(y) = floor_at(ev.world, q.x, q.z, ev.me.y + 2.0, ev.me.y - 3.0) else { continue };
+            let q = Vec3::new(q.x, y, q.z);
+            if ev.nav.walkable_line(ev.me, q) {
+                cands.push((q, None));
+            }
         }
     }
+    let toward = flat(primary - ev.me).normalize_or(Vec3::Z);
+    // Inside a capture region, a reaction keeps to the region when it can.
+    let in_region_only = ev
+        .region
+        .filter(|_| react)
+        .filter(|&post| cands.iter().any(|(p, _)| in_region(ev.scene, post, *p) && p.distance(ev.me) <= ev.radius));
     let mut scored: Vec<Spot> = Vec::new();
     for (p, cover) in cands {
         if ev.claims.iter().any(|c| c.distance(p) < 1.2) {
@@ -138,6 +219,47 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
         let straight = ev.nav.walkable_line(ev.me, p);
         let path = dist * if straight { 1.0 } else { 1.4 };
         if path > ev.radius * 1.5 {
+            continue;
+        }
+        if react {
+            if path > ev.radius {
+                continue;
+            }
+            if in_region_only.is_some_and(|post| !in_region(ev.scene, post, p)) {
+                continue;
+            }
+            // Never run at the threat to reach cover (The Last of Us' fix).
+            let step = flat(p - ev.me);
+            if step.length() > REACT_TOWARD && step.normalize_or_zero().dot(toward) > 0.5 {
+                continue;
+            }
+            let (crouch, stand) = hides_fan(ev.world, p, primary);
+            if !crouch {
+                continue;
+            }
+            let (breaks, exposed) = if straight { path_exposure(ev.world, ev.me, p, primary) } else { (path, 1.0) };
+            if ev.seen && path > REACT_BREAK && breaks > REACT_BREAK {
+                continue;
+            }
+            let high = stand || cover.is_some_and(|c| c.height == CoverHeight::High);
+            let pk: Vec<Vec3> = match cover.map(|c| c.peek) {
+                Some([Some(l), Some(r), _]) if high => vec![l, r],
+                _ => peeks(p, primary, high),
+            };
+            let mut score = 3.0 + 2.0 * (1.0 - path / ev.radius.max(1.0)).max(0.0) - 1.5 * exposed;
+            if pk.iter().any(|q| ev.world.clear_line(*q + Vec3::Y * STAND_EYE, primary)) {
+                // 1.0 as the design has it, more when the squad wants fire back.
+                score += ev.peek_weight / Evaluation::PEEK_WEIGHT;
+            }
+            if let Some(post) = ev.objective
+                && in_region(ev.scene, post, p)
+            {
+                score += 0.5;
+            }
+            if ev.friends.iter().chain(ev.claims).all(|f| f.distance(p) >= 3.0) {
+                score += 0.5;
+            }
+            scored.push(Spot { pos: p, high, peeks: pk, covered: true, score });
             continue;
         }
         // The protect table, when the nav module filled it in, rules out open spots cheaply.
@@ -165,7 +287,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
                     score += 3.0;
                     // A peek pose that sees the threat (the poses the bot will use).
                     if pk.iter().any(|q| ev.world.clear_line(*q + Vec3::Y * STAND_EYE, primary)) {
-                        score += 1.5;
+                        score += ev.peek_weight;
                     }
                 }
                 score += in_range(d_threat);
@@ -190,6 +312,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
                     score += (angle_between(flat(primary - p), flat(primary - ev.me)) / 90.0).min(1.0);
                 }
             }
+            Purpose::React => unreachable!("scored above"),
             Purpose::Retreat => {
                 let all_hidden = covered && ev.threats.iter().skip(1).take(3).all(|t| hides(ev.world, p, *t).0);
                 if !all_hidden {
@@ -346,6 +469,9 @@ mod tests {
             radius: 12.0,
             max_candidates: 40,
             temperature: 0.2,
+            peek_weight: Evaluation::PEEK_WEIGHT,
+            seen: false,
+            region: None,
         };
         let mut rng = SimRng::new(4);
         let spot = evaluate(&ev, &mut rng).expect("cover behind the block");

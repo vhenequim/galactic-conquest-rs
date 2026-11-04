@@ -2,6 +2,20 @@
 //! machine, and the fight layer (target choice, reaction, aim, trigger,
 //! fight movement) on top of any action. Reads only the bot's own
 //! [`Perception`], its team's view and public match state.
+//!
+//! R1 (`docs/design/reactive-bots.md`) adds a hard layer before the
+//! utility goals: the **contact reaction** ([`Goal::React`]). Shot at, a
+//! bot keeps doing what it did for its `startle`, finishes the burst it is
+//! firing at the shooter when it was already in that duel, then (with
+//! `react_chance`) moves to the nearest spot that hides it from the
+//! shooter's estimated direction, sprinting when it is over 4 m away; with
+//! no cover it fights where it stands (strafing or crouched) or steps
+//! across the line. Moving to a new position **displaces**: no stop to
+//! shoot, no trigger, until it arrives. In cover it ducks, peeks soon
+//! (`first_peek`), and leaves by one rule: after its hold time and once the
+//! fight has been calm for `COVER_CALM`. Friends' hits, deaths and
+//! callouts alert a bot: it turns to the estimate and gets eyes on it or
+//! takes cover ([`Goal::EyesOn`]).
 
 use battle_nav::{FollowStatus, Follower, NavMesh, Neighbor, PathRequest, Shortest, SpeedMode, SteerAgent};
 use battle_sim::agents::AgentNote;
@@ -13,11 +27,13 @@ use battle_sim::weapon::{WeaponInput, WeaponState, recoil_kick};
 use battle_sim::{Difficulty, MatchView, PostId, SceneWorld, Soldier, SoldierId, SoldierInput, TeamId};
 use glam::{Vec2, Vec3};
 
+use battle_sim::agents::CalloutKind;
+
 use crate::aim::{AimModel, ErrorInputs, aim_point, screen_omega};
-use crate::perception::{Contact, Perception, SightResult, Source};
+use crate::perception::{Contact, Level, Perception, SightResult, Source};
 use crate::profile::BotProfile;
 use crate::squad::{MemberOrder, SquadOrder};
-use crate::tactics::{Evaluation, ExposureCache, Purpose, STAND_EYE, Spot, Tactical, evaluate, hides};
+use crate::tactics::{Evaluation, ExposureCache, Purpose, STAND_EYE, Spot, Tactical, evaluate, hides, hides_fan};
 use crate::util::{
     angle_between, angle_delta, angles_to, flat, flat_dist, in_region, lognormal, post_centre, random_point_in_region,
     segment_distance, view_right, wish_in_view,
@@ -35,9 +51,32 @@ const TRACK_LOST: f32 = 1.5;
 const LINE_OF_FIRE: f32 = 0.85;
 /// The take-cover goal ends after this long without a visible enemy, a
 /// near miss or a shot of its own, seconds...
-const COVER_CALM: f32 = 3.0;
+const COVER_CALM: f32 = 2.5;
 /// ...and after this long in any case once the fight paused for a second.
-const COVER_MAX: f32 = 12.0;
+const COVER_MAX: f32 = 10.0;
+/// A contact reaction lasts at most this long, seconds.
+const REACT_MAX: f32 = 4.0;
+/// A new reaction within this of the last needs a new direction, seconds...
+const REACT_AGAIN: f32 = 1.5;
+/// ...more than this many degrees from the last.
+const REACT_SECTOR: f32 = 60.0;
+/// An enemy in sight this close is fought, not run from, metres.
+const POINT_BLANK: f32 = 8.0;
+/// Without cover, a visible shooter this close is fought strafing, metres.
+const JIGGLE_RANGE: f32 = 15.0;
+/// A lost target is kept this long while reacting or in cover (the first
+/// peek starts on it), seconds.
+const TRACK_LOST_COVER: f32 = 4.0;
+/// An alert from a friend's misfortune makes the bot act on it when the
+/// friend or the estimate is within this, metres.
+const ALLY_ACT_RANGE: f32 = 30.0;
+/// What a friend's alert (eyes on or cover) scores for its 4 s: above the
+/// objective even when leapfrogging toward it.
+const ALLY_ALERT_SCORE: f32 = 0.8;
+/// Paths avoid the line of the last shooter's estimate this long, seconds.
+const AVOID_SHOOTER: f32 = 10.0;
+/// Cover spells this long apart belong to different fights, seconds.
+const FIGHT_GAP: f32 = 15.0;
 /// Suppression without a line of fire is given up after this long, seconds.
 const SUPPRESS_BLIND: f32 = 1.0;
 /// Path searches failing running from one spot (the start off the
@@ -64,6 +103,11 @@ pub enum Goal {
     Flank,
     Suppress(Vec3),
     Regroup(Vec3),
+    /// The contact reaction (a hard layer, see the module docs).
+    React,
+    /// Step to where the bot can see a threat estimate a friend's
+    /// misfortune gave it, and watch it.
+    EyesOn(Vec3),
 }
 
 impl Goal {
@@ -80,6 +124,8 @@ impl Goal {
             Goal::Flank => 8,
             Goal::Suppress(_) => 9,
             Goal::Regroup(_) => 10,
+            Goal::React => 11,
+            Goal::EyesOn(_) => 12,
         }
     }
 
@@ -106,6 +152,8 @@ impl Goal {
             Goal::Flank => "flank",
             Goal::Suppress(_) => "suppress",
             Goal::Regroup(_) => "regroup",
+            Goal::React => "react",
+            Goal::EyesOn(_) => "eyes on",
         }
     }
 
@@ -124,8 +172,50 @@ impl Goal {
             Goal::Flank => "flank".into(),
             Goal::Suppress(_) => "suppress".into(),
             Goal::Regroup(_) => "regroup".into(),
+            Goal::React => "react".into(),
+            Goal::EyesOn(_) => "eyes on".into(),
         }
     }
+}
+
+/// A contact reaction in progress.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ReactState {
+    since: f32,
+    /// The startle ends then.
+    act_at: f32,
+    /// Finishing the burst at the shooter (the duel rule) until at most then.
+    duel_until: f32,
+    /// A burst was seen during the duel wait.
+    burst_seen: bool,
+    /// Where the threat seems to be.
+    threat: Vec3,
+    /// The bot knows the shooter (it is in sight or was a moment ago).
+    known: bool,
+    /// The startle is over and the move chosen.
+    acted: bool,
+    /// No cover: stepping across the threat's line until then.
+    sidestep_until: f32,
+}
+
+/// What an alert from a friend asks of the bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllyRole {
+    /// Turn and watch (too far, or already in a line to it).
+    Watch,
+    /// Step out to get eyes on the threat.
+    EyesOn,
+    /// Take cover from it.
+    Cover,
+}
+
+/// An alert from a friend's hit, death or callout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AllyAlert {
+    /// The threat estimate (or where the friend was).
+    point: Vec3,
+    role: AllyRole,
+    until: f32,
 }
 
 /// The action machine.
@@ -228,6 +318,8 @@ struct Body {
     ads: bool,
     /// The fight layer may strafe and crouch.
     fight_moves: bool,
+    /// Sprinting away to cover: the view follows the path, not the target.
+    sprint_away: bool,
 }
 
 /// Fight-layer movement state.
@@ -280,6 +372,9 @@ struct Script {
     avoid: Vec<Vec3>,
     /// Since when the bot has had no line of fire (suppression).
     blind_since: Option<f32>,
+    /// Peeks toward a threat estimate no peek pose has a line to (a guess
+    /// may sit inside a wall): looked at anyway, twice, before giving up.
+    blind_peeks: u8,
 }
 
 /// One bot.
@@ -340,6 +435,33 @@ pub struct Bot {
     /// Where path searches kept failing because the start was off the
     /// navigation data, and how many times running.
     trapped: Option<(Vec3, u8)>,
+    /// The contact reaction in progress.
+    react: Option<ReactState>,
+    /// When and toward where the last reaction started.
+    last_react: Option<(f32, Vec3)>,
+    /// Fighting from where it stands (the reaction roll failed) until then.
+    stand_until: f32,
+    /// The least time in cover after arriving (one exit rule).
+    hold_until: f32,
+    /// Cover spells in this fight, and when the last began.
+    cover_spells: (u32, f32),
+    /// Pinned in cover (no peeking) until then, the spells of it in this
+    /// fight, and the suppression landed since the bot reached cover.
+    pinned_until: f32,
+    pinned_spells: u32,
+    cover_suppression: f32,
+    /// The alert from a friend.
+    ally_alert: Option<AllyAlert>,
+    /// Moving to a new position: no stop to shoot and no trigger.
+    displacing: bool,
+    /// Sprinting to cover may start this close to it (`goto` is 12 m).
+    urgent: bool,
+    /// The aim error over the fire gate last tick (the duel rule).
+    err_ratio: f32,
+    /// The contact an investigate chance was rolled for, and the roll.
+    investigate_roll: Option<(Vec3, bool)>,
+    /// The level last tick (a rise to danger triggers the reaction).
+    prev_level: crate::perception::Level,
     /// Walking straight toward walkable floor (off a wall top, out of a
     /// pocket) until then, when a warp could be seen.
     escape: Option<(Vec3, f32)>,
@@ -404,6 +526,20 @@ impl Bot {
             trapped: None,
             escape: None,
             escape_tried: Vec::new(),
+            react: None,
+            last_react: None,
+            stand_until: 0.0,
+            hold_until: 0.0,
+            cover_spells: (0, f32::NEG_INFINITY),
+            pinned_until: 0.0,
+            pinned_spells: 0,
+            cover_suppression: 0.0,
+            ally_alert: None,
+            displacing: false,
+            urgent: false,
+            err_ratio: f32::INFINITY,
+            investigate_roll: None,
+            prev_level: crate::perception::Level::Calm,
         }
     }
 
@@ -430,8 +566,21 @@ impl Bot {
     }
 
     /// Threat level: 0 calm, 1 alert, 2 danger, 3 pinned.
-    pub fn level(&self) -> u8 {
-        0
+    pub fn level(&self, now: f32) -> u8 {
+        if self.pinned(now) {
+            return 3;
+        }
+        self.perception.level as u8
+    }
+
+    /// Pinned in cover: no peeking.
+    fn pinned(&self, now: f32) -> bool {
+        self.goal == Goal::TakeCover && now < self.pinned_until && self.perception.suppression >= 0.5
+    }
+
+    /// The point a friend's alert or a recent hit points at.
+    pub fn alert_point(&self) -> Option<Vec3> {
+        self.ally_alert.map(|a| a.point)
     }
 
     fn reset_life(&mut self, now: f32) {
@@ -456,6 +605,20 @@ impl Bot {
         self.rethink = true;
         self.goal_since = now;
         self.next_think = now;
+        self.react = None;
+        self.last_react = None;
+        self.stand_until = 0.0;
+        self.hold_until = 0.0;
+        self.cover_spells = (0, f32::NEG_INFINITY);
+        self.pinned_until = 0.0;
+        self.pinned_spells = 0;
+        self.cover_suppression = 0.0;
+        self.ally_alert = None;
+        self.displacing = false;
+        self.urgent = false;
+        self.err_ratio = f32::INFINITY;
+        self.investigate_roll = None;
+        self.prev_level = crate::perception::Level::Calm;
     }
 
     /// One tick: perceive, decide, act, aim and shoot.
@@ -488,15 +651,23 @@ impl Bot {
             self.aim.flinch(p, &mut self.aim_rng);
             self.rethink = true;
         }
+        // A near miss is a reason to think again, as a hit is.
+        if !self.perception.near_misses.is_empty() {
+            self.rethink = true;
+        }
         let spotted = std::mem::take(&mut self.perception.spotted);
         for &(t, d) in &spotted {
             self.notes.push(AgentNote::Spotted { soldier: self.id, target: t, distance: d });
             self.rethink = true;
         }
+        if !spotted.is_empty() {
+            self.perception.calls.push((CalloutKind::Contact, None));
+        }
         self.perception.spotted = spotted;
         if self.perception.under_fire(now, 0.0) {
             self.last_fight = now;
         }
+        self.cover_state(p, now, dt);
         if ctx.post_event {
             self.rethink = true;
         }
@@ -514,13 +685,192 @@ impl Bot {
             self.goal = self.target.map_or(Goal::Idle, Goal::Engage);
             body.ads = self.trigger.ads;
         } else {
+            self.handle_cues(ctx, me, now);
+            self.check_react(ctx, me, gun, now);
             if self.rethink || now >= self.next_think {
                 self.decide(ctx, me, gun, class, now);
             }
             self.run_goal(ctx, me, gun, class, now, &mut body);
             self.run_action(ctx, me, now, dt, &mut body);
+            if body.reload && self.perception.level >= Level::Alert {
+                self.perception.calls.push((CalloutKind::Reloading, None));
+            }
         }
+        self.displacing = matches!(self.action, Action::Goto { .. })
+            && match self.goal {
+                Goal::React | Goal::Retreat | Goal::Flank => true,
+                Goal::TakeCover => self.script.phase == 1,
+                _ => false,
+            };
         self.fight_layer(ctx, me, gun, class, now, dt, body, input);
+    }
+
+    /// Cover bookkeeping each tick: whether the bot is hidden in cover (for
+    /// perception's gains), the suppression landing on it there, and pinning.
+    fn cover_state(&mut self, p: &BotProfile, now: f32, dt: f32) {
+        let at_spot = self.goal == Goal::TakeCover && self.script.phase == 2;
+        self.perception.in_cover = at_spot
+            && self.script.spot.as_ref().is_some_and(|s| s.covered)
+            && !matches!(self.action, Action::Peek { .. });
+        if !at_spot {
+            self.cover_suppression = 0.0;
+            return;
+        }
+        let landed = self.perception.near_misses.len() as f32 * 0.25 * p.suppress_gain;
+        self.cover_suppression = (self.cover_suppression - dt).max(0.0) + landed;
+        if self.cover_suppression >= p.pinned_at && now >= self.pinned_until {
+            // Each spell in the same fight is shorter, so bots never freeze.
+            let base = self.rng.range(p.pinned_time[0], p.pinned_time[1].max(p.pinned_time[0]));
+            self.pinned_until = now + (base / (1.0 + self.pinned_spells as f32)).max(1.5);
+            self.pinned_spells += 1;
+            self.cover_suppression = 0.0;
+            if matches!(self.action, Action::Peek { .. }) {
+                self.action = Action::Duck { until: self.pinned_until };
+            }
+        }
+    }
+
+    /// Friends' hits, deaths and callouts that reached the bot: it notes
+    /// the cue, turns to it and, when near, gets eyes on it or takes cover.
+    fn handle_cues(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, now: f32) {
+        if self.perception.cues.is_empty() {
+            return;
+        }
+        let eye = me.eye();
+        let feet = me.mover.feet;
+        let cues = std::mem::take(&mut self.perception.cues);
+        for cue in &cues {
+            if let Some(e) = cue.estimate {
+                let dir = flat(e - eye).normalize_or(Vec3::Z);
+                self.notes.push(AgentNote::Cue {
+                    soldier: self.id,
+                    source: cue.source,
+                    eye,
+                    dir,
+                    about: Some(cue.about),
+                });
+            }
+            let fighting = self.target.is_some() && self.perception.visible().next().is_some();
+            if fighting || self.goal == Goal::React {
+                continue;
+            }
+            let point = cue.estimate.unwrap_or(cue.at);
+            let close = cue.at.distance(feet) <= ALLY_ACT_RANGE || point.distance(feet) <= ALLY_ACT_RANGE;
+            let role = match cue.estimate {
+                None => AllyRole::Watch,
+                Some(_) if !close => AllyRole::Watch,
+                // A line to it already: stop and watch it from here.
+                Some(e) if ctx.view.world().clear_line(eye, e) => AllyRole::EyesOn,
+                Some(_) if self.rng.chance(ctx.profile.eyes_on_chance) => AllyRole::EyesOn,
+                Some(_) => AllyRole::Cover,
+            };
+            self.ally_alert = Some(AllyAlert { point, role, until: now + 4.0 });
+            self.rethink = true;
+        }
+    }
+
+    /// The contact reaction's trigger: a hit, two near misses within a
+    /// second, a near miss from where the bot sees nobody, or a rise to
+    /// danger. Not again within 1.5 s from the same direction, not when the
+    /// bot's cover already hides it from there (it ducks), not with an enemy
+    /// in sight within 8 m (it fights).
+    fn check_react(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, gun: &WeaponState, now: f32) {
+        let p = ctx.profile;
+        let eye = me.eye();
+        let level = self.perception.level;
+        let danger_now = level == Level::Danger && self.prev_level < Level::Danger;
+        self.prev_level = level;
+        let hit = self.perception.hits > 0;
+        let misses = &self.perception.near_misses;
+        let miss = !misses.is_empty() && (self.perception.near_misses_lately() >= 2 || misses.iter().any(|m| m.1));
+        if !(hit || miss || danger_now) {
+            return;
+        }
+        if let Some(dir) = self.perception.hit_dir.filter(|_| hit).map(|(d, _)| d) {
+            self.notes.push(AgentNote::Cue {
+                soldier: self.id,
+                source: battle_sim::agents::CueSource::Hit,
+                eye,
+                dir,
+                about: None,
+            });
+        } else if let Some(&(dir, _)) = misses.first() {
+            self.notes.push(AgentNote::Cue {
+                soldier: self.id,
+                source: battle_sim::agents::CueSource::NearMiss,
+                eye,
+                dir,
+                about: None,
+            });
+        }
+        if !hit {
+            self.perception.calls.push((CalloutKind::TakingFire, self.perception.shot_from(now, 0.5)));
+        }
+        let Some(threat) = self.perception.shot_from(now, 1.0).or_else(|| self.primary_threat(now, eye)) else {
+            return;
+        };
+        let dir = flat(threat - eye).normalize_or(Vec3::Z);
+        let new_sector = self.last_react.is_none_or(|(_, d)| angle_between(d, dir) >= REACT_SECTOR);
+        if let Some((t, _)) = self.last_react
+            && now - t < REACT_AGAIN
+            && !new_sector
+        {
+            return;
+        }
+        // Already moving to cover: only a hit from a new direction changes the plan.
+        let moving = self.displacing && matches!(self.goal, Goal::React | Goal::TakeCover);
+        if moving && !(hit && new_sector) {
+            return;
+        }
+        // In cover that hides it from there: duck at once (Halo 2's rule).
+        if self.goal == Goal::TakeCover
+            && self.script.phase == 2
+            && let Some(spot) = &self.script.spot
+            && hides(ctx.view.world(), spot.pos, threat).0
+        {
+            if matches!(self.action, Action::Peek { .. }) {
+                let s = self.perception.suppression.min(1.0);
+                self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) * (1.0 + 0.5 * s) };
+            }
+            return;
+        }
+        let point_blank = self.perception.visible().any(|c| c.pos.distance(eye) < POINT_BLANK);
+        if point_blank || matches!(self.goal, Goal::Retreat) {
+            return;
+        }
+        self.last_react = Some((now, dir));
+        if !self.rng.chance(p.react_chance) {
+            // Fights from where it stands.
+            self.stand_until = now + 2.5;
+            self.rethink = true;
+            return;
+        }
+        // The shooter it knows: its target, or an enemy in sight about there.
+        let target = self
+            .target
+            .and_then(|t| self.perception.contact(t))
+            .filter(|c| c.visible_now && angle_between(dir, flat(c.pos - eye)) < 25.0);
+        let known = target.is_some() || self.perception.visible().any(|c| angle_between(dir, flat(c.pos - eye)) < 25.0);
+        // The duel rule: aim settled on that shooter and bullets left: finish the burst.
+        let duel = target.is_some() && self.err_ratio < 2.0 && gun.clip > 0;
+        let threat = target.map_or(threat, |c| c.pos);
+        let startle = self.rng.range(p.startle[0], p.startle[1].max(p.startle[0]));
+        self.react = Some(ReactState {
+            since: now,
+            act_at: now + startle,
+            duel_until: if duel { now + 1.0 } else { now },
+            burst_seen: false,
+            threat,
+            known,
+            acted: false,
+            sidestep_until: 0.0,
+        });
+        // The reaction keeps the current action through the startle.
+        self.goal = Goal::React;
+        self.goal_since = now;
+        self.script = Script { since: now, ..Default::default() };
+        self.claim = None;
+        self.rethink = false;
     }
 
     /// Own shots since last tick: recoil compensation, bursts, reaction notes.
@@ -559,6 +909,8 @@ impl Bot {
     /// reaction time on a new one.
     fn select_target(&mut self, me: &Soldier, now: f32, p: &BotProfile) {
         let eye = me.eye();
+        let revenge = self.perception.hit_dir.filter(|(_, t)| now - t <= p.revenge).map(|(d, _)| d);
+        let track_lost = if matches!(self.goal, Goal::React | Goal::TakeCover) { TRACK_LOST_COVER } else { TRACK_LOST };
         let best = self
             .perception
             .visible()
@@ -569,6 +921,10 @@ impl Bot {
                 let mut s = 1.0 / (1.0 + d / 15.0);
                 if Some(id) == self.target {
                     s += 0.35;
+                }
+                // Revenge: an enemy where the last hit came from (Crytek's stick pulse).
+                if revenge.is_some_and(|r| angle_between(r, flat(c.pos - eye)) < 25.0) {
+                    s += p.revenge_bonus;
                 }
                 (id, s)
             })
@@ -601,7 +957,7 @@ impl Bot {
                 if let Some(t) = self.target {
                     let since = *self.lost_since.get_or_insert(now);
                     let gone = self.perception.contact(t).is_none();
-                    if gone || now - since > TRACK_LOST {
+                    if gone || now - since > track_lost {
                         self.lost = Some((t, now));
                         self.target = None;
                         self.aiming = false;
@@ -638,8 +994,33 @@ impl Bot {
             .filter_map(|c| c.soldier.map(|id| (id, c.pos.distance(eye))))
             .filter(|(id, _)| self.perception.awareness_of(*id) >= 1.0)
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        let under_fire = self.perception.under_fire(now, 1.5);
-        let damaged = self.perception.damaged_at.is_some_and(|t| now - t < p.think_period.max(0.3));
+        let under_fire = self.perception.under_fire(now, 1.5) || self.perception.level == Level::Danger;
+        let shot_at = self.perception.under_fire(now, 2.0);
+        // A hit, or a near miss from where nobody is seen, lifts the commitment.
+        let damaged = self.perception.damaged_at.is_some_and(|t| now - t < p.think_period.max(0.3))
+            || self.perception.near_misses.iter().any(|m| m.1);
+        let calm_level = self.perception.level == Level::Calm;
+        let feet = me.mover.feet;
+
+        // The contact reaction runs before the goals.
+        if self.goal == Goal::React && self.react.is_some() {
+            if let Some((t, d)) = nearest
+                && d < POINT_BLANK
+            {
+                self.react = None;
+                self.set_goal(Goal::Engage(t), now);
+            }
+            return;
+        }
+        // Hit by someone other than the target: no hysteresis for fighting on.
+        let hit_elsewhere = self.perception.hit_dir.is_some_and(|(d, t)| {
+            now - t < 0.5
+                && self
+                    .target
+                    .and_then(|x| self.perception.contact(x))
+                    .is_some_and(|c| angle_between(d, flat(c.pos - eye)) > 30.0)
+        });
+        let held_cover = self.goal == Goal::TakeCover && self.script.phase == 2;
 
         // Hard gates.
         let mut forced = None;
@@ -660,11 +1041,11 @@ impl Bot {
         // Objective.
         match ctx.squad_order {
             SquadOrder::Attack(post) => {
-                let calm = if visible.is_empty() { 0.15 } else { 0.0 };
+                let calm = if visible.is_empty() && calm_level { 0.15 } else { 0.0 };
                 options.push((Goal::Capture(post), 0.45 + calm));
             }
             SquadOrder::Defend(post) => {
-                let calm = if visible.is_empty() { 0.15 } else { 0.0 };
+                let calm = if visible.is_empty() && calm_level { 0.15 } else { 0.0 };
                 options.push((Goal::Defend(post), 0.45 + calm));
             }
             SquadOrder::None => {
@@ -683,13 +1064,32 @@ impl Bot {
         options.push((Goal::Idle, 0.05));
         // Fighting: strong up close or under fire, weaker at range and the
         // longer a fight goes on without a result (the objective pulls back).
-        if let Some((t, d)) = nearest {
+        // In cover hiding it from its target, the cover cycle fights (Engage
+        // would strafe out into the open).
+        let hiding = held_cover && self.script.spot.as_ref().is_some_and(|s| s.covered);
+        if let Some((t, d)) = nearest
+            && !hiding
+        {
             let close = (1.0 - (d - 10.0) / 40.0).clamp(0.0, 1.0);
             let range = if d <= p.max_engage_range + 10.0 { 1.0 } else { 0.3 };
             let fire = if under_fire { 0.15 } else { 0.0 };
             let orders = if ctx.squad_order == SquadOrder::None { 0.1 } else { 0.0 };
             let long = (0.03 * (self.fight_time - 6.0)).clamp(0.0, 0.35);
-            options.push((Goal::Engage(t), (0.35 + 0.35 * close + fire + orders - long) * range));
+            let stand = if now < self.stand_until { 0.3 } else { 0.0 };
+            options.push((Goal::Engage(t), (0.35 + 0.35 * close + fire + orders + stand - long) * range));
+        }
+        // Once in cover, it stays for its hold time and while the fight goes on.
+        if held_cover && (now < self.hold_until || now - self.last_fight < COVER_CALM) {
+            options.push((Goal::TakeCover, 0.85));
+        }
+        if let Some(a) = self.ally_alert.filter(|a| now < a.until)
+            && visible.is_empty()
+        {
+            match a.role {
+                AllyRole::EyesOn => options.push((Goal::EyesOn(a.point), ALLY_ALERT_SCORE)),
+                AllyRole::Cover => options.push((Goal::TakeCover, ALLY_ALERT_SCORE)),
+                AllyRole::Watch => {}
+            }
         }
         let threat = self.primary_threat(now, eye);
         if let Some(_t) = threat {
@@ -707,14 +1107,27 @@ impl Bot {
             if under_fire && roll {
                 let order = if ordered { 0.2 } else { 0.0 };
                 let mut s = 0.62 + 0.2 * (1.0 - h) + order;
-                // A visible enemy close by is fought, not ducked from, unless hurt.
-                if nearest.is_some_and(|(_, d)| d < 25.0) && h > 0.5 {
+                // A visible enemy close by is fought, not ducked from, unless
+                // hurt or just shot at.
+                if nearest.is_some_and(|(_, d)| d < 25.0) && h > 0.5 && !shot_at {
                     s -= 0.3;
                 }
                 options.push((Goal::TakeCover, s));
             } else if ordered {
                 // The squad met a threat; this bot is not under fire itself.
-                let s = if visible.is_empty() { 0.5 } else { 0.62 + 0.2 * (1.0 - h) };
+                // Near the threat it takes cover; far from it it stays alert
+                // and keeps its objective.
+                let near = match ctx.order {
+                    MemberOrder::TakeCover(at) => at.distance(feet) <= ALLY_ACT_RANGE,
+                    _ => false,
+                };
+                // One that sees the enemy and is not shot at gives fire instead.
+                let s = match (visible.is_empty(), near) {
+                    (true, true) => 0.72,
+                    (true, false) => 0.5,
+                    _ if !shot_at && h > 0.5 => 0.5,
+                    _ => 0.62 + 0.2 * (1.0 - h),
+                };
                 options.push((Goal::TakeCover, s));
             } else if exposed && roll && h < 0.8 {
                 options.push((Goal::TakeCover, 0.55));
@@ -736,15 +1149,38 @@ impl Bot {
         } else if clip < 0.3 && visible.is_empty() {
             options.push((Goal::Reload, 0.6));
         }
+        // Investigate (the CS bot's rule): alert, outside the objective, a
+        // recent contact within 40 m, with a chance rolled once per contact
+        // that falls with distance, less for each friend nearer it.
+        let inside_objective = ctx.squad_order.post().is_some_and(|post| in_region(view.scene(), post.index(), feet));
         if visible.is_empty()
+            && !calm_level
+            && !inside_objective
             && let Some(c) = self
                 .perception
                 .contacts
                 .iter()
-                .filter(|c| !c.visible_now && c.age(now) < 8.0 && c.predicted(now).distance(eye) < 80.0)
+                .filter(|c| !c.visible_now && c.age(now) < 6.0 && c.predicted(now).distance(eye) < 40.0)
                 .max_by(|a, b| (a.confidence - a.age(now) * 0.05).total_cmp(&(b.confidence - b.age(now) * 0.05)))
         {
-            options.push((Goal::Investigate(c.predicted(now)), 0.35 + 0.25 * c.confidence));
+            let at = c.predicted(now);
+            let d = at.distance(eye);
+            let roll = match self.investigate_roll {
+                Some((q, r)) if q.distance(at) < 8.0 => r,
+                _ => {
+                    let r = self.rng.chance((1.0 - d / 50.0).max(0.0) * p.investigate);
+                    self.investigate_roll = Some((at, r));
+                    r
+                }
+            };
+            if roll {
+                let nearer = view
+                    .team(self.team)
+                    .members()
+                    .filter(|s| s.is_alive() && s.id != self.id && s.mover.feet.distance(at) < d)
+                    .count();
+                options.push((Goal::Investigate(at), 0.5 + 0.25 * c.confidence - 0.05 * nearer as f32));
+            }
         }
         // Squad orders.
         match ctx.order {
@@ -776,7 +1212,7 @@ impl Bot {
                 if self.blocked(&g, now) {
                     continue;
                 }
-                if g.same(&self.goal) {
+                if g.same(&self.goal) && !(hit_elsewhere && matches!(g, Goal::Engage(_))) {
                     s += HYSTERESIS;
                 }
                 if s > best.1 {
@@ -791,6 +1227,9 @@ impl Bot {
             return;
         }
         if !choice.same(&self.goal) {
+            if matches!(choice, Goal::Suppress(_)) {
+                self.perception.calls.push((CalloutKind::Covering, None));
+            }
             self.set_goal(choice, now);
         } else {
             self.goal = choice;
@@ -828,6 +1267,12 @@ impl Bot {
         let mut out: Vec<Vec3> = Vec::new();
         if let Some(t) = self.primary_threat(now, eye) {
             out.push(t);
+        }
+        // The line of the last shooter stays costly for a while.
+        if let Some(q) = self.perception.shot_from(now, AVOID_SHOOTER)
+            && out.iter().all(|o| o.distance(q) > 3.0)
+        {
+            out.push(q);
         }
         for c in self.perception.contacts.iter().filter(|c| c.age(now) < 8.0) {
             let q = c.predicted(now);
@@ -947,8 +1392,12 @@ impl Bot {
         let p = ctx.profile;
         let feet = me.mover.feet;
         let eye = me.eye();
-        let calm = self.perception.visible().next().is_none() && self.perception.contacts.is_empty();
+        let calm = self.perception.visible().next().is_none()
+            && self.perception.contacts.is_empty()
+            && self.perception.level == Level::Calm;
         match self.goal {
+            Goal::React => self.run_react(ctx, me, now, body),
+            Goal::EyesOn(at) => self.run_eyes_on(ctx, me, at, now, body),
             Goal::Idle => {
                 if matches!(self.action, Action::Idle) {
                     self.action = Action::Hold { until: now + 2.0, crouch: false };
@@ -1040,9 +1489,12 @@ impl Bot {
                     return;
                 }
                 // Cover is for a fight: once it pauses, back to the objective.
+                // One exit rule: after the hold time, once the fight has been
+                // calm for COVER_CALM (or after COVER_MAX with a calm second).
                 let calm = now - self.last_fight;
                 let since = now - self.script.since;
-                if !retreat && since > 2.0 && (calm > COVER_CALM || (since > COVER_MAX && calm > 1.0)) {
+                let held = now < self.hold_until;
+                if !retreat && since > 2.0 && !held && (calm > COVER_CALM || (since > COVER_MAX && calm > 1.0)) {
                     self.rethink = true;
                     self.block(Goal::TakeCover, now, 2.0);
                     return;
@@ -1066,6 +1518,8 @@ impl Bot {
                         SquadOrder::None => None,
                     };
                     let focus = objective.is_some_and(|o| in_region(view.scene(), o, feet));
+                    // A squad's contact drill wants fire back from cover.
+                    let drill = matches!(ctx.order, MemberOrder::TakeCover(_));
                     let ev = Evaluation {
                         scene: view.scene(),
                         world: view.world(),
@@ -1080,6 +1534,9 @@ impl Bot {
                         radius: if retreat { p.cover_radius.max(20.0) } else { p.cover_radius },
                         max_candidates: p.cover_candidates as usize,
                         temperature: p.position_temperature,
+                        peek_weight: if drill { 2.5 } else { Evaluation::PEEK_WEIGHT },
+                        seen: false,
+                        region: None,
                     };
                     self.script.last_eval = now;
                     match (threats.is_empty(), evaluate(&ev, &mut self.rng)) {
@@ -1101,9 +1558,8 @@ impl Bot {
                     }
                 }
                 if self.script.phase == 1 && self.arrived() {
-                    self.script.phase = 2;
-                    let until = now + self.rng.range(0.8, 2.5);
-                    self.action = Action::Duck { until };
+                    let drill = matches!(ctx.order, MemberOrder::TakeCover(_));
+                    self.arrive_cover(p, now, drill);
                 }
                 if self.script.phase == 2 {
                     let spot = self.script.spot.clone().expect("a spot");
@@ -1266,11 +1722,16 @@ impl Bot {
         body: &mut Body,
     ) -> bool {
         let low_clip = (gun.clip as f32) < 0.4 * class.weapon.clip as f32;
+        // Suppression shortens peeks and lengthens ducks.
+        let s = self.perception.suppression.min(1.0);
+        let duck = 1.0 + 0.5 * s;
+        let pinned = self.pinned(now);
         match self.action {
             Action::Duck { until } => {
                 body.reload = low_clip && gun.reload.is_none();
                 if let Some(t) = threat
                     && now >= until
+                    && !pinned
                     && gun.reload.is_none()
                 {
                     let peek_pos = |side: i8| match side {
@@ -1279,13 +1740,19 @@ impl Bot {
                         _ => spot.pos,
                     };
                     let all: &[i8] = if spot.high { &[-1, 1] } else { &[0] };
-                    let sides: Vec<i8> = all
+                    let mut sides: Vec<i8> = all
                         .iter()
                         .copied()
                         .filter(|&s| world.clear_line(peek_pos(s) + Vec3::Y * STAND_EYE, t))
                         .collect();
                     if sides.is_empty() {
-                        return false;
+                        if self.script.blind_peeks >= 2 {
+                            return false;
+                        }
+                        self.script.blind_peeks += 1;
+                        sides = all.to_vec();
+                    } else {
+                        self.script.blind_peeks = 0;
                     }
                     // Never the same side three times running.
                     let mut side = sides[self.rng.below(sides.len())];
@@ -1295,20 +1762,286 @@ impl Bot {
                     self.script.peeks = [self.script.peeks[1], side];
                     let pos = peek_pos(side);
                     let hurt = me.health < 0.5 * me.max_health;
-                    let exposed = self.rng.range(0.6, 1.8) * if hurt { 0.6 } else { 1.0 };
+                    let exposed = self.rng.range(0.6, 1.8) * if hurt { 0.6 } else { 1.0 } * (1.0 - 0.35 * s);
                     self.action = Action::Peek { side, until: now + exposed, pos };
                 }
             }
             Action::Peek { until, .. } => {
                 body.ads = true;
                 if now >= until && !self.trigger.in_burst {
-                    self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) };
+                    self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) * duck };
                 }
             }
             Action::Goto { .. } => {}
-            _ => self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) },
+            _ => self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) * duck },
         }
         true
+    }
+
+    /// Arrived at a cover spot: duck, with the first peek soon when in
+    /// danger or on the squad's drill (pinned: not before the pin ends), and
+    /// the least time to stay by the level it arrived at, shorter for each
+    /// spell in the same fight.
+    fn arrive_cover(&mut self, p: &BotProfile, now: f32, drill: bool) {
+        self.script.phase = 2;
+        let level = self.level(now);
+        let peek = if level >= Level::Danger as u8 || drill {
+            self.rng.range(p.first_peek[0], p.first_peek[1].max(p.first_peek[0]))
+        } else {
+            self.rng.range(0.8, 2.5)
+        };
+        let until = if level == 3 { self.pinned_until.max(now + peek) } else { now + peek };
+        self.action = Action::Duck { until };
+        if now - self.cover_spells.1 > FIGHT_GAP {
+            self.cover_spells.0 = 0;
+            self.pinned_spells = 0;
+        }
+        let n = self.cover_spells.0 as f32;
+        self.cover_spells = (self.cover_spells.0 + 1, now);
+        let range = match level {
+            3 => p.hold_pinned,
+            2 => p.hold_danger,
+            _ => p.hold_alert,
+        };
+        let hold = self.rng.range(range[0], range[1].max(range[0])) * self.rng.range(0.75, 1.25) / (1.0 + n);
+        self.hold_until = now + hold.max(1.0);
+    }
+
+    /// The contact reaction's script: the startle (the current action goes
+    /// on; the burst at a duel's shooter is finished), then the move: crouch
+    /// where it stands when that already hides it, else the nearest cover
+    /// that hides it from the threat (sprinting over 4 m), else fight where
+    /// it stands (strafing within 15 m, crouched beyond) or, with nobody in
+    /// sight, step across the threat's line. Arriving hands over to the
+    /// cover goal.
+    fn run_react(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, now: f32, body: &mut Body) {
+        let Some(mut r) = self.react else {
+            self.rethink = true;
+            return;
+        };
+        let eye = me.eye();
+        let feet = me.mover.feet;
+        let p = ctx.profile;
+        // The shooter in sight about where the threat seemed: follow it.
+        if let Some(c) = self
+            .target
+            .and_then(|t| self.perception.contact(t))
+            .filter(|c| c.visible_now && angle_between(flat(r.threat - eye), flat(c.pos - eye)) < 30.0)
+        {
+            r.threat = c.pos;
+            r.known = true;
+        }
+        if now - r.since > REACT_MAX {
+            self.end_react(now);
+            return;
+        }
+        if !r.acted {
+            // The duel rule: the burst in progress, or the next one if it
+            // comes within half a second, is finished first.
+            r.burst_seen |= self.trigger.in_burst;
+            let duel = now < r.duel_until && (self.trigger.in_burst || (!r.burst_seen && now < r.since + 0.5));
+            let waiting = now < r.act_at || duel;
+            if waiting {
+                body.fight_moves = self.target.is_some();
+                if self.target.is_none() {
+                    body.face = Some(r.threat);
+                }
+                self.react = Some(r);
+                return;
+            }
+            r.acted = true;
+            self.react = Some(r);
+            if !self.choose_react(ctx, me, &mut r, now) {
+                return;
+            }
+            self.react = Some(r);
+        }
+        match self.action {
+            Action::Goto { sprint, .. } => {
+                if !sprint || now < r.sidestep_until {
+                    body.face = Some(r.threat);
+                }
+                if r.sidestep_until > 0.0 && now >= r.sidestep_until {
+                    self.end_react(now);
+                }
+            }
+            _ => {
+                if self.script.spot.is_some() {
+                    // Arrived: the cover goal takes over, ducked.
+                    let spot = self.script.spot.clone();
+                    self.react = None;
+                    self.goal = Goal::TakeCover;
+                    self.goal_since = now;
+                    self.script = Script { since: now, spot, last_eval: now, ..Default::default() };
+                    self.claim = self.script.spot.as_ref().map(|s| s.pos);
+                    self.arrive_cover(p, now, false);
+                    self.urgent = false;
+                } else {
+                    self.end_react(now);
+                }
+            }
+        }
+        let _ = feet;
+    }
+
+    /// Picks the reaction's move; false when the reaction ended instead.
+    fn choose_react(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, r: &mut ReactState, now: f32) -> bool {
+        let p = ctx.profile;
+        let view = ctx.view;
+        let world = view.world();
+        let feet = me.mover.feet;
+        let eye = me.eye();
+        // Already hidden where it stands: crouch here.
+        let (crouch, stand) = hides_fan(world, feet, r.threat);
+        if crouch {
+            let to = flat(r.threat - feet).normalize_or(Vec3::Z);
+            let side = Vec3::new(-to.z, 0.0, to.x);
+            let peeks = if stand { vec![feet - side * 0.8, feet + side * 0.8] } else { vec![feet] };
+            self.script.spot = Some(Spot { pos: feet, high: stand, peeks, covered: true, score: 0.0 });
+            self.action = Action::Idle;
+            return true;
+        }
+        let friends: Vec<Vec3> =
+            view.team(self.team).members().filter(|s| s.is_alive() && s.id != self.id).map(|s| s.mover.feet).collect();
+        let claims: Vec<Vec3> = ctx.claims.iter().filter(|(id, _)| *id != self.id).map(|(_, q)| *q).collect();
+        let objective = ctx.squad_order.post().map(|post| post.index());
+        let region = objective.filter(|&o| in_region(view.scene(), o, feet));
+        let mut threats = vec![r.threat];
+        threats.extend(self.threats(now, eye).into_iter().filter(|t| t.distance(r.threat) > 3.0));
+        threats.truncate(4);
+        let seen = self.perception.visible().any(|c| angle_between(flat(r.threat - eye), flat(c.pos - eye)) < 30.0);
+        let ev = Evaluation {
+            scene: view.scene(),
+            world,
+            nav: ctx.nav,
+            me: feet,
+            threats: &threats,
+            friends: &friends,
+            claims: &claims,
+            objective,
+            objective_focus: false,
+            purpose: Purpose::React,
+            radius: p.react_radius[usize::from(r.known)],
+            max_candidates: p.cover_candidates as usize,
+            temperature: 0.05,
+            peek_weight: Evaluation::PEEK_WEIGHT,
+            seen,
+            region,
+        };
+        if let Some(spot) = evaluate(&ev, &mut self.rng) {
+            let dest = spot.pos;
+            let far = flat(dest - feet).length() > 4.0;
+            self.script.spot = Some(spot);
+            self.claim = Some(dest);
+            self.urgent = true;
+            if self.goto(ctx, me, dest, far, now) {
+                if far {
+                    self.perception.calls.push((CalloutKind::Moving, None));
+                }
+                return true;
+            }
+            self.script.spot = None;
+        }
+        // No cover within reach.
+        let nearest = self
+            .perception
+            .visible()
+            .filter_map(|c| c.soldier.map(|id| (id, c.pos.distance(eye))))
+            .filter(|(id, _)| self.perception.awareness_of(*id) >= 1.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((t, d)) = nearest {
+            // Fight: strafing up close (Engage's moves), crouched beyond.
+            if d > JIGGLE_RANGE {
+                self.stand_until = now + 2.5;
+            }
+            self.react = None;
+            self.set_goal(Goal::Engage(t), now);
+            return false;
+        }
+        // Nobody in sight: across the threat's line, toward friends.
+        let to = flat(r.threat - feet).normalize_or(Vec3::Z);
+        let side = Vec3::new(-to.z, 0.0, to.x);
+        let friend = friends.iter().min_by(|a, b| a.distance(feet).total_cmp(&b.distance(feet)));
+        let sign = match friend {
+            Some(f) if flat(*f - feet).dot(side) < 0.0 => -1.0,
+            _ => 1.0,
+        };
+        for s in [sign, -sign] {
+            let q = feet + side * s * 4.0;
+            if ctx.nav.walkable_line(feet, q) && self.goto(ctx, me, q, false, now) {
+                r.sidestep_until = now + self.rng.range(1.0, 1.5);
+                return true;
+            }
+        }
+        self.end_react(now);
+        false
+    }
+
+    /// The reaction is over: the goals decide again.
+    fn end_react(&mut self, now: f32) {
+        self.react = None;
+        self.urgent = false;
+        if self.goal == Goal::React {
+            self.goal = Goal::Idle;
+            self.goal_since = now - COMMITMENT;
+            self.script = Script { since: now, ..Default::default() };
+            self.action = Action::Idle;
+        }
+        self.rethink = true;
+    }
+
+    /// Gets eyes on a threat estimate: watch it from here when there is a
+    /// line, else step to the nearest point within 6 m that has one; hold
+    /// there 2 to 3 s facing it.
+    fn run_eyes_on(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, at: Vec3, now: f32, body: &mut Body) {
+        let world = ctx.view.world();
+        let feet = me.mover.feet;
+        let eye = me.eye();
+        body.face = Some(at);
+        if now - self.script.since > 6.0 {
+            self.block(self.goal, now, 4.0);
+            self.ally_alert = None;
+            self.rethink = true;
+            return;
+        }
+        if self.script.phase == 0 {
+            self.script.phase = 1;
+            if !world.clear_line(eye, at) {
+                let mut best: Option<Vec3> = None;
+                'rings: for r in [2.0f32, 4.0, 6.0] {
+                    for k in 0..12 {
+                        let a = k as f32 / 12.0 * std::f32::consts::TAU;
+                        let q = feet + Vec3::new(a.cos() * r, 0.0, a.sin() * r);
+                        let Some(y) = crate::util::floor_at(world, q.x, q.z, feet.y + 2.0, feet.y - 3.0) else {
+                            continue;
+                        };
+                        let q = Vec3::new(q.x, y, q.z);
+                        if ctx.nav.walkable_line(feet, q) && world.clear_line(q + Vec3::Y * STAND_EYE, at) {
+                            best = Some(q);
+                            break 'rings;
+                        }
+                    }
+                }
+                match best {
+                    Some(q) if self.goto(ctx, me, q, false, now) => {}
+                    _ => {
+                        self.block(self.goal, now, 4.0);
+                        self.ally_alert = None;
+                        self.rethink = true;
+                        return;
+                    }
+                }
+            }
+        }
+        if self.script.phase == 1 && self.arrived() {
+            self.script.phase = 2;
+            self.action = Action::Hold { until: now + self.rng.range(2.0, 3.0), crouch: false };
+        }
+        if self.script.phase == 2 && matches!(self.action, Action::Hold { until, .. } if now >= until) {
+            self.block(self.goal, now, 4.0);
+            self.ally_alert = None;
+            self.rethink = true;
+        }
     }
 
     /// A spot inside (or for Defend, near) a post: a free cover point inside
@@ -1340,8 +2073,14 @@ impl Bot {
         None
     }
 
-    /// Where to look while holding: a known threat, else toward the enemy.
+    /// Where to look while holding: a friend's alert, a known threat, else
+    /// toward the enemy.
     fn watch_point(&self, view: &MatchView<'_>, now: f32, eye: Vec3, post: Option<usize>) -> Option<Vec3> {
+        if self.target.is_none()
+            && let Some(a) = self.ally_alert.filter(|a| now < a.until)
+        {
+            return Some(a.point);
+        }
         if let Some(t) = self.primary_threat(now, eye) {
             return Some(t);
         }
@@ -1419,7 +2158,10 @@ impl Bot {
                     .collect();
                 let steer = follower.steer(&agent, ctx.nav, &near, dt);
                 let target = follower.target().unwrap_or(*dest);
-                let sprint_ok = *sprint && flat_dist(*dest, feet) > 12.0;
+                // Sprinting to cover may start close to it.
+                let sprint_from = if self.urgent { 2.5 } else { 12.0 };
+                let sprint_ok = *sprint && flat_dist(*dest, feet) > sprint_from;
+                body.sprint_away = sprint_ok && self.urgent;
                 body.dir = steer.dir;
                 body.jump |= steer.jump;
                 body.crouch |= steer.crouch;
@@ -1575,7 +2317,10 @@ impl Bot {
         let mut desired = None;
         let mut gain = 1.0;
         let mut pursuit = Vec2::ZERO;
-        let target = self.target.and_then(|t| self.perception.contact(t).copied().map(|c| (t, c)));
+        // Sprinting to cover the view follows the path; the target is kept.
+        let target =
+            self.target.filter(|_| !body.sprint_away).and_then(|t| self.perception.contact(t).copied().map(|c| (t, c)));
+        let displacing = self.displacing;
         let mut engaged = None;
         if let Some((t, c)) = target {
             if now >= self.react_until {
@@ -1683,11 +2428,13 @@ impl Bot {
 
         if engaged.is_none() {
             self.track_rate = None;
+            self.err_ratio = f32::INFINITY;
         }
         if let Some((t, c, d, point, want)) = engaged {
             let r_torso = (TORSO_RADIUS / d.max(0.5)).atan().to_degrees();
             let gate = p.fire_gate * r_torso + 0.3;
             let err = angle_delta(want, view_angles).length();
+            self.err_ratio = err / gate.max(1e-3);
             let seen = c.visible_now && c.source == Source::Seen;
             let in_range = d <= p.max_engage_range;
             let wants_ads = self.trigger.ads && !matches!(body.speed, Some(SpeedMode::Sprint));
@@ -1758,7 +2505,12 @@ impl Bot {
             // overlaps the last of the aim, as a player's counter-strafe does.
             let closing = err < 4.0 * gate.max(1.0);
             let ready = seen && in_range && closing && now >= self.trigger.pause_until && gun.clip > 0;
-            if (wants || ready) && self.trigger.stop {
+            if displacing {
+                // Moving to a new position: no stop, no trigger.
+                fire = false;
+                self.trigger.in_burst = false;
+                self.trigger.stop_since = None;
+            } else if (wants || ready) && self.trigger.stop {
                 self.trigger.stop_since.get_or_insert(now);
                 self.halt_until = now + 0.1;
             } else {
@@ -1771,14 +2523,20 @@ impl Bot {
             if body.fight_moves || ctx.mode == Mode::Duel {
                 self.fight_moves(ctx, me, t, d, now, &mut body);
             }
-            if now < self.halt_until && ctx.mode != Mode::Duel {
+            // Fighting from where it stands at range: crouched and still.
+            if now < self.stand_until && d > JIGGLE_RANGE && matches!(self.goal, Goal::Engage(_)) {
+                body.crouch = true;
+                body.dir = Vec3::ZERO;
+            }
+            if now < self.halt_until && ctx.mode != Mode::Duel && !displacing {
                 self.stop_body(me, class, p, &mut body);
             }
         }
 
         if desired.is_none() {
-            // Relaxed looking around turns slower, unless shot at.
-            gain = if self.perception.under_fire(now, 1.0) { 0.8 } else { 0.6 };
+            // Relaxed looking around turns slower, unless shot at or alerted.
+            gain =
+                if self.perception.under_fire(now, 1.0) || self.perception.level >= Level::Alert { 0.8 } else { 0.6 };
             desired = body.face.map(|f| {
                 let a = angles_to(eye, f);
                 Vec2::new(a.x, a.y.clamp(-35.0, 35.0))

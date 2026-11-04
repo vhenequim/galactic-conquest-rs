@@ -7,6 +7,15 @@
 //! Everything downstream (aim, decisions, squads) reads [`Perception`]
 //! only.
 //!
+//! Since R1 (`docs/design/reactive-bots.md`) a bot also keeps a **threat**
+//! value with levels (calm, alert, danger), raised by its own hits and
+//! near misses, by enemy bursts it hears (never past alert on their own),
+//! by friends it sees or hears hit or killed, and by team mates' callouts;
+//! and it turns those friends' misfortunes into direction **cues** for the
+//! brain. A cue's direction comes from the bot's own senses (the bolt's
+//! line at a friend it saw hit, the gunshot it heard) or from the callout;
+//! never from who shot.
+//!
 //! Percepts are old: positions come from the match history
 //! `perception_lag` ago, never from the current state. Sight runs at
 //! 10 Hz, staggered by soldier id; hearing, near misses and damage every
@@ -15,9 +24,11 @@
 
 use std::collections::HashMap;
 
+use battle_sim::agents::{CalloutKind, CueSource};
 use battle_sim::events::{MatchEvent, NoiseKind};
 use battle_sim::history::SoldierSnap;
 use battle_sim::rng::SimRng;
+use battle_sim::view::AllyEventKind;
 use battle_sim::{MatchView, SoldierId, TeamId, Tick};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -50,6 +61,48 @@ pub const CLOSE_RANGE: f32 = 15.0;
 /// from is noticed 3x faster for [`ALERT_SECONDS`], degrees.
 pub const ALERT_ANGLE: f32 = 25.0;
 pub const ALERT_SECONDS: f32 = 2.0;
+/// A friend hit or killed this close is felt as one's own danger, metres.
+pub const ALLY_NEAR: f32 = 15.0;
+/// A friend's hit is seen within this distance (and the 80 degree cone), metres.
+pub const ALLY_SEEN: f32 = 80.0;
+/// A callout from this close raises threat, metres.
+pub const CALLOUT_NEAR: f32 = 40.0;
+/// A hit or near miss's distance comes from a gunshot heard this recently
+/// within this angle of its direction (else [`DEFAULT_SHOT_RANGE`]).
+pub const SHOT_MATCH_SECONDS: f32 = 1.0;
+pub const SHOT_MATCH_ANGLE: f32 = 20.0;
+pub const DEFAULT_SHOT_RANGE: f32 = 30.0;
+/// Danger needs a personal stimulus this recent, seconds.
+pub const PERSONAL_SECONDS: f32 = 3.0;
+/// One enemy's shots add hearing threat at most this often (once per burst), seconds.
+pub const BURST_SECONDS: f32 = 0.5;
+/// Threat increments are scaled by this in cover hidden from the threat.
+pub const COVER_GAIN: f32 = 0.3;
+
+/// How dangerous a bot's surroundings feel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Level {
+    /// Today's behaviour: sprint, shortest paths, the objective first.
+    #[default]
+    Calm,
+    /// A fight nearby: face it, no sprinting, ready.
+    Alert,
+    /// Being shot at (or a friend hit beside it): the contact reaction.
+    Danger,
+}
+
+/// Something a bot learnt about a threat through its team: the direction
+/// estimate as a point (`None`: only that it happened, there), the friend
+/// it is about and where that friend was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cue {
+    pub source: CueSource,
+    pub estimate: Option<Vec3>,
+    /// The friend hit, killed or calling.
+    pub about: SoldierId,
+    pub at: Vec3,
+    pub killed: bool,
+}
 
 /// Where a contact's knowledge came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +199,34 @@ pub struct Perception {
     alert: Option<(Vec3, f32)>,
     /// The eye at the last update.
     eye: Vec3,
+    /// Threat, 0..1 (see the module docs), and its level.
+    pub threat: f32,
+    pub level: Level,
+    /// When the bot last had a personal stimulus: a hit, a near miss, a
+    /// friend hit within 15 m.
+    pub personal_at: Option<f32>,
+    /// Hidden from the threat in cover (set by the brain): threat rises
+    /// slower and suppression wears off faster.
+    pub in_cover: bool,
+    /// Near misses during the last update: the direction they seemed to
+    /// come from (unit, horizontal) and whether no seen enemy is within 30
+    /// degrees of it.
+    pub near_misses: Vec<(Vec3, bool)>,
+    /// Near misses of the last second.
+    recent_misses: Vec<f32>,
+    /// The direction the last hit seemed to come from, and when.
+    pub hit_dir: Option<(Vec3, f32)>,
+    /// Where the last hit or near miss seemed to come from, and when.
+    pub shot_from: Option<(Vec3, f32)>,
+    /// Cues due this update, and cues waiting for the bot's alert delay.
+    pub cues: Vec<Cue>,
+    pending: Vec<(f32, Cue)>,
+    /// Callouts the bot wants to make (Brains sends them, rate limited).
+    pub calls: Vec<(CalloutKind, Option<Vec3>)>,
+    /// Per enemy, when its shots last added hearing threat.
+    bursts: Vec<(SoldierId, f32)>,
+    /// Gunshots heard in the last second (the position guessed).
+    recent_shots: Vec<(Vec3, f32)>,
 }
 
 impl Default for Perception {
@@ -366,6 +447,19 @@ impl Perception {
             called: Vec::new(),
             alert: None,
             eye: Vec3::ZERO,
+            threat: 0.0,
+            level: Level::Calm,
+            personal_at: None,
+            in_cover: false,
+            near_misses: Vec::new(),
+            recent_misses: Vec::new(),
+            hit_dir: None,
+            shot_from: None,
+            cues: Vec::new(),
+            pending: Vec::new(),
+            calls: Vec::new(),
+            bursts: Vec::new(),
+            recent_shots: Vec::new(),
         }
     }
 
@@ -395,6 +489,8 @@ impl Perception {
         self.spotted.clear();
         self.sightings.clear();
         self.hits = 0;
+        self.near_misses.clear();
+        self.cues.clear();
         let Some(team) = view.roster().nth(me.index()).map(|r| r.team) else { return };
         let tv = view.team(team);
         let Some(meself) = tv.get(me).filter(|s| s.is_alive()) else { return };
@@ -408,14 +504,83 @@ impl Perception {
         self.contacts.retain(|c| c.soldier.is_none_or(lives));
         self.awareness.retain(|(s, _)| lives(*s));
 
-        self.suppression = (self.suppression - 0.5 * dt).max(0.0);
+        let recovery = if self.in_cover { 1.0 } else { 0.5 };
+        self.suppression = (self.suppression - recovery * dt).max(0.0);
+        self.threat *= profile.threat_keep.clamp(0.0, 1.0).powf(dt);
+        self.recent_shots.retain(|(_, t)| now - t <= SHOT_MATCH_SECONDS);
+        self.recent_misses.retain(|t| now - t <= 1.0);
         self.track(view, profile);
         if let Some(results) = sight {
             self.sight(results, now, profile);
         }
-        self.hear(me, team, eye, view);
-        self.feel(me, team, eye, view);
+        self.hear(me, team, eye, view, profile);
+        self.feel(me, team, eye, view, profile);
+        self.friends(me, team, eye, meself.view_dir(), view, profile);
+        let (due, wait): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|(t, _)| *t <= now);
+        self.pending = wait;
+        self.cues.extend(due.into_iter().map(|(_, c)| c));
         self.forget(now, profile);
+        self.update_level(now, profile);
+    }
+
+    /// Threat from a stimulus (less in cover).
+    fn add_threat(&mut self, x: f32) {
+        let gain = if self.in_cover { COVER_GAIN } else { 1.0 };
+        self.threat = (self.threat + x * gain).min(1.0);
+    }
+
+    /// The level from threat, with hysteresis; danger needs a personal stimulus.
+    fn update_level(&mut self, now: f32, p: &BotProfile) {
+        let personal = self.personal_at.is_some_and(|t| now - t <= PERSONAL_SECONDS);
+        let t = self.threat;
+        let danger = t >= p.danger_at[0] && personal;
+        self.level = match self.level {
+            _ if danger => Level::Danger,
+            Level::Danger if t >= p.danger_at[1] => Level::Danger,
+            Level::Calm if t < p.alert_at[0] => Level::Calm,
+            _ if t >= p.alert_at[1] => Level::Alert,
+            _ => Level::Calm,
+        };
+    }
+
+    /// How far away the shooter of a hit or near miss from direction `dir`
+    /// (unit, horizontal, from the eye) probably is: a gunshot heard in the
+    /// last second from about that direction, else 30 m.
+    fn shot_range(&self, eye: Vec3, dir: Vec3) -> f32 {
+        self.recent_shots
+            .iter()
+            .rev()
+            .find(|(p, _)| angle_between(dir, flat(*p - eye)) <= SHOT_MATCH_ANGLE)
+            .map_or(DEFAULT_SHOT_RANGE, |(p, _)| flat(*p - eye).length().max(3.0))
+    }
+
+    /// A team mate's callout reached this bot: threat when the caller is
+    /// near, the estimate as a contact, and a cue for the brain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hear_callout(
+        &mut self,
+        kind: CalloutKind,
+        caller: SoldierId,
+        caller_pos: Vec3,
+        estimate: Option<Vec3>,
+        now: f32,
+        p: &BotProfile,
+    ) {
+        if caller_pos.distance(self.eye) <= CALLOUT_NEAR {
+            self.add_threat(p.threat_callout);
+        }
+        if let Some(e) = estimate {
+            self.note_unknown(e, now, Source::Told, 0.5, 10.0);
+            self.alert = Some((flat(e - self.eye).normalize_or(Vec3::Z), now));
+        }
+        let cue = Cue {
+            source: CueSource::Callout,
+            estimate,
+            about: caller,
+            at: caller_pos,
+            killed: kind == CalloutKind::ManDown,
+        };
+        self.pending.push((now, cue));
     }
 
     /// Visible contacts follow the lagged snapshot every tick.
@@ -554,7 +719,7 @@ impl Perception {
     }
 
     /// Gunshots, footsteps and landings of enemies.
-    fn hear(&mut self, me: SoldierId, team: TeamId, eye: Vec3, view: &MatchView<'_>) {
+    fn hear(&mut self, me: SoldierId, team: TeamId, eye: Vec3, view: &MatchView<'_>, p: &BotProfile) {
         let now = view.time();
         let sensors = view.sensors();
         let soldiers = sensors.soldiers();
@@ -575,39 +740,140 @@ impl Perception {
             let guess = pos + err;
             self.heard = Some((guess, now));
             self.note_unknown(guess, now, Source::Heard, 0.5, (2.0 * sigma).max(3.0));
+            if kind == NoiseKind::Gunshot {
+                self.recent_shots.push((guess, now));
+                // Threat once per burst; hearing alone never passes the cap.
+                let fresh = match self.bursts.iter_mut().find(|(s, _)| *s == source) {
+                    Some((_, t)) if now - *t < BURST_SECONDS => false,
+                    Some((_, t)) => {
+                        *t = now;
+                        true
+                    }
+                    None => {
+                        self.bursts.push((source, now));
+                        true
+                    }
+                };
+                if fresh && self.threat < p.threat_heard_cap {
+                    self.add_threat(p.threat_heard / (d + 5.0));
+                    self.threat = self.threat.min(p.threat_heard_cap);
+                }
+            }
         }
+        self.bursts.retain(|(_, t)| now - t < 4.0 * BURST_SECONDS);
     }
 
     /// Near misses and damage taken.
-    fn feel(&mut self, me: SoldierId, team: TeamId, eye: Vec3, view: &MatchView<'_>) {
+    /// Near misses and damage taken. A near miss's direction is the bolt's
+    /// own line (+-12 degrees), a hit's the damage direction (+-15); the
+    /// distance is a gunshot heard from about there, else 30 m.
+    fn feel(&mut self, me: SoldierId, team: TeamId, eye: Vec3, view: &MatchView<'_>, p: &BotProfile) {
         let now = view.time();
-        let sensors = view.sensors();
         let tv = view.team(team);
         for e in tv.events_of(me) {
             match *e {
-                MatchEvent::NearMiss { shooter, .. } => {
-                    self.suppression = (self.suppression + 0.25).min(3.0);
+                MatchEvent::NearMiss { dir: bolt, .. } => {
+                    self.suppression = (self.suppression + 0.25 * p.suppress_gain).min(3.0);
                     self.under_fire_at = Some(now);
-                    let Some(s) = sensors.soldiers().get(shooter.index()) else { continue };
-                    let to = flat(s.eye() - eye);
-                    let d = to.length().max(1.0);
-                    let dir = rotate_y(to / d, self.rng.range(-10.0, 10.0));
+                    self.personal_at = Some(now);
+                    self.add_threat(p.threat_near_miss);
+                    self.recent_misses.push(now);
+                    let back = flat(-bolt).normalize_or(Vec3::Z);
+                    let dir = rotate_y(back, self.rng.range(-12.0, 12.0));
+                    let d = self.shot_range(eye, dir);
                     self.alert = Some((dir, now));
-                    let guess = eye + dir * d * self.rng.range(0.7, 1.3);
-                    self.note_unknown(guess, now, Source::Hit, 0.4, 0.35 * d);
+                    let guess = eye + dir * d;
+                    self.note_unknown(guess, now, Source::Hit, 0.4, (0.35 * d).max(4.0));
+                    self.shot_from = Some((guess, now));
+                    let unseen = !self.visible().any(|c| angle_between(dir, flat(c.pos - eye)) < 30.0);
+                    self.near_misses.push((dir, unseen));
                 }
                 MatchEvent::Damaged { from, .. } => {
                     self.under_fire_at = Some(now);
                     self.damaged_at = Some(now);
+                    self.personal_at = Some(now);
                     self.hits += 1;
+                    self.add_threat(p.threat_hit);
                     let to = flat(from - eye);
                     let dir = rotate_y(to.normalize_or(Vec3::Z), self.rng.range(-15.0, 15.0));
+                    let d = self.shot_range(eye, dir);
                     self.alert = Some((dir, now));
-                    let guess = eye + dir * 30.0;
+                    self.hit_dir = Some((dir, now));
+                    let guess = eye + dir * d;
                     self.note_unknown(guess, now, Source::Hit, 0.4, 12.0);
+                    self.shot_from = Some((guess, now));
+                    self.calls.push((CalloutKind::TakingFire, Some(guess)));
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Near misses in the last second.
+    pub fn near_misses_lately(&self) -> usize {
+        self.recent_misses.len()
+    }
+
+    /// Friends hit or killed last tick that this bot saw (in its 80 degree
+    /// cone, a clear line, within 80 m) or that were within 15 m: threat
+    /// now, a cue after the bot's alert delay. A hit it saw gives the bolt's
+    /// line at the friend (+-20 degrees, distance unknown: 30 m along it);
+    /// one it only heard, the gunshot it heard last; else only where.
+    #[allow(clippy::too_many_arguments)]
+    fn friends(
+        &mut self,
+        me: SoldierId,
+        team: TeamId,
+        eye: Vec3,
+        view_dir: Vec3,
+        view: &MatchView<'_>,
+        p: &BotProfile,
+    ) {
+        let now = view.time();
+        let tv = view.team(team);
+        for e in tv.ally_events() {
+            if e.victim == me {
+                continue;
+            }
+            let d = eye.distance(e.pos);
+            let near = d <= ALLY_NEAR;
+            let seen = d <= ALLY_SEEN
+                && angle_between(view_dir, e.pos - eye) <= PERIPHERAL_HALF_ANGLE
+                && view.world().clear_line(eye, e.pos);
+            if !near && !seen {
+                continue;
+            }
+            let killed = e.kind == AllyEventKind::Killed;
+            self.add_threat(if killed { p.threat_ally_killed } else { p.threat_ally_hit });
+            if near {
+                self.personal_at = Some(now);
+            }
+            // The bolt's line at a friend in sight (only perception reads it).
+            let line = if seen {
+                view.sensors().events().iter().find_map(|x| match *x {
+                    MatchEvent::Damaged { target, from, .. } if target == e.victim => Some(from),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            let (estimate, source) = match line {
+                Some(from) => {
+                    let dir = rotate_y(flat(from - e.pos).normalize_or(Vec3::Z), self.rng.range(-20.0, 20.0));
+                    (Some(e.pos + dir * DEFAULT_SHOT_RANGE), CueSource::SeenAllyHit)
+                }
+                None => (self.recent_shots.last().map(|(q, _)| *q), CueSource::AllyNear),
+            };
+            if let Some(q) = estimate {
+                self.note_unknown(q, now, Source::Told, 0.3, 10.0);
+                self.alert = Some((flat(q - eye).normalize_or(Vec3::Z), now));
+            }
+            if killed {
+                self.calls.push((CalloutKind::ManDown, estimate));
+            }
+            let delay = self.rng.range(p.alert_reaction[0], p.alert_reaction[1].max(p.alert_reaction[0]));
+            let cue = Cue { source, estimate, about: e.victim, at: e.pos, killed };
+            self.pending.push((now + delay, cue));
         }
     }
 
@@ -679,6 +945,8 @@ impl Perception {
     fn forget(&mut self, now: f32, profile: &BotProfile) {
         self.contacts.retain(|c| {
             let span = match c.source {
+                // A told direction without a name is as vague as a sound.
+                Source::Told if c.soldier.is_none() => profile.memory_heard,
                 Source::Seen | Source::Told => profile.memory_seen,
                 Source::Heard | Source::Hit => profile.memory_heard,
             };
@@ -709,6 +977,17 @@ impl Perception {
     /// True when shot at or hit within `secs`.
     pub fn under_fire(&self, now: f32, secs: f32) -> bool {
         self.under_fire_at.is_some_and(|t| now - t <= secs)
+    }
+
+    /// Where the last hit or near miss seemed to come from, when that was
+    /// at most `secs` ago.
+    pub fn shot_from(&self, now: f32, secs: f32) -> Option<Vec3> {
+        self.shot_from.filter(|(_, t)| now - t <= secs).map(|(p, _)| p)
+    }
+
+    /// The direction (from the eye) of the last hit, near miss or cue, if recent.
+    pub fn alert_dir(&self, now: f32, secs: f32) -> Option<Vec3> {
+        self.alert.filter(|(_, t)| now - t <= secs).map(|(d, _)| d)
     }
 }
 

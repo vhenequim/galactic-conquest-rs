@@ -15,6 +15,14 @@
 //! ([`tactics`]), [`squad`]s and a team [`commander`]. Every difficulty
 //! number is in [`profile`]; [`duel`] measures the aim.
 //!
+//! Spoken callouts (R1, `docs/design/reactive-bots.md` 3.6): "Taking fire"
+//! and "Man down" carry the caller's own direction estimate to its squad
+//! (any distance) and to team mates within 30 m (a shout, 0.2 s later),
+//! after the caller's `callout_delay` times U(0.8, 1.3), and start the
+//! squad's contact drill; the other lines are only heard and shown. A bot
+//! speaks at most once per 3 s (urgent lines once per 2 s); the same line
+//! is not shown again within 30 m for 4 s or by the same squad for 8 s.
+//!
 //! Each tick runs squads, callouts and commanders serially, then the
 //! sight pass (rays shared between the two directions of a pair), then
 //! every bot in parallel: a bot reads the view and writes only its own
@@ -39,7 +47,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use battle_nav::NavMesh;
-use battle_sim::agents::AgentNote;
+use battle_sim::agents::{AgentNote, CalloutKind};
 use battle_sim::rng::{SimRng, tag};
 use battle_sim::weapon::WeaponState;
 use battle_sim::{Agents, Difficulty, MatchSetup, MatchView, PostId, SoldierId, SoldierInput, TeamId};
@@ -136,6 +144,35 @@ pub struct AiTiming {
     pub bots_ms: f64,
 }
 
+/// A team mate's urgent callout on its way to one recipient.
+#[derive(Debug, Clone, PartialEq)]
+struct PendingCall {
+    due: f32,
+    to: SoldierId,
+    from: SoldierId,
+    kind: CalloutKind,
+    pos: Vec3,
+    estimate: Option<Vec3>,
+}
+
+/// A callout reaches team mates within this of the caller (a shout), metres.
+pub const SHOUT_RANGE: f32 = 30.0;
+/// Extra delay of a shout over the squad's radio, seconds.
+const SHOUT_DELAY: f32 = 0.2;
+/// Each recipient hears a callout up to this much later than the others, seconds.
+const ROLE_STAGGER: f32 = 0.25;
+/// A bot speaks at most once per this, and urgent lines once per
+/// [`URGENT_GAP`], seconds.
+const CALL_GAP: f32 = 3.0;
+const URGENT_GAP: f32 = 2.0;
+/// A line is not shown again within this distance and time, or by the same
+/// squad within [`SQUAD_REPEAT`] seconds.
+const REPEAT_RANGE: f32 = 30.0;
+const REPEAT_SECONDS: f32 = 4.0;
+const SQUAD_REPEAT: f32 = 8.0;
+/// Squads flanking at once, per team (B10's cap).
+const TEAM_FLANKERS: usize = 2;
+
 /// A team's commander state.
 #[derive(Debug, Clone, Default)]
 struct Commander {
@@ -168,6 +205,14 @@ pub struct Brains {
     total_ms: f64,
     sections: [f64; 3],
     parallel: bool,
+    /// Urgent callouts on their way, and squad drills to start.
+    calls: Vec<PendingCall>,
+    alarms: Vec<(f32, usize, Vec3)>,
+    call_rng: SimRng,
+    /// Per soldier: when it last spoke, and last spoke urgently.
+    last_call: Vec<(f32, f32)>,
+    /// Lines shown lately: when, what, where, by which squad.
+    lines: Vec<(f32, CalloutKind, Vec3, Option<usize>)>,
 }
 
 impl Brains {
@@ -227,6 +272,11 @@ impl Brains {
             total_ms: 0.0,
             sections: [0.0; 3],
             parallel: false,
+            calls: Vec::new(),
+            alarms: Vec::new(),
+            call_rng: SimRng::stream(settings.seed, tag::SQUAD, 1 << 20),
+            last_call: vec![(f32::NEG_INFINITY, f32::NEG_INFINITY); roster.len()],
+            lines: Vec::new(),
         }
     }
 
@@ -293,7 +343,7 @@ impl Brains {
             action: bot.action.name(),
             target: bot.target,
             cover: bot.cover(),
-            level: bot.level(),
+            level: bot.level(now),
             squad: bot.squad,
             threat_near: bot
                 .perception
@@ -340,9 +390,80 @@ impl Brains {
         t
     }
 
+    /// One bot's wish to speak: rate limits, the label note, and for the
+    /// urgent lines the knowledge on its way to the squad and the shout.
+    #[allow(clippy::too_many_arguments)]
+    fn say(
+        &mut self,
+        view: &MatchView<'_>,
+        id: SoldierId,
+        squad: Option<usize>,
+        delay: f32,
+        kind: CalloutKind,
+        estimate: Option<Vec3>,
+        now: f32,
+    ) {
+        let Some(me) = view.roster().nth(id.index()).and_then(|r| view.team(r.team).get(id)) else { return };
+        let team = me.team;
+        let pos = me.mover.feet;
+        let urgent = matches!(kind, CalloutKind::TakingFire | CalloutKind::ManDown);
+        let (any, last_urgent) = self.last_call[id.index()];
+        if (urgent && now - last_urgent < URGENT_GAP) || (!urgent && now - any < CALL_GAP) {
+            return;
+        }
+        self.last_call[id.index()] = (now, if urgent { now } else { last_urgent });
+        self.lines.retain(|l| now - l.0 <= SQUAD_REPEAT);
+        let repeat = self.lines.iter().any(|l| {
+            l.1 == kind
+                && ((now - l.0 <= REPEAT_SECONDS && l.2.distance(pos) <= REPEAT_RANGE)
+                    || (squad.is_some() && l.3 == squad))
+        });
+        if !repeat {
+            self.lines.push((now, kind, pos, squad));
+            self.notes.push(AgentNote::Callout { soldier: id, kind });
+        }
+        if !urgent {
+            return;
+        }
+        let base = delay * self.call_rng.range(0.8, 1.3);
+        let tv = view.team(team);
+        let squad_members: &[SoldierId] = squad.map_or(&[], |s| &self.squads[s].members);
+        for s in tv.members().filter(|s| s.is_alive() && s.id != id && s.is_bot()) {
+            let mate = squad_members.contains(&s.id);
+            if !mate && s.mover.feet.distance(pos) > SHOUT_RANGE {
+                continue;
+            }
+            // Each hears it a little apart (the squad does not move in lockstep).
+            let due = now + base + self.call_rng.range(0.0, ROLE_STAGGER) + if mate { 0.0 } else { SHOUT_DELAY };
+            self.calls.push(PendingCall { due, to: s.id, from: id, kind, pos: me.chest(), estimate });
+        }
+        if let Some(s) = squad {
+            self.alarms.push((now + base, s, estimate.unwrap_or(pos)));
+        }
+    }
+
     /// Delivers callouts, updates the squads that are due.
     fn update_squads(&mut self, view: &MatchView<'_>, now: f32) {
         let alive: Vec<bool> = view.roster().map(|r| r.alive).collect();
+        // Spoken callouts and squad drills whose delay is over, in order.
+        let (due, wait): (Vec<_>, Vec<_>) = self.calls.drain(..).partition(|c| c.due <= now);
+        self.calls = wait;
+        for c in due {
+            if let Some(Some(bot)) = self.bots.get_mut(c.to.index())
+                && bot.alive
+            {
+                let p = self.profiles.get(bot.difficulty);
+                bot.perception.hear_callout(c.kind, c.from, c.pos, c.estimate, now, p);
+            }
+        }
+        let (due, wait): (Vec<_>, Vec<_>) = self.alarms.drain(..).partition(|a| a.0 <= now);
+        self.alarms = wait;
+        for (_, k, at) in due {
+            self.squads[k].alarm(at, now);
+        }
+        let team_flanks = |team: TeamId, squads: &[Squad]| {
+            squads.iter().filter(|s| s.team == team && matches!(s.behaviour, squad::Behaviour::Flank { .. })).count()
+        };
         for s in &mut self.squads {
             for call in s.due_callouts(now) {
                 // The enemy died while the callout was on its way (the kill feed).
@@ -395,6 +516,7 @@ impl Brains {
                 .map_or(0.0, |b| self.profiles.get(b.difficulty).flank_chance);
             let world = view.world();
             let clear = |a: Vec3, b: Vec3| world.clear_line(a, b);
+            let flank_ok = team_flanks(squad.team, &self.squads) < TEAM_FLANKERS;
             let inp = SquadInputs {
                 now,
                 members: &members,
@@ -402,7 +524,7 @@ impl Brains {
                 nav: &self.nav,
                 clear: &clear,
                 objective,
-                flank_chance,
+                flank_chance: if flank_ok { flank_chance } else { 0.0 },
             };
             let mut orders = vec![MemberOrder::None; members.len()];
             let squad = &mut self.squads[k];
@@ -577,19 +699,27 @@ impl Agents for Brains {
         let t3 = Instant::now();
         // Serially, in id order: claims, callouts, notes.
         self.claims.clear();
+        let mut said = Vec::new();
         for bot in self.bots.iter_mut().flatten() {
             if let Some(c) = bot.claim.filter(|_| bot.alive) {
                 self.claims.push((bot.id, c));
             }
+            let delay = self.profiles.get(bot.difficulty).callout_delay;
             if let Some(s) = bot.squad
                 && bot.alive
             {
-                let delay = self.profiles.get(bot.difficulty).callout_delay;
                 for c in &bot.perception.sightings {
                     self.squads[s].call_out(bot.id, c, now, delay);
                 }
             }
+            let calls = std::mem::take(&mut bot.perception.calls);
+            if bot.alive {
+                said.extend(calls.into_iter().map(|(kind, est)| (bot.id, bot.squad, delay, kind, est)));
+            }
             self.notes.append(&mut bot.notes);
+        }
+        for (id, squad, delay, kind, est) in said {
+            self.say(view, id, squad, delay, kind, est, now);
         }
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.sections[0] += (t1 - start).as_secs_f64() * 1000.0 + t3.elapsed().as_secs_f64() * 1000.0;
