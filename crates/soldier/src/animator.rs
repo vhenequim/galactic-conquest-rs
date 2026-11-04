@@ -179,6 +179,13 @@ impl ThirdPersonRig {
     /// Resolve roles, joints and masks for a skeleton and its clips.
     pub fn new(skeleton: Skeleton, library: ClipLibrary) -> ThirdPersonRig {
         let clips = ThirdPersonClips::resolve(&library);
+        ThirdPersonRig::with_clips(skeleton, library, clips)
+    }
+
+    /// [`ThirdPersonRig::new`] with roles already resolved (a droid's own
+    /// bank layered over the human clips:
+    /// [`ThirdPersonClips::resolve_layered`]).
+    pub fn with_clips(skeleton: Skeleton, library: ClipLibrary, clips: ThirdPersonClips) -> ThirdPersonRig {
         let f = |n: &str| skeleton.find(n);
         let joints = KeyJoints {
             root: f("DummyRoot"),

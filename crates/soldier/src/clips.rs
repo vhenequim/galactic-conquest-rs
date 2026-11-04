@@ -104,7 +104,14 @@ impl Clip {
     /// are dropped (as are repeated tracks of one bone), keys are converted
     /// to scene space, root motion is measured and removed.
     pub fn from_anim(c: &anim::Clip, skeleton: &Skeleton) -> Clip {
+        Clip::from_anim_with(c, skeleton, Translations::All)
+    }
+
+    /// [`Clip::from_anim`] keeping the translations `translations` says;
+    /// the other joints hold their bind translation.
+    pub fn from_anim_with(c: &anim::Clip, skeleton: &Skeleton, translations: Translations) -> Clip {
         let root = skeleton.find("DummyRoot");
+        let body = skeleton.find("bone_root");
         let mut tracks: Vec<JointTrack> = Vec::with_capacity(c.tracks.len());
         let mut root_velocity = [0.0; 3];
         let mut stride = 0.0;
@@ -114,7 +121,12 @@ impl Clip {
                 continue;
             }
             let rotations: Vec<Quat> = t.rotations.iter().map(|&q| space::quat(q)).collect();
-            let mut translations: Vec<Vec3> = t.translations.iter().map(|&p| space::point(p)).collect();
+            let keep = translations == Translations::All || Some(joint) == root || Some(joint) == body;
+            let mut translations: Vec<Vec3> = if keep {
+                t.translations.iter().map(|&p| space::point(p)).collect()
+            } else {
+                vec![skeleton.joints[joint].bind.translation]
+            };
             if Some(joint) == root && translations.len() > 1 {
                 let (a, b) = (translations[0], translations[translations.len() - 1]);
                 let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -144,6 +156,29 @@ impl Clip {
         }
         clip
     }
+}
+
+/// Which clip translations a rig plays.
+///
+/// Soldier clips move the root with translations and turn every other
+/// joint with rotations; their other translations are the bone lengths of
+/// the skeleton they were authored on. The droid banks (`bdroid`,
+/// `sbdroid`) carry the human bone lengths too (a B1 clip puts the hand
+/// 0.24 m from the elbow, where the `bdroid` skeleton has 0.33 m, and the
+/// head 15 cm off), and so do the human clips a droid falls back on;
+/// played as they are, a B1's head sinks 9 cm and a B2's arms shrink. The
+/// joint frames agree with `human_0` to 0.3 degrees, so rotations carry
+/// over unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Translations {
+    /// Every track's translations (rigs the clips were authored on: the
+    /// human soldiers).
+    #[default]
+    All,
+    /// Only `DummyRoot` and `bone_root` (root motion, crouching, falls);
+    /// every other joint keeps the skeleton's bind translation. For rigs
+    /// whose bone lengths differ from the clips' (the droids).
+    RootsOnly,
 }
 
 /// Entry `i` of a per-frame list that may hold a single constant entry.
@@ -195,13 +230,19 @@ impl ClipLibrary {
 
     /// Bind every clip of `banks` (earlier banks win on duplicate hashes).
     pub fn from_banks(banks: &[&anim::AnimBank], skeleton: &Skeleton) -> ClipLibrary {
+        ClipLibrary::from_banks_with(banks, skeleton, Translations::All)
+    }
+
+    /// [`ClipLibrary::from_banks`] keeping only the translations
+    /// `translations` says (see [`Translations`]).
+    pub fn from_banks_with(banks: &[&anim::AnimBank], skeleton: &Skeleton, translations: Translations) -> ClipLibrary {
         let mut clips: Vec<Clip> = Vec::new();
         for b in banks {
             for c in &b.clips {
                 if clips.iter().any(|x| x.hash == c.hash) {
                     continue;
                 }
-                clips.push(Clip::from_anim(c, skeleton));
+                clips.push(Clip::from_anim_with(c, skeleton, translations));
             }
         }
         ClipLibrary { clips }
@@ -294,7 +335,76 @@ pub const THIRD_PERSON_RIFLE: [(&str, &str); 35] = [
     ("death_right", "human_rifle_stand_death_right"),
 ];
 
+/// Where a role's clip comes from on a rig that layers its own bank over
+/// the human banks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleSource {
+    /// The class's own clip (`bdroid_rifle_stand_shoot`; a human rig's
+    /// human clips are its own).
+    Own(String),
+    /// The human clip, played on the class's skeleton (rotations, plus
+    /// root translations on a droid: see [`Translations`]).
+    Human(String),
+    /// Neither bank has it.
+    Missing,
+}
+
+/// One role and where its clip comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleClip {
+    pub role: &'static str,
+    pub source: RoleSource,
+}
+
+/// The names a role's human clip (`human_rifle_stand_shoot_full`) has in
+/// the bank `bank` (`bdroid`): the same name with `human` replaced, then
+/// without the `_full` suffix (the droid banks drop it:
+/// `bdroid_rifle_stand_shoot`). `humanfp_` names map the same way
+/// (`sbdroidfp_rifle_idle`).
+pub fn layered_names(human: &str, bank: &str) -> Vec<String> {
+    let rest = human.strip_prefix("humanfp").or_else(|| human.strip_prefix("human")).unwrap_or(human);
+    let own = format!("{bank}{rest}");
+    let mut out = vec![own.clone()];
+    if let Some(short) = own.strip_suffix("_full") {
+        out.push(short.to_owned());
+    }
+    out
+}
+
+/// Resolve `roles` (role, human clip name) in `lib`: the clip named after
+/// `bank` first (see [`layered_names`]), then the human clip. Without a
+/// bank every clip found is the rig's own.
+pub fn resolve_layered(
+    lib: &ClipLibrary,
+    roles: &[(&'static str, &'static str)],
+    bank: Option<&str>,
+) -> Vec<(Option<ClipId>, RoleClip)> {
+    roles
+        .iter()
+        .map(|&(role, human)| {
+            let own =
+                bank.and_then(|b| layered_names(human, b).into_iter().find_map(|n| lib.find(&n).map(|id| (id, n))));
+            match (own, lib.find(human)) {
+                (Some((id, n)), _) => (Some(id), RoleClip { role, source: RoleSource::Own(n) }),
+                (None, Some(id)) if bank.is_some() => {
+                    (Some(id), RoleClip { role, source: RoleSource::Human(human.to_owned()) })
+                }
+                (None, Some(id)) => (Some(id), RoleClip { role, source: RoleSource::Own(human.to_owned()) }),
+                (None, None) => (None, RoleClip { role, source: RoleSource::Missing }),
+            }
+        })
+        .collect()
+}
+
 impl ThirdPersonClips {
+    /// [`ThirdPersonClips::resolve`] with the class's own bank (`bdroid`)
+    /// over the human clips, and where each role came from.
+    pub fn resolve_layered(lib: &ClipLibrary, bank: Option<&str>) -> (ThirdPersonClips, Vec<RoleClip>) {
+        let found = resolve_layered(lib, &THIRD_PERSON_RIFLE, bank);
+        let ids: Vec<Option<ClipId>> = found.iter().map(|f| f.0).collect();
+        (ThirdPersonClips::from_ids(&ids), found.into_iter().map(|f| f.1).collect())
+    }
+
     /// Look up every role of [`THIRD_PERSON_RIFLE`] in `lib`.
     pub fn resolve(lib: &ClipLibrary) -> ThirdPersonClips {
         let f = |role: &str| THIRD_PERSON_RIFLE.iter().find(|(r, _)| *r == role).and_then(|(_, name)| lib.find(name));
@@ -334,6 +444,49 @@ impl ThirdPersonClips {
             death_backward: f("death_backward"),
             death_left: f("death_left"),
             death_right: f("death_right"),
+        }
+    }
+
+    /// The roles from clip ids in [`THIRD_PERSON_RIFLE`] order (missing
+    /// entries are `None`).
+    pub fn from_ids(ids: &[Option<ClipId>]) -> ThirdPersonClips {
+        let f = |i: usize| ids.get(i).copied().flatten();
+        ThirdPersonClips {
+            idle: f(0),
+            alert_idle: f(1),
+            walk_forward: f(2),
+            alert_walk_forward: f(3),
+            run_forward: f(4),
+            alert_run_forward: f(5),
+            run_backward: f(6),
+            alert_run_backward: f(7),
+            sprint: f(8),
+            crouch_idle: f(9),
+            crouch_alert_idle: f(10),
+            crouch_walk_forward: f(11),
+            crouch_alert_walk_forward: f(12),
+            crouch_walk_backward: f(13),
+            crouch_alert_walk_backward: f(14),
+            turn_left: f(15),
+            turn_right: f(16),
+            crouch_turn_left: f(17),
+            crouch_turn_right: f(18),
+            jump: f(19),
+            fall: f(20),
+            land_soft: f(21),
+            land_hard: f(22),
+            shoot: f(23),
+            crouch_shoot: f(24),
+            reload: f(25),
+            crouch_reload: f(26),
+            hit_front: f(27),
+            hit_back: f(28),
+            hit_left: f(29),
+            hit_right: f(30),
+            death_forward: f(31),
+            death_backward: f(32),
+            death_left: f(33),
+            death_right: f(34),
         }
     }
 
@@ -410,6 +563,24 @@ pub const FIRST_PERSON_RIFLE: [(&str, &str); 7] = [
 ];
 
 impl FirstPersonClips {
+    /// [`FirstPersonClips::resolve`] with the class's own first-person
+    /// bank (`sbdroidfp`) over the `humanfp` clips, and where each role
+    /// came from.
+    pub fn resolve_layered(lib: &ClipLibrary, bank: Option<&str>) -> (FirstPersonClips, Vec<RoleClip>) {
+        let found = resolve_layered(lib, &FIRST_PERSON_RIFLE, bank);
+        let f = |i: usize| found[i].0;
+        let clips = FirstPersonClips {
+            idle: f(0),
+            run: f(1),
+            shoot: f(2),
+            reload: f(3),
+            jump: f(4),
+            jump_land: f(5),
+            flail: f(6),
+        };
+        (clips, found.into_iter().map(|f| f.1).collect())
+    }
+
     /// Look up every role of [`FIRST_PERSON_RIFLE`] in `lib`.
     pub fn resolve(lib: &ClipLibrary) -> FirstPersonClips {
         let f = |i: usize| lib.find(FIRST_PERSON_RIFLE[i].1);
@@ -420,5 +591,54 @@ impl FirstPersonClips {
     pub fn missing(&self) -> Vec<&'static str> {
         let ids = [self.idle, self.run, self.shoot, self.reload, self.jump, self.jump_land, self.flail];
         FIRST_PERSON_RIFLE.iter().zip(ids).filter(|(_, id)| id.is_none()).map(|((r, _), _)| *r).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn droid_names_follow_the_human_ones() {
+        assert_eq!(
+            layered_names("human_rifle_stand_shoot_full", "bdroid"),
+            ["bdroid_rifle_stand_shoot_full", "bdroid_rifle_stand_shoot"]
+        );
+        assert_eq!(layered_names("human_rifle_stand_runforward", "sbdroid"), ["sbdroid_rifle_stand_runforward"]);
+        assert_eq!(layered_names("humanfp_rifle_idle", "sbdroidfp"), ["sbdroidfp_rifle_idle"]);
+    }
+
+    fn clip(name: &str) -> Clip {
+        Clip {
+            name: name.into(),
+            hash: zero_crc(name),
+            frame_count: 2,
+            cycle: false,
+            tracks: Vec::new(),
+            root_velocity: [0.0; 3],
+            stride: 0.0,
+            phase_offset: 0.0,
+        }
+    }
+
+    #[test]
+    fn own_clips_win_and_human_clips_fill_in() {
+        let lib = ClipLibrary {
+            clips: vec![
+                clip("human_rifle_stand_shoot_full"),
+                clip("bdroid_rifle_stand_shoot"),
+                clip("human_rifle_stand_death_forward"),
+            ],
+        };
+        let (c, roles) = ThirdPersonClips::resolve_layered(&lib, Some("bdroid"));
+        assert_eq!((c.shoot, c.death_forward, c.idle), (Some(1), Some(2), None));
+        let source = |role: &str| roles.iter().find(|r| r.role == role).unwrap().source.clone();
+        assert_eq!(source("shoot"), RoleSource::Own("bdroid_rifle_stand_shoot".into()));
+        assert_eq!(source("death_forward"), RoleSource::Human("human_rifle_stand_death_forward".into()));
+        assert_eq!(source("idle"), RoleSource::Missing);
+        // Without a bank: the plain lookup, every clip the rig's own.
+        let (plain, roles) = ThirdPersonClips::resolve_layered(&lib, None);
+        assert_eq!(plain, ThirdPersonClips::resolve(&lib));
+        assert!(roles.iter().all(|r| !matches!(r.source, RoleSource::Human(_))));
     }
 }

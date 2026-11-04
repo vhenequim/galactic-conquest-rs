@@ -101,7 +101,7 @@ impl SkinnedModel {
 }
 
 /// The strongest joint of vertex `i`.
-fn dominant(p: &SkinnedPart, i: usize) -> Option<usize> {
+pub(crate) fn dominant(p: &SkinnedPart, i: usize) -> Option<usize> {
     let js = p.joints.get(i)?;
     let ws = p.weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
     let k = (0..4).max_by(|&a, &b| ws[a].total_cmp(&ws[b]))?;

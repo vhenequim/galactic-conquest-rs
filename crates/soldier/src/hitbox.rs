@@ -34,11 +34,18 @@
 //! to surface vertices, the pieces hug the skin and leave the inside of
 //! the body uncovered.
 //!
+//! Those two rules are the Galactic Civil War's ([`HitboxRule::Equal`],
+//! [`HitboxRig::fit`]). The Clone Wars fit each class to its own visible
+//! model instead ([`HitboxRule::Model`], [`HitboxRig::fit_model`]): a B1
+//! is half a clone's target and a B2 about a clone's, by the same rules
+//! for every class (`docs/design/clone-wars.md` 5.3).
+//!
 //! [`HitboxRig::pose`] places the capsules with animated model-space joint
 //! transforms and the capsule's world placement; [`PosedHitboxes::raycast`]
 //! returns the nearest hit with its zone and damage multiplier.
 
 use crate::math::{Vec3, Xform, add, cross, dot, length, normalize_or, scale, sub};
+use crate::measure::{Cells, View};
 use crate::mesh::SkinnedModel;
 use crate::skeleton::Skeleton;
 
@@ -570,6 +577,557 @@ fn fallback(skeleton: &Skeleton, joint: usize) -> (Vec3, Vec3, f32) {
     match child {
         Some(c) => ([0.0; 3], c.bind.translation, 0.065),
         None => ([0.0; 3], [0.0; 3], 0.08),
+    }
+}
+
+/// How a class's hitboxes are fitted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HitboxRule {
+    /// Equal hitboxes for every model (the Galactic Civil War).
+    #[default]
+    Equal,
+    /// Fitted to each class's visible model.
+    Model,
+}
+
+/// Hitboxes over the visible model that [`HitboxRig::fit_model`] aims
+/// for, from the front and from the side, on average over its poses: a
+/// small inflation, the same for every class (`docs/design/clone-wars.md`
+/// 5.1 and 5.3; the gate is 1.15 to 1.35 in every pose and view).
+pub const BODY_TARGET: f32 = 1.25;
+
+/// The head zone over the visible head that [`HitboxRig::fit_model`]
+/// aims for, front and side, on average over its poses (gate: 0.8 to 1.2
+/// in every pose and view, and 90% of the visible head's rays on the head
+/// zone).
+pub const HEAD_TARGET: f32 = 1.0;
+
+/// The torso and limb scales of [`HitboxRig::fit_model`] differ by at most
+/// this factor each way from their common scale.
+pub const BALANCE_MAX: f32 = 1.6;
+
+/// Trunk vertices more than this above the top of the shoulders are gear
+/// (the B1's antenna and pack top reach 2.04 m over shoulders at 1.66 m),
+/// not chest, metres. The clone's chest ends 1 cm below its shoulders.
+pub const CHEST_TOP_MARGIN: f32 = 0.06;
+
+/// Cell size of the silhouettes [`HitboxRig::fit_model`] scales on, metres.
+pub const FIT_CELL: f32 = 0.02;
+
+/// What [`HitboxRig::fit_model`] chose and measured.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FitReport {
+    /// The scales on the vertex-fitted radii: torso, limbs and head.
+    pub torso_scale: f32,
+    pub limb_scale: f32,
+    pub head_scale: f32,
+    /// Hitboxes / visible mesh from the front and from the side, the head
+    /// zone / visible head, and the share of visible-head cells on the
+    /// head zone (front and side), each the mean over
+    /// [`FitReport::poses`] at [`FIT_CELL`].
+    pub front_ratio: f32,
+    pub side_ratio: f32,
+    pub head_ratio: f32,
+    pub head_cover: f32,
+    pub poses: Vec<&'static str>,
+    /// The parts left out: no vertices to fit (the B2's neck).
+    pub skipped: Vec<&'static str>,
+    /// The trunk parts whose capsule lies across the body (shoulder to
+    /// shoulder) rather than upright: the smaller of the two.
+    pub lateral: Vec<&'static str>,
+    /// The trunk parts whose radius the chest-top cap holds below the
+    /// torso scale.
+    pub capped: Vec<&'static str>,
+    /// Where the visible head's vertices came from: `bone_head`, or the
+    /// chest above the shoulders for a model with none (the B2).
+    pub head_from_trunk: bool,
+}
+
+/// The highest bind-pose vertex of the shoulders (upper arms and
+/// clavicles), metres.
+pub fn shoulder_top(skeleton: &Skeleton, model: &SkinnedModel) -> Option<f32> {
+    ["bone_l_upperarm", "bone_r_upperarm", "bone_l_clavicle", "bone_r_clavicle"]
+        .iter()
+        .filter_map(|n| skeleton.find(n))
+        .flat_map(|j| model.vertices_of_joint(j))
+        .map(|p| p[1])
+        .reduce(f32::max)
+}
+
+/// The [`SOLDIER_PARTS`] index each vertex (per part of the model) is
+/// fitted to under [`HitboxRule::Model`], or `None` when it is gear; and
+/// whether the head came from the chest. The rules, the same for every
+/// class:
+///
+/// 1. a vertex belongs to the part of its strongest joint;
+/// 2. head vertices more than [`HEAD_NECK_SPLIT`] below the head joint are
+///    neck (as in [`HitboxRig::fit`]);
+/// 3. a model with no head vertices (the B2's head is skinned to its
+///    ribcage) takes as its head the chest vertices above its shoulders;
+/// 4. trunk vertices more than [`CHEST_TOP_MARGIN`] above the shoulders
+///    are gear;
+/// 5. torso vertices more than [`TORSO_BACK_DEPTH`] behind their part's
+///    joint are gear on the back (as in [`HitboxRig::fit`]).
+pub fn model_parts(skeleton: &Skeleton, model: &SkinnedModel) -> (Vec<Vec<Option<usize>>>, bool) {
+    let part_of = |j: usize| {
+        let name = &skeleton.joints[j].name;
+        SOLDIER_PARTS.iter().position(|p| p.joints.iter().any(|n| n.eq_ignore_ascii_case(name)))
+    };
+    let idx = |name: &str| SOLDIER_PARTS.iter().position(|p| p.name == name);
+    let (head, neck, chest) = (idx("head"), idx("neck"), idx("chest"));
+    let head_at = skeleton.find("bone_head").map(|h| skeleton.joints[h].bind_model.translation);
+    let up = match (skeleton.find("bone_head"), skeleton.find("bone_neck")) {
+        (Some(h), Some(n)) => normalize_or(
+            sub(skeleton.joints[h].bind_model.translation, skeleton.joints[n].bind_model.translation),
+            [0.0, 1.0, 0.0],
+        ),
+        _ => [0.0, 1.0, 0.0],
+    };
+    let mut parts: Vec<Vec<Option<usize>>> = model
+        .parts
+        .iter()
+        .map(|p| {
+            (0..p.mesh.positions.len())
+                .map(|i| {
+                    let part = crate::mesh::dominant(p, i).and_then(part_of)?;
+                    let pos = p.mesh.positions[i];
+                    if Some(part) == head && head_at.is_some_and(|h| dot(sub(pos, h), up) < -HEAD_NECK_SPLIT) {
+                        return neck;
+                    }
+                    Some(part)
+                })
+                .collect()
+        })
+        .collect();
+    let shoulders = shoulder_top(skeleton, model);
+    let head_count = parts.iter().flatten().filter(|&&p| p.is_some() && p == head).count();
+    let head_from_trunk = head_count < 8 && shoulders.is_some();
+    let forward = body_forward(skeleton);
+    for (k, labels) in parts.iter_mut().enumerate() {
+        for (i, label) in labels.iter_mut().enumerate() {
+            let Some(part) = *label else { continue };
+            let pos = model.parts[k].mesh.positions[i];
+            if let Some(top) = shoulders {
+                if head_from_trunk && Some(part) == chest && pos[1] > top {
+                    *label = head;
+                    continue;
+                }
+                if SOLDIER_PARTS[part].trunk && pos[1] > top + CHEST_TOP_MARGIN {
+                    *label = None;
+                    continue;
+                }
+            }
+            let spec = &SOLDIER_PARTS[part];
+            if spec.zone == Zone::Torso
+                && let Some(j) = skeleton.find(spec.joints[0])
+                && is_back_gear(pos, skeleton.joints[j].bind_model.translation, forward)
+            {
+                *label = None;
+            }
+        }
+    }
+    (parts, head_from_trunk)
+}
+
+/// Per part of the model, per vertex: whether it is the visible head
+/// under [`HitboxRule::Model`] (see [`model_parts`]).
+pub fn head_vertex_mask(skeleton: &Skeleton, model: &SkinnedModel) -> Vec<Vec<bool>> {
+    let head = SOLDIER_PARTS.iter().position(|p| p.zone == Zone::Head);
+    model_parts(skeleton, model)
+        .0
+        .into_iter()
+        .map(|l| l.into_iter().map(|p| p.is_some() && p == head).collect())
+        .collect()
+}
+
+/// The poses [`HitboxRig::fit_model`] scales over: standing idle, aiming,
+/// running at 6 m/s (twice in the cycle) and, with `crouch`, crouched
+/// aiming. Each is the animator's pose after settling.
+pub fn fit_poses(rig: &crate::animator::ThirdPersonRig, crouch: bool) -> Vec<(&'static str, Vec<Xform>)> {
+    use crate::animator::{Animator, AnimatorConfig, SoldierMotion};
+    let run = SoldierMotion { velocity: [0.0, 0.0, 6.0], aiming: true, ..Default::default() };
+    let mut cases = vec![
+        ("idle", SoldierMotion::default(), 60),
+        ("aim", SoldierMotion { aiming: true, ..Default::default() }, 60),
+        ("run", run, 45),
+        ("run_b", run, 52),
+    ];
+    if crouch {
+        cases.push(("crouch", SoldierMotion { crouch: true, aiming: true, ..Default::default() }, 60));
+    }
+    cases
+        .into_iter()
+        .map(|(name, motion, steps)| {
+            let mut a = Animator::new(AnimatorConfig::default());
+            for _ in 0..steps {
+                a.update(rig, 1.0 / 30.0, &motion);
+            }
+            (name, a.model_pose().to_vec())
+        })
+        .collect()
+}
+
+/// One cell of a fit silhouette: per capsule, the distance from the cell
+/// centre to the capsule's projected segment over its radius (the cell is
+/// inside the capsule scaled by `f` when this is at most `f`), and whether
+/// it is visible head.
+struct FitCell {
+    m: Vec<f32>,
+    head: bool,
+    ray: (Vec3, Vec3),
+}
+
+/// The cells of one pose seen from one view, with the posed (unscaled)
+/// capsules.
+struct FitView {
+    front: bool,
+    cells: Vec<FitCell>,
+    mesh: usize,
+    head: usize,
+    capsules: Vec<WorldCapsule>,
+}
+
+fn zone_index(z: Zone) -> usize {
+    match z {
+        Zone::Head => 0,
+        Zone::Torso => 1,
+        Zone::Limb => 2,
+    }
+}
+
+/// 2D distance from `p` to the segment `a`-`b`.
+fn distance_2d(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if l2 > 1e-12 { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let d = [p[0] - a[0] - ab[0] * t, p[1] - a[1] - ab[1] * t];
+    (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+impl FitView {
+    fn new(posed: &PosedHitboxes, silhouette: (&Cells, &Cells), view: View) -> FitView {
+        let (mesh, head) = silhouette;
+        let proj: Vec<([f32; 2], [f32; 2], f32, usize)> = posed
+            .capsules
+            .iter()
+            .map(|c| (view.project(c.a), view.project(c.b), c.radius.max(1e-4), zone_index(c.zone)))
+            .collect();
+        // Every cell a capsule could reach scaled up to 2.5 times, and the mesh.
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for &(a, b, r, _) in &proj {
+            for p in [a, b] {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k] - 2.5 * r);
+                    hi[k] = hi[k].max(p[k] + 2.5 * r);
+                }
+            }
+        }
+        for &(i, j) in mesh {
+            let p = [(i as f32 + 0.5) * FIT_CELL, (j as f32 + 0.5) * FIT_CELL];
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let mut cells = Vec::new();
+        for i in (lo[0] / FIT_CELL).floor() as i32..=(hi[0] / FIT_CELL).ceil() as i32 {
+            for j in (lo[1] / FIT_CELL).floor() as i32..=(hi[1] / FIT_CELL).ceil() as i32 {
+                let p = [(i as f32 + 0.5) * FIT_CELL, (j as f32 + 0.5) * FIT_CELL];
+                let m: Vec<f32> = proj.iter().map(|&(a, b, r, _)| distance_2d(p, a, b) / r).collect();
+                let (in_mesh, in_head) = (mesh.contains(&(i, j)), head.contains(&(i, j)));
+                if m.iter().all(|&x| x > 2.5) && !in_mesh {
+                    continue;
+                }
+                cells.push(FitCell { m, head: in_head, ray: view.ray(p[0], p[1]) });
+            }
+        }
+        FitView {
+            front: view == View::Front,
+            mesh: mesh.len(),
+            head: head.len(),
+            cells,
+            capsules: posed.capsules.clone(),
+        }
+    }
+
+    /// Hitboxes / mesh, head zone / visible head and the share of visible
+    /// head on the head zone, with each capsule's radius scaled by `f`.
+    fn ratios(&self, f: &[f32], with_head: bool) -> (f32, f32, f32) {
+        let (mut boxes, mut head, mut cover) = (0usize, 0usize, 0usize);
+        let heads: Vec<usize> = (0..self.capsules.len()).filter(|&k| self.capsules[k].zone == Zone::Head).collect();
+        for c in &self.cells {
+            if !c.m.iter().zip(f).any(|(m, f)| m <= f) {
+                continue;
+            }
+            boxes += 1;
+            if with_head && heads.iter().any(|&k| c.m[k] <= f[k]) {
+                // The head zone counts where a ray meets it first.
+                let first = self
+                    .capsules
+                    .iter()
+                    .zip(f)
+                    .filter_map(|(k, f)| ray_capsule(c.ray.0, c.ray.1, k.a, k.b, k.radius * f).map(|t| (t, k.zone)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if first.is_some_and(|f| f.1 == Zone::Head) {
+                    head += 1;
+                    if c.head {
+                        cover += 1;
+                    }
+                }
+            }
+        }
+        let n = |x: usize| x as f32;
+        (n(boxes) / n(self.mesh.max(1)), n(head) / n(self.head.max(1)), n(cover) / n(self.head.max(1)))
+    }
+}
+
+impl HitboxRig {
+    /// Fit hitboxes to the class's own visible model ([`HitboxRule::Model`],
+    /// the Clone Wars era; `docs/design/clone-wars.md` 5.3).
+    ///
+    /// Each part's vertices ([`model_parts`]) get a capsule as in
+    /// [`HitboxRig::fit`] (limbs along their vertices' main direction),
+    /// without the equal-hitbox clamps (no standard head sphere, no trunk
+    /// thickness cap). A trunk part stands upright or lies across the body,
+    /// whichever capsule is smaller (a B2's chest is wider than it is
+    /// deep); the head lies along its long axis (the smallest capsule along
+    /// its vertices' main direction or a body axis). A part with no
+    /// vertices gets no capsule (nothing visible to hit), and a capsule
+    /// moves with the joint its vertices are skinned to. Then the radii are
+    /// scaled, one factor per zone, over the poses of [`fit_poses`]
+    /// (crouched with `crouch`): the torso and limb factors so that the
+    /// hitboxes cover [`BODY_TARGET`] times the visible model from the
+    /// front and from the side (as evenly as a factor of at most
+    /// [`BALANCE_MAX`] between them allows), the head factor so that the
+    /// head zone covers [`HEAD_TARGET`] times the visible head.
+    pub fn fit_model(
+        rig: &crate::animator::ThirdPersonRig,
+        model: &SkinnedModel,
+        multipliers: &ZoneMultipliers,
+        crouch: bool,
+    ) -> (HitboxRig, FitReport) {
+        use crate::measure::{PoseSilhouette, posed_triangles};
+        let skeleton = &rig.skeleton;
+        let (labels, head_from_trunk) = model_parts(skeleton, model);
+        let forward = body_forward(skeleton);
+        let across = normalize_or(cross([0.0, 1.0, 0.0], forward), [1.0, 0.0, 0.0]);
+        let mut capsules = Vec::new();
+        let (mut skipped, mut lateral) = (Vec::new(), Vec::new());
+        for (p, spec) in SOLDIER_PARTS.iter().enumerate() {
+            let Some(primary) = skeleton.find(spec.joints[0]) else { continue };
+            let mut labelled: Vec<(usize, Vec3)> = Vec::new();
+            for (k, part) in model.parts.iter().enumerate() {
+                for (i, l) in labels[k].iter().enumerate() {
+                    if *l == Some(p) {
+                        labelled.push((crate::mesh::dominant(part, i).unwrap_or(primary), part.mesh.positions[i]));
+                    }
+                }
+            }
+            if labelled.len() < 8 {
+                skipped.push(spec.name);
+                continue;
+            }
+            // The capsule moves with the part's joint, or, when none of its
+            // vertices are skinned to that joint (the B2's head is skinned
+            // to its ribcage), with the joint most of them are.
+            let primary = if labelled.iter().any(|l| l.0 == primary) {
+                primary
+            } else {
+                let mut counts: Vec<(usize, usize)> = Vec::new();
+                for l in &labelled {
+                    match counts.iter_mut().find(|c| c.0 == l.0) {
+                        Some(c) => c.1 += 1,
+                        None => counts.push((l.0, 1)),
+                    }
+                }
+                counts.iter().max_by_key(|c| (c.1, std::cmp::Reverse(c.0))).map_or(primary, |c| c.0)
+            };
+            let to_local = skeleton.joints[primary].bind_model.inverse();
+            let points: Vec<Vec3> = labelled.iter().map(|&(_, q)| to_local.apply(q)).collect();
+            let (a, b, mut r) = if spec.trunk {
+                let upright = fit_capsule_along(&points, to_local.rotate([0.0, 1.0, 0.0]), FIT_COVERAGE);
+                let across = fit_capsule_along(&points, to_local.rotate(across), FIT_COVERAGE);
+                if capsule_volume(across.0, across.1, across.2) < capsule_volume(upright.0, upright.1, upright.2) {
+                    lateral.push(spec.name);
+                    across
+                } else {
+                    upright
+                }
+            } else if spec.zone == Zone::Head {
+                // The head along its long axis: the smallest of the capsules
+                // along the vertices' main direction and along the body's
+                // three axes (a B1's head is a long snout, a B2's a flat dome).
+                let body_axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], forward].map(|d| to_local.rotate(d));
+                std::iter::once(fit_capsule(&points, FIT_COVERAGE))
+                    .chain(body_axes.iter().map(|&d| fit_capsule_along(&points, d, FIT_COVERAGE)))
+                    .min_by(|x, y| capsule_volume(x.0, x.1, x.2).total_cmp(&capsule_volume(y.0, y.1, y.2)))
+                    .unwrap_or_else(|| fit_capsule(&points, FIT_COVERAGE))
+            } else {
+                fit_capsule(&points, FIT_COVERAGE)
+            };
+            let mut joints: Vec<usize> = labelled.iter().map(|l| l.0).collect();
+            joints.sort_unstable();
+            joints.dedup();
+            for &j in &joints {
+                let d: Vec<f32> = labelled
+                    .iter()
+                    .zip(&points)
+                    .filter(|(l, _)| l.0 == j)
+                    .map(|(_, &q)| distance_to_segment(q, a, b))
+                    .collect();
+                r = r.max(percentile(d, JOINT_COVERAGE));
+            }
+            capsules.push(Capsule {
+                name: spec.name.to_owned(),
+                joint: primary,
+                a,
+                b,
+                radius: r,
+                zone: spec.zone,
+                damage_multiplier: multipliers.of(spec.zone),
+                fitted_to: joints,
+                coverage: coverage(&points, a, b, r),
+            });
+        }
+        let fitted = HitboxRig { capsules };
+
+        // The chest stops where the head starts, and at most
+        // CHEST_TOP_MARGIN above the shoulders: a trunk capsule's top (bind
+        // pose) stays below both, whatever its scale.
+        let head_part = SOLDIER_PARTS.iter().position(|p| p.zone == Zone::Head);
+        let head_bottom = model
+            .parts
+            .iter()
+            .zip(&labels)
+            .flat_map(|(p, l)| p.mesh.positions.iter().zip(l).filter(|(_, l)| l.is_some() && **l == head_part))
+            .map(|(q, _)| q[1])
+            .reduce(f32::min);
+        let top_cap = [shoulder_top(skeleton, model).map(|t| t + CHEST_TOP_MARGIN), head_bottom]
+            .into_iter()
+            .flatten()
+            .reduce(f32::min);
+        let caps: Vec<f32> = fitted
+            .capsules
+            .iter()
+            .map(|c| {
+                let trunk = SOLDIER_PARTS.iter().any(|p| p.trunk && p.name == c.name);
+                match top_cap.filter(|_| trunk) {
+                    Some(cap) => {
+                        let bind = skeleton.joints[c.joint].bind_model;
+                        let top = bind.apply(c.a)[1].max(bind.apply(c.b)[1]);
+                        ((cap - top) / c.radius).max(0.25)
+                    }
+                    None => f32::INFINITY,
+                }
+            })
+            .collect();
+        let factors = |s: [f32; 3]| -> Vec<f32> {
+            fitted.capsules.iter().zip(&caps).map(|(c, cap)| s[zone_index(c.zone)].min(*cap)).collect()
+        };
+
+        // The silhouettes of the poses, front and side.
+        let head_mask: Vec<Vec<bool>> = labels
+            .iter()
+            .map(|l| l.iter().map(|p| p.is_some_and(|p| SOLDIER_PARTS[p].zone == Zone::Head)).collect())
+            .collect();
+        let poses = fit_poses(rig, crouch);
+        let mut views = Vec::new();
+        for (_, pose) in &poses {
+            let tris = posed_triangles(skeleton, model, pose, Some(&head_mask));
+            let s = PoseSilhouette::new(&tris, &[View::Front, View::Side], FIT_CELL);
+            let posed = fitted.pose(pose, &Xform::default());
+            for (v, mesh, head) in &s.views {
+                views.push(FitView::new(&posed, (mesh, head), *v));
+            }
+        }
+        // Means over the poses: front ratio, side ratio and, with `head`,
+        // the head ratio and the head cover.
+        let measure = |s: [f32; 3], head: bool| {
+            let mut sum = [0.0f32; 4];
+            let mut n = [0.0f32; 2];
+            for v in &views {
+                let (ratio, h, cover) = v.ratios(&factors(s), head);
+                sum[usize::from(!v.front)] += ratio;
+                n[usize::from(!v.front)] += 1.0;
+                sum[2] += h;
+                sum[3] += cover;
+            }
+            let all = n[0] + n[1];
+            [sum[0] / n[0].max(1.0), sum[1] / n[1].max(1.0), sum[2] / all.max(1.0), sum[3] / all.max(1.0)]
+        };
+        // Bisection for an increasing function of one scale.
+        let solve = |f: &dyn Fn(f32) -> f32, target: f32| {
+            let (mut lo, mut hi) = (0.25f32, 2.5f32);
+            for _ in 0..16 {
+                let mid = 0.5 * (lo + hi);
+                if f(mid) < target {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let has_head = fitted.capsules.iter().any(|c| c.zone == Zone::Head);
+        // The body: torso and limb scales `s * k` and `s / k`. For each
+        // balance `k`, the `s` that puts the mean of front and side on
+        // target; then the `k` whose worst pose and view sits nearest it
+        // (a wide chest needs a thicker trunk and thinner arms than its
+        // vertices give; ties go to `k` = 1).
+        let mut s = [1.0f32; 3];
+        for _ in 0..2 {
+            let mut best: Option<(f32, [f32; 3])> = None;
+            for step in -8..=8 {
+                let k = BALANCE_MAX.powf(step as f32 / 8.0);
+                let sc = solve(
+                    &|x| {
+                        let m = measure([s[0], x * k, x / k], false);
+                        0.5 * (m[0] + m[1])
+                    },
+                    BODY_TARGET,
+                );
+                let scales = [s[0], sc * k, sc / k];
+                let f = factors(scales);
+                let worst = views.iter().map(|v| (v.ratios(&f, false).0 - BODY_TARGET).abs()).fold(0.0f32, f32::max);
+                let cost = worst + 0.01 * (step as f32).abs() / 8.0;
+                if best.is_none_or(|b| cost < b.0) {
+                    best = Some((cost, scales));
+                }
+            }
+            s = best.map_or(s, |b| b.1);
+            // The head: the scale that makes the head zone HEAD_TARGET
+            // times the visible head.
+            if has_head {
+                s[0] = solve(&|x| measure([x, s[1], s[2]], true)[2], HEAD_TARGET);
+            }
+        }
+        let m = measure(s, true);
+        let capped: Vec<&'static str> = fitted
+            .capsules
+            .iter()
+            .zip(factors(s))
+            .filter(|(c, f)| *f < s[zone_index(c.zone)])
+            .filter_map(|(c, _)| SOLDIER_PARTS.iter().find(|p| p.name == c.name).map(|p| p.name))
+            .collect();
+        let mut out = fitted.clone();
+        for (c, f) in out.capsules.iter_mut().zip(factors(s)) {
+            c.radius *= f;
+        }
+        let report = FitReport {
+            torso_scale: s[1],
+            limb_scale: s[2],
+            head_scale: s[0],
+            front_ratio: m[0],
+            side_ratio: m[1],
+            head_ratio: m[2],
+            head_cover: m[3],
+            poses: poses.iter().map(|p| p.0).collect(),
+            skipped,
+            lateral,
+            capped,
+            head_from_trunk,
+        };
+        (out, report)
     }
 }
 

@@ -10,8 +10,8 @@ use swbf_assets::texture;
 use ucfb::Chunk;
 
 use crate::animator::ThirdPersonRig;
-use crate::clips::ClipLibrary;
-use crate::hitbox::{HitboxRig, ZoneMultipliers};
+use crate::clips::{ClipLibrary, FirstPersonClips, ThirdPersonClips, Translations};
+use crate::hitbox::{HitboxRig, HitboxRule, ZoneMultipliers};
 use crate::math::Xform;
 use crate::mesh::{build_rigid, build_skinned};
 use crate::skeleton::Skeleton;
@@ -54,21 +54,40 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|source| Error::Io { path: path.to_owned(), source })
 }
 
+/// How a soldier is loaded beyond its data.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoadSettings {
+    /// How its hitboxes are fitted: [`HitboxRule::Equal`] (the Galactic
+    /// Civil War's equal hitboxes, the default) or [`HitboxRule::Model`]
+    /// (the Clone Wars: every class's own model).
+    pub hitboxes: HitboxRule,
+}
+
 /// Load a soldier class (`imp_inf_rifleman`) from an install's `_lvl_pc`
 /// folder: `ingame.lvl`, the side file and the first-person file.
 pub fn load_soldier(lvl_dir: &Path, class: &str) -> Result<SoldierAsset> {
+    load_soldier_with(lvl_dir, class, &LoadSettings::default())
+}
+
+/// [`load_soldier`] with settings.
+pub fn load_soldier_with(lvl_dir: &Path, class: &str, settings: &LoadSettings) -> Result<SoldierAsset> {
     let ingame = read(&lvl_dir.join("ingame.lvl"))?;
     let side = read(&side_file(lvl_dir, class))?;
     let db = odf_db(&ingame, &side)?;
     let sc = db.soldier(class).map_err(|e| Error::Class(class.to_owned(), e.to_string()))?;
     let first_person = first_person_file(lvl_dir, &sc).filter(|p| p.is_file()).map(|p| read(&p)).transpose()?;
-    load_soldier_from(&SourceFiles { ingame, side, first_person }, class)
+    load_soldier_from_with(&SourceFiles { ingame, side, first_person }, class, settings)
 }
 
 /// Load from the install found by `swbf_assets::install::find`.
 pub fn load_soldier_from_install(class: &str) -> Result<SoldierAsset> {
+    load_soldier_from_install_with(class, &LoadSettings::default())
+}
+
+/// [`load_soldier_from_install`] with settings.
+pub fn load_soldier_from_install_with(class: &str, settings: &LoadSettings) -> Result<SoldierAsset> {
     let root = swbf_assets::install::find().ok_or(Error::NoInstall)?;
-    load_soldier(&swbf_assets::install::lvl_dir(&root), class)
+    load_soldier_with(&swbf_assets::install::lvl_dir(&root), class, settings)
 }
 
 fn odf_db(ingame: &[u8], side: &[u8]) -> Result<OdfDb> {
@@ -159,8 +178,31 @@ fn zaf(ix: &Index<'_>, name: &str) -> Result<Option<AnimSkeleton>> {
     Ok(None)
 }
 
+/// The class's own skeleton (`SkeletonName`), when it is not a human one:
+/// `bdroid`, `sbdroid`.
+fn own_skeleton(sc: &SoldierClass) -> Option<String> {
+    sc.skeleton_name
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !s.starts_with("human"))
+}
+
 /// Load a soldier class from the bytes of its files.
 pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsset> {
+    load_soldier_from_with(files, class, &LoadSettings::default())
+}
+
+/// [`load_soldier_from`] with settings.
+///
+/// A class with a `SkeletonName` of its own (`bdroid`, `sbdroid`) is bound
+/// to that skeleton (its `zaf_`, from the side file), and its bank is
+/// layered over `human_0` and `human_1`: each role plays the class's own
+/// clip when its bank has one and the human clip otherwise
+/// ([`SoldierAsset::roles`] says which). On such a skeleton clips keep
+/// only their root translations ([`Translations::RootsOnly`]). The
+/// first-person rig layers `<SkeletonName>fp` (`sbdroidfp`) over
+/// `humanfp` the same way.
+pub fn load_soldier_from_with(files: &SourceFiles, class: &str, settings: &LoadSettings) -> Result<SoldierAsset> {
     let db = odf_db(&files.ingame, &files.side)?;
     let sc = db.soldier(class).map_err(|e| Error::Class(class.to_owned(), e.to_string()))?;
     let ingame = index(&files.ingame)?;
@@ -176,8 +218,13 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
         }
     };
 
-    // Animation data.
-    let table = NameTable::standard(&["human", "humanfp"]);
+    // Animation data: the human banks, and the class's own skeleton and bank.
+    let own_name = own_skeleton(&sc);
+    let own_fp = own_name.as_ref().map(|n| format!("{n}fp"));
+    let mut families = vec!["human", "humanfp"];
+    families.extend(own_name.as_deref());
+    families.extend(own_fp.as_deref());
+    let table = NameTable::standard(&families);
     let human0_zaf = zaf(&ingame, "human_0")?.ok_or(Error::Missing("zaf_ human_0 in ingame.lvl".into()))?;
     let banks: Vec<AnimBank> = ["human_0", "human_1"]
         .iter()
@@ -189,6 +236,25 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
     if banks.is_empty() {
         return Err(Error::Missing("zaa_ human_0 in ingame.lvl".into()));
     }
+    let mut own_zaf = None;
+    let mut own_bank = None;
+    if let Some(n) = &own_name {
+        own_zaf = match zaf(&side, n)? {
+            Some(z) => Some(z),
+            None => zaf(&ingame, n)?,
+        };
+        own_bank = match bank(&side, n, &table)? {
+            Some(b) => Some(b),
+            None => bank(&ingame, n, &table)?,
+        };
+        if own_zaf.is_none() {
+            warnings.push(format!("SkeletonName {n}: no zaf_ {n}; bound to human_0"));
+        } else if own_bank.is_none() {
+            warnings.push(format!("SkeletonName {n}: no zaa_ {n}; every role plays a human clip"));
+        }
+    }
+    // The droid layering applies only with the droid's own skeleton.
+    let layer = own_zaf.as_ref().and(own_name.as_deref());
 
     // Third-person model and skeleton.
     let geometry = sc.geometry_name.clone().ok_or_else(|| Error::Missing(format!("GeometryName of {class}")))?;
@@ -200,10 +266,16 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
         .transpose()
         .map_err(|e| Error::Format(format!("skel of {geometry}: {e}")))?;
     note_textures(&tp_model);
-    let skeleton = Skeleton::from_sources(&human0_zaf, tp_skel.as_ref());
-    let bank_refs: Vec<&AnimBank> = banks.iter().collect();
-    let library = ClipLibrary::from_banks(&bank_refs, &skeleton);
-    let rig = ThirdPersonRig::new(skeleton, library);
+    let skeleton = Skeleton::from_sources(own_zaf.as_ref().unwrap_or(&human0_zaf), tp_skel.as_ref());
+    let mut bank_refs: Vec<&AnimBank> = Vec::new();
+    if layer.is_some() {
+        bank_refs.extend(own_bank.as_ref());
+    }
+    bank_refs.extend(banks.iter());
+    let translations = if layer.is_some() { Translations::RootsOnly } else { Translations::All };
+    let library = ClipLibrary::from_banks_with(&bank_refs, &skeleton, translations);
+    let (clips, roles) = ThirdPersonClips::resolve_layered(&library, layer);
+    let rig = ThirdPersonRig::with_clips(skeleton, library, clips);
     let missing = rig.clips.missing();
     if !missing.is_empty() {
         warnings.push(format!("third-person clip roles missing: {}", missing.join(", ")));
@@ -289,7 +361,18 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
             }
         }
     }
-    let hitboxes = HitboxRig::fit(&rig.skeleton, &tp, &ZoneMultipliers::default());
+    let (hitboxes, hitbox_fit) = match settings.hitboxes {
+        HitboxRule::Equal => (HitboxRig::fit(&rig.skeleton, &tp, &ZoneMultipliers::default()), None),
+        HitboxRule::Model => {
+            // Crouch counts where the class crouches: the human rigs (droids
+            // do not crouch until a droid crouch clip passes its check).
+            let (h, report) = HitboxRig::fit_model(&rig, &tp, &ZoneMultipliers::default(), layer.is_none());
+            (h, Some(report))
+        }
+    };
+    // A class whose gun is part of its body (the B2's wrist blaster) fires
+    // from its right wrist.
+    let body_fire_point = (weapon_raw.is_none()).then(|| crate::firepoint::wrist_fire_point(&rig, &tp)).flatten();
 
     let weapon_model = |raw: &Option<(model::Model, Option<model::Skeleton>)>,
                         skeleton: &Skeleton,
@@ -321,18 +404,29 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
     };
     let weapon = weapon_model(&weapon_raw, &rig.skeleton, &mut lookup);
 
+    let fp_own = match own_fp.as_deref().filter(|_| layer.is_some()) {
+        Some(n) => match bank(&side, n, &table)? {
+            Some(b) => Some(b),
+            None => bank(&ingame, n, &table)?,
+        },
+        None => None,
+    };
+    let fp_layer = fp_own.as_ref().and(own_fp.as_deref());
     let first_person = match (fp_raw, zaf(&ingame, "humanfp")?, bank(&ingame, "humanfp", &table)?) {
         (Some((m, chunk, s)), Some(fz), Some(fb)) => {
             let skeleton = Skeleton::from_sources(&fz, s.as_ref());
-            let library = ClipLibrary::from_banks(&[&fb], &skeleton);
+            let mut fp_banks: Vec<&AnimBank> = fp_own.iter().collect();
+            fp_banks.push(&fb);
+            let library = ClipLibrary::from_banks(&fp_banks, &skeleton);
             let model = build_skinned(&m, Some(chunk), s.as_ref(), &skeleton, &mut lookup);
-            let fp_rig = FirstPersonRig::new(skeleton, library);
+            let (fp_clips, fp_roles) = FirstPersonClips::resolve_layered(&library, fp_layer);
+            let fp_rig = FirstPersonRig::with_clips(skeleton, library, fp_clips);
             let missing = fp_rig.clips.missing();
             if !missing.is_empty() {
                 warnings.push(format!("first-person clip roles missing: {}", missing.join(", ")));
             }
             let weapon = weapon_model(&weapon_fp_raw, &fp_rig.skeleton, &mut lookup);
-            Some(FirstPersonAsset { model, rig: fp_rig, weapon })
+            Some(FirstPersonAsset { model, rig: fp_rig, weapon, roles: fp_roles })
         }
         (Some(_), _, _) => {
             warnings.push("humanfp skeleton or bank missing from ingame.lvl".into());
@@ -346,8 +440,11 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
         odf: sc,
         model: tp,
         rig,
+        roles,
         hitboxes,
+        hitbox_fit,
         weapon,
+        body_fire_point,
         first_person,
         textures,
         warnings,
