@@ -160,6 +160,31 @@ enum Command {
         #[arg(long)]
         difficulty: Option<TeamOverride<Difficulty>>,
     },
+    /// Summarise run reports as Markdown tables (wins, match length, kills
+    /// per minute, accuracy by range, headshots, time to kill, stopped shots)
+    Summary {
+        /// Run reports (`out/lab/run.json`), each summarised on its own
+        reports: Vec<PathBuf>,
+    },
+    /// Fire bursts at a torso-sized target with each team's rifle and
+    /// print the hit chance by shot number (standing, ADS, hip, strafing,
+    /// counter-strafed)
+    Gunplay {
+        #[command(flatten)]
+        map: MapArgs,
+        /// Metres; one table per range
+        #[arg(long, value_delimiter = ',', default_value = "20,40")]
+        ranges: Vec<f32>,
+        #[arg(long, default_value_t = 10)]
+        shots: u32,
+        #[arg(long, default_value_t = 2000)]
+        bursts: u32,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Also write the tables to this file
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Draw the navigation data from above
     NavImage {
         #[command(flatten)]
@@ -379,6 +404,28 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 println!("{} of {} numbers outside their bands", failures.len(), b.metrics.len());
                 Ok(ExitCode::FAILURE)
             }
+        }
+        Command::Summary { reports } => {
+            for path in reports {
+                let r = battle_lab::baseline::read_reports(&path)?;
+                println!("{}", battle_lab::report::summary(&path.display().to_string(), &r));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Gunplay { map, ranges, shots, bursts, seed, out } => {
+            let lab = map.load()?;
+            let setup = battle_sim::MatchSetup::from_scene(&lab.scene, &MatchOverrides::default(), false)?;
+            let classes = lab.classes(&setup, &Default::default(), HitboxMode::Mannequin);
+            let text = battle_lab::report::gunplay(&classes, &ranges, shots, bursts, seed);
+            print!("{text}");
+            if let Some(out) = out {
+                if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&out, &text)?;
+                println!("wrote {}", out.display());
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::NavImage { map, out } => {
             let lab = map.load()?;

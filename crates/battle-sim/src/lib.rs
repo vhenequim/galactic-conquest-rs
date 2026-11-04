@@ -27,6 +27,7 @@ pub mod classes;
 pub mod collide;
 pub mod conquest;
 pub mod events;
+pub mod gunplay;
 pub mod history;
 pub mod hitbox;
 pub mod ids;

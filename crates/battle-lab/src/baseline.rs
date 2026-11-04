@@ -53,6 +53,9 @@ pub fn summarize(reports: &[MatchReport]) -> BTreeMap<String, f32> {
     out.insert("finished_share".into(), reports.iter().filter(|r| r.reason != "time cap").count() as f32 / n);
     let durations: Vec<f32> = reports.iter().map(|r| r.duration_s).collect();
     out.insert("duration_s_median".into(), median(&durations).unwrap_or(0.0));
+    let minutes: f32 = durations.iter().sum::<f32>() / 60.0;
+    let kills: u32 = reports.iter().map(|r| r.metrics.teams.iter().map(|t| t.kills).sum::<u32>()).sum();
+    out.insert("kills_per_minute".into(), kills as f32 / minutes.max(1e-3));
     for slot in 0..2 {
         let k = slot + 1;
         out.insert(format!("wins_{k}"), reports.iter().filter(|r| r.winner == format!("team {k}")).count() as f32 / n);
@@ -68,6 +71,10 @@ pub fn summarize(reports: &[MatchReport]) -> BTreeMap<String, f32> {
         }
         if hits > 0 {
             out.insert(format!("headshot_share_{k}"), heads as f32 / hits as f32);
+        }
+        let stopped: u32 = reports.iter().map(|r| r.metrics.teams[slot].stopped_shots).sum();
+        if shots > 0 {
+            out.insert(format!("stopped_share_{k}"), stopped as f32 / shots as f32);
         }
         let ttk: Vec<f32> = reports.iter().flat_map(|r| r.metrics.teams[slot].time_to_kill.iter().copied()).collect();
         if let Some(m) = median(&ttk) {
@@ -212,7 +219,7 @@ mod tests {
         // Twice the kills: out of band.
         let worse = vec![report(1, 600.0, 60), report(2, 700.0, 66)];
         let f = compare(&worse, &b);
-        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["kills_1_per_match"]);
+        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["kills_1_per_match", "kills_per_minute"]);
         // A round trip through the file format.
         let dir = std::env::temp_dir().join(format!("battle-lab-baseline-{}", std::process::id()));
         let path = dir.join("b.ron");

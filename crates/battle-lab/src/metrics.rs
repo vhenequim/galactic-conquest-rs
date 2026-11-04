@@ -17,6 +17,10 @@
 //! within 2 m of the muzzle count as wall shots; a bot's view turning more
 //! than 120 degrees within a quarter second counts as a snap.
 //!
+//! Every shot also records whether its shooter had stopped (horizontal
+//! speed under [`STOPPED_SPEED_FRAC`] of its run speed), overall and by
+//! range band: how often bots stop before shooting.
+//!
 //! Not measured: engagement length, view tracking without contact.
 
 use std::collections::{HashMap, VecDeque};
@@ -62,6 +66,10 @@ const WALL_SHOT_DISTANCE: f32 = 2.0;
 const SNAP_DEGREES: f32 = 120.0;
 const SNAP_SECONDS: f32 = 0.25;
 
+/// A shot counts as fired standing still below this fraction of the
+/// shooter's run speed (where the weapon's moving penalty starts).
+pub const STOPPED_SPEED_FRAC: f32 = 0.25;
+
 /// The band of a distance.
 pub fn band(d: f32) -> usize {
     BANDS.iter().position(|&b| d < b).unwrap_or(3)
@@ -82,6 +90,7 @@ impl BandStat {
 
 /// One team's combat numbers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TeamMetrics {
     pub team: u8,
     pub difficulty: String,
@@ -96,6 +105,10 @@ pub struct TeamMetrics {
     /// Shots and hits by range band ([`BAND_NAMES`]); shots are banded by
     /// the enemy they passed nearest to (unbanded shots count in `shots` only).
     pub bands: [BandStat; 4],
+    /// Shots fired stopped (under [`STOPPED_SPEED_FRAC`] of run speed),
+    /// overall and by the band their shot was counted in.
+    pub stopped_shots: u32,
+    pub stopped_bands: [u32; 4],
     /// Seconds from the first hit on a victim to its death, per kill.
     pub time_to_kill: Vec<f32>,
     /// `AgentNote::Reacted` seconds.
@@ -121,6 +134,11 @@ impl TeamMetrics {
 
     pub fn headshot_share(&self) -> Option<f32> {
         (self.hits > 0).then(|| self.headshots as f32 / self.hits as f32)
+    }
+
+    /// Share of the shots fired stopped.
+    pub fn stopped_share(&self) -> Option<f32> {
+        (self.shots > 0).then(|| self.stopped_shots as f32 / self.shots as f32)
     }
 }
 
@@ -323,7 +341,12 @@ impl Metrics {
                     self.state.bolts.insert(*bolt, *origin);
                     let slot = team_of(*soldier).slot();
                     self.teams[slot].shots += 1;
-                    self.band_shot(m, *soldier, *origin, *dir);
+                    let stopped = m.soldier(*soldier).is_some_and(|s| {
+                        let run = m.classes()[s.class].movement.run_speed.max(1e-3);
+                        s.mover.speed() < STOPPED_SPEED_FRAC * run
+                    });
+                    self.teams[slot].stopped_shots += u32::from(stopped);
+                    self.band_shot(m, *soldier, *origin, *dir, stopped);
                     if m.soldier(*soldier).is_some_and(|s| s.control == Control::Bot) {
                         self.audit(m, *soldier, *origin, *dir);
                     }
@@ -548,7 +571,7 @@ impl Metrics {
     }
 
     /// The enemy a shot passed nearest to (within 3 m), for its band.
-    fn band_shot(&mut self, m: &Match, shooter: SoldierId, origin: Vec3, dir: Vec3) {
+    fn band_shot(&mut self, m: &Match, shooter: SoldierId, origin: Vec3, dir: Vec3, stopped: bool) {
         let Some(s) = m.soldier(shooter) else { return };
         let reach = m.world().ray(origin, dir, 500.0).map_or(500.0, |h| h.distance);
         let nearest = m
@@ -566,7 +589,9 @@ impl Metrics {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, along)) = nearest {
-            self.teams[s.team.slot()].bands[band(along)].shots += 1;
+            let t = &mut self.teams[s.team.slot()];
+            t.bands[band(along)].shots += 1;
+            t.stopped_bands[band(along)] += u32::from(stopped);
         }
     }
 

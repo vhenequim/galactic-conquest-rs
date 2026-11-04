@@ -13,6 +13,7 @@
 
 pub mod baseline;
 pub mod metrics;
+pub mod report;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
