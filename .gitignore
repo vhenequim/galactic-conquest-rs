@@ -1,6 +1,8 @@
 /target
 # Extracted game assets belong to their owners and must never be committed.
 /out
+# Tests run from a crate directory write their navigation cache there.
+/crates/*/out
 *.png
 *.dds
 *.lvl
