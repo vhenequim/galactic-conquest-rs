@@ -117,8 +117,9 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
         |k: usize, n: usize| if n == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * k as f32 / n as f32) };
     out.push_str(
         "| victims | n | G1 first move (median) | moving within 0.6 s | G2 moved in 1 s (median) | G3 hidden or in \
-         cover by 2 s | G4 exposed in 3 s (median) | G5 alive at 3 s | G6 fire back within 3 s | fire back (median) | \
-         reached cover | first shot after cover (median) |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+         cover by 2 s | at its cover spot by 2 s | G4 exposed in 3 s (median) | G5 alive at 3 s | G6 fire back \
+         within 3 s | fire back (median) | reached cover | first shot after cover (median) \
+         |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     type HitFilter = Box<dyn Fn(&HitEpisode) -> bool>;
     let groups: [(&str, HitFilter); 3] = [
@@ -135,11 +136,12 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
         let moved: Vec<f32> = g.iter().map(|e| e.moved_1s).collect();
         let exposed: Vec<f32> = g.iter().map(|e| e.exposed_3s).collect();
         out.push_str(&format!(
-            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             secs(median(&first).filter(|m| m.is_finite())),
             share(first.iter().filter(|&&t| t <= 0.6).count(), n),
             median(&moved).map_or("-".into(), |m| format!("{m:.2} m")),
             share(g.iter().filter(|e| e.covered_2s).count(), n),
+            share(g.iter().filter(|e| e.at_cover_2s).count(), n),
             secs(median(&exposed)),
             share(g.iter().filter(|e| e.alive_3s).count(), n),
             share(fire.len(), n),
@@ -155,8 +157,9 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
          |\n|---|---|---|---|---|---|---|---|---|\n",
     );
     type AllyFilter = Box<dyn Fn(&AllyEpisode) -> bool>;
-    let agroups: [(&str, AllyFilter); 4] = [
+    let agroups: [(&str, AllyFilter); 5] = [
         ("all", Box::new(|_| true)),
+        ("not yet fighting or in cover (G7)", Box::new(|a| !a.busy)),
         ("squad mates", Box::new(|a| a.mate)),
         ("with a line to the attacker", Box::new(|a| a.los)),
         ("without a line", Box::new(|a| !a.los)),
@@ -181,7 +184,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
     let (mut spreads, mut pairs, mut same) = (Vec::new(), 0usize, 0usize);
     for r in reports {
         let mut by: std::collections::BTreeMap<u32, Vec<&AllyEpisode>> = Default::default();
-        for a in r.metrics.react.allies.iter().filter(|a| a.mate) {
+        for a in r.metrics.react.allies.iter().filter(|a| a.mate && !a.busy) {
             by.entry(a.event).or_default().push(a);
         }
         for g in by.values() {

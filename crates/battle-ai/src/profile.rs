@@ -203,7 +203,7 @@ impl BotProfile {
             alert_reaction: pair([[0.4, 0.8], [0.2, 0.45], [0.15, 0.35], [0.12, 0.3]]),
             suppress_gain: pick([1.3, 1.0, 0.85, 0.7]),
             first_peek: pair([[1.0, 2.0], [0.4, 1.0], [0.3, 0.8], [0.25, 0.6]]),
-            eyes_on_chance: 0.5,
+            eyes_on_chance: 0.65,
             revenge: pick([4.0, 7.5, 7.5, 7.5]),
             revenge_bonus: 0.5,
             investigate: pick([0.5, 1.0, 1.0, 1.0]),

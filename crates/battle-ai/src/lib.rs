@@ -391,16 +391,15 @@ impl Brains {
     }
 
     /// One bot's wish to speak: rate limits, the label note, and for the
-    /// urgent lines the knowledge on its way to the squad and the shout.
-    #[allow(clippy::too_many_arguments)]
+    /// urgent lines the knowledge on its way to the squad and the shout
+    /// (and with `alarm`, the squad's contact drill).
     fn say(
         &mut self,
         view: &MatchView<'_>,
         id: SoldierId,
         squad: Option<usize>,
         delay: f32,
-        kind: CalloutKind,
-        estimate: Option<Vec3>,
+        (kind, estimate, alarm): (CalloutKind, Option<Vec3>, bool),
         now: f32,
     ) {
         let Some(me) = view.roster().nth(id.index()).and_then(|r| view.team(r.team).get(id)) else { return };
@@ -437,7 +436,7 @@ impl Brains {
             let due = now + base + self.call_rng.range(0.0, ROLE_STAGGER) + if mate { 0.0 } else { SHOUT_DELAY };
             self.calls.push(PendingCall { due, to: s.id, from: id, kind, pos: me.chest(), estimate });
         }
-        if let Some(s) = squad {
+        if let Some(s) = squad.filter(|_| alarm) {
             self.alarms.push((now + base, s, estimate.unwrap_or(pos)));
         }
     }
@@ -714,12 +713,17 @@ impl Agents for Brains {
             }
             let calls = std::mem::take(&mut bot.perception.calls);
             if bot.alive {
-                said.extend(calls.into_iter().map(|(kind, est)| (bot.id, bot.squad, delay, kind, est)));
+                // A squad drills on a member's hit or a friend's death, not on near misses.
+                let hit = bot.perception.damaged_at.is_some_and(|t| now - t < 0.5);
+                said.extend(calls.into_iter().map(|(kind, est)| {
+                    let alarm = kind == CalloutKind::ManDown || (kind == CalloutKind::TakingFire && hit);
+                    (bot.id, bot.squad, delay, kind, est, alarm)
+                }));
             }
             self.notes.append(&mut bot.notes);
         }
-        for (id, squad, delay, kind, est) in said {
-            self.say(view, id, squad, delay, kind, est, now);
+        for (id, squad, delay, kind, est, alarm) in said {
+            self.say(view, id, squad, delay, (kind, est, alarm), now);
         }
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.sections[0] += (t1 - start).as_secs_f64() * 1000.0 + t3.elapsed().as_secs_f64() * 1000.0;

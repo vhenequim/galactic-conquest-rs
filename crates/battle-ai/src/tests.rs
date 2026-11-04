@@ -97,8 +97,11 @@ fn arena_bots_spawn_move_to_posts_and_capture_presence() {
             closest[slot] = closest[slot].min(near[slot]);
         }
     }
-    // The posts are 48 m apart: both teams got past the middle.
-    assert!(closest.iter().all(|&d| d < 24.0), "both teams pushed toward the enemy's post: {closest:?} m");
+    // The posts are 48 m apart: one team got past the middle and both well
+    // out of their own end. Since R1 a squad shot at in the open takes cover
+    // first, so the fight in the middle can hold one side short of it.
+    assert!(closest.iter().any(|&d| d < 24.0), "a team pushed past the middle: {closest:?} m");
+    assert!(closest.iter().all(|&d| d < 34.0), "both teams pushed toward the enemy's post: {closest:?} m");
 }
 
 /// Bots stop before they shoot (the moving penalty starts at a quarter of

@@ -51,6 +51,9 @@ pub const REACT_BREAK: f32 = 5.0;
 pub const REACT_TOWARD: f32 = 2.0;
 /// The reaction's direction error margin, degrees.
 pub const REACT_FAN: f32 = 15.0;
+/// A reaction stops scoring candidates whose best possible score is this
+/// far below the best so far (at temperature 0.05 they would never be picked).
+const REACT_CUTOFF: f32 = 0.5;
 
 /// A chosen position.
 #[derive(Debug, Clone, PartialEq)]
@@ -211,11 +214,22 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
         .filter(|_| react)
         .filter(|&post| cands.iter().any(|(p, _)| in_region(ev.scene, post, *p) && p.distance(ev.me) <= ev.radius));
     let mut scored: Vec<Spot> = Vec::new();
+    // A reaction weighs distance heavily at a low temperature: candidates
+    // are tried nearest first and the search stops once even a perfect
+    // spot that far could no longer compete (the rays are the cost).
+    if react {
+        cands.sort_by(|a, b| a.0.distance(ev.me).total_cmp(&b.0.distance(ev.me)));
+    }
+    let bonus = 1.0 + ev.peek_weight / Evaluation::PEEK_WEIGHT;
+    let mut best_react = f32::NEG_INFINITY;
     for (p, cover) in cands {
         if ev.claims.iter().any(|c| c.distance(p) < 1.2) {
             continue;
         }
         let dist = p.distance(ev.me);
+        if react && 3.0 + 2.0 * (1.0 - dist / ev.radius.max(1.0)).max(0.0) + bonus < best_react - REACT_CUTOFF {
+            break;
+        }
         let straight = ev.nav.walkable_line(ev.me, p);
         let path = dist * if straight { 1.0 } else { 1.4 };
         if path > ev.radius * 1.5 {
@@ -259,6 +273,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
             if ev.friends.iter().chain(ev.claims).all(|f| f.distance(p) >= 3.0) {
                 score += 0.5;
             }
+            best_react = best_react.max(score);
             scored.push(Spot { pos: p, high, peeks: pk, covered: true, score });
             continue;
         }

@@ -168,6 +168,12 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
     let start_tick = m.tick();
     let mut aim_at = victim;
     let world = lab.world.clone();
+    // A per-trial log of the squad every 0.05 s (debugging aid).
+    let trace = std::env::var_os("GC_PROBE_TRACE").is_some();
+    let mut fired: Vec<(SoldierId, bool)> = Vec::new();
+    if trace {
+        eprintln!("seed {seed} {side:?} at {:.0} m: victim first, then the others", trial.dist);
+    }
     while m.time() < t0 + 6.0 {
         let rel = m.time() - t0;
         // The shooter: the victim, then the nearest bot in sight.
@@ -225,6 +231,39 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
                     trial.victim_hidden.get_or_insert(rel);
                 }
             }
+        }
+        for e in &events {
+            if let MatchEvent::Shot { soldier, origin, dir, .. } = e
+                && *soldier != shooter
+            {
+                fired.push((*soldier, ray_distance(*origin, *dir, sh.chest()) <= FIRE_RADIUS));
+            }
+        }
+        if trace && (m.tick() - start_tick).is_multiple_of(6) {
+            let mut line = format!("{rel:5.2}");
+            for &b in std::iter::once(&victim).chain(&others) {
+                let Some(s) = m.soldier(b).filter(|s| s.is_alive()) else {
+                    line.push_str(" | dead");
+                    continue;
+                };
+                let Some(x) = brains.brief(b) else { continue };
+                let shots = fired.iter().filter(|f| f.0 == b).count();
+                let at = fired.iter().filter(|f| f.0 == b && f.1).count();
+                line.push_str(&format!(
+                    " | {} {} {}{}{} L{} {:.0}hp {:.0}deg {at}/{shots} {}",
+                    x.goal,
+                    x.action,
+                    if x.target == Some(shooter) { "T" } else { "-" },
+                    if hidden_from(s) { "H" } else { "-" },
+                    if s.mover.crouched { "c" } else { "-" },
+                    x.level,
+                    s.health,
+                    angle(s.view_dir(), sh.chest() - s.eye()),
+                    x.cover.map_or(String::new(), |c| format!("spot {:.1} m", flat(c - s.mover.feet).length())),
+                ));
+            }
+            eprintln!("{line}");
+            fired.clear();
         }
         for (k, &b) in others.iter().enumerate() {
             let Some(s) = m.soldier(b).filter(|s| s.is_alive()) else { continue };

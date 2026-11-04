@@ -12,7 +12,8 @@
 //! living team mate bot within 30 m of the victim that was not already
 //! targeting the attacker, and is followed for 3 s: when it faces the
 //! attacker (within 30 and 45 degrees), when it acts (its goal changes to
-//! a fighting or cover goal, or it targets the attacker), when its threat
+//! a fighting or cover goal, or it targets the attacker; whether it was
+//! already in such a goal is kept), when its threat
 //! level reaches Alert, and when it fires at the attacker (a shot passing
 //! within 3 m of the attacker's chest).
 //!
@@ -85,6 +86,9 @@ pub struct HitEpisode {
     pub moved_1s: f32,
     /// Hidden, or crouched within 1.5 m of its cover spot, at +2 s (or at death).
     pub covered_2s: bool,
+    /// Hidden, or at its cover spot in the cover goal (ducked or peeking),
+    /// at +2 s (or at death).
+    pub at_cover_2s: bool,
     /// Seconds visible to the attacker while alive, in the first 3 s.
     pub exposed_3s: f32,
     pub alive_3s: bool,
@@ -118,6 +122,8 @@ pub struct AllyEpisode {
     pub act: Option<f32>,
     pub alert: Option<f32>,
     pub fire: Option<f32>,
+    /// In a fight or cover goal at the hit.
+    pub busy: bool,
     /// The tick of `max(turn45, act)`, for same-tick pairs.
     pub alert_tick: Option<u64>,
 }
@@ -328,6 +334,11 @@ impl Reactions {
                             attacker: *shooter,
                             goal0: b.goal,
                         });
+                        // Already fighting or in cover (G7 and G9 are about the others).
+                        if ACT_GOALS.contains(&b.goal) {
+                            let last = self.allies.len() - 1;
+                            self.allies[last].busy = true;
+                        }
                     }
                 }
                 MatchEvent::NearMiss { soldier, shooter, .. } => {
@@ -405,11 +416,12 @@ impl Reactions {
             if rel <= 1.0 {
                 ep.moved_1s = flat(v.mover.feet - a.start).length();
             }
-            let in_cover = hidden
-                || (v.mover.crouched
-                    && b.and_then(|b| b.cover).is_some_and(|c| flat(c - v.mover.feet).length() < COVER_RADIUS));
+            let at_spot = b.and_then(|b| b.cover).is_some_and(|c| flat(c - v.mover.feet).length() < COVER_RADIUS);
+            let in_cover = hidden || (v.mover.crouched && at_spot);
             if rel <= 2.0 {
                 ep.covered_2s = in_cover;
+                // Peeking from its spot is still in cover.
+                ep.at_cover_2s = hidden || (at_spot && b.is_some_and(|b| b.goal == "take cover"));
             }
             if rel <= 3.0 && !hidden {
                 ep.exposed_3s += dt;

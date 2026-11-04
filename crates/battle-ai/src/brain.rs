@@ -62,6 +62,28 @@ const REACT_AGAIN: f32 = 1.5;
 const REACT_SECTOR: f32 = 60.0;
 /// An enemy in sight this close is fought, not run from, metres.
 const POINT_BLANK: f32 = 8.0;
+/// A bot hit in a duel moves to cover only this close, metres.
+const DUEL_STEP: f32 = 4.0;
+/// A hit bot is in a duel with its target when its aim error is under this
+/// many fire gates.
+const DUEL_AIM: f32 = 2.0;
+/// In a duel, a burst starting this soon after the hit is fired first, seconds.
+const DUEL_WAIT: f32 = 0.5;
+/// A peek stays up to this much longer while the aim error is under this
+/// many fire gates (seconds, ratio).
+const PEEK_GRACE: f32 = 0.8;
+const PEEK_AIM_RATIO: f32 = 3.0;
+/// A peek may look at a point this far beside the threat estimate, metres.
+const PEEK_SLACK: f32 = 2.0;
+/// The peek side of a step out of the spot to a point that sees the threat.
+const STEP_OUT: i8 = 2;
+/// A peek that does not see its threat yet goes on this many times as far
+/// from the spot as its peek point.
+const PEEK_LEAN: f32 = 1.6;
+/// A peek moves on until a point this far behind its chest is in view, metres.
+const PEEK_CLEAR: f32 = 0.25;
+/// How far a step out may go from the spot, metres.
+const STEP_OUT_RANGE: [f32; 3] = [1.2, 2.0, 2.8];
 /// Without cover, a visible shooter this close is fought strafing, metres.
 const JIGGLE_RANGE: f32 = 15.0;
 /// A lost target is kept this long while reacting or in cover (the first
@@ -194,6 +216,9 @@ struct ReactState {
     known: bool,
     /// The startle is over and the move chosen.
     acted: bool,
+    /// It was in a duel with the shooter when hit: it fights on from where
+    /// it stands unless cover is a short step away.
+    duel: bool,
     /// No cover: stepping across the threat's line until then.
     sidestep_until: f32,
 }
@@ -264,9 +289,10 @@ impl Action {
             Action::Idle => "idle".into(),
             Action::Goto { .. } => "goto".into(),
             Action::Hold { .. } => "hold".into(),
-            Action::Peek { side, .. } => match side {
+            Action::Peek { side, .. } => match *side {
                 -1 => "peek left".into(),
                 1 => "peek right".into(),
+                STEP_OUT => "step out".into(),
                 _ => "peek over".into(),
             },
             Action::Duck { .. } => "duck".into(),
@@ -838,6 +864,11 @@ impl Bot {
         if point_blank || matches!(self.goal, Goal::Retreat) {
             return;
         }
+        // Danger from a friend's misfortune alone: a bot that sees an enemy
+        // fights it rather than running (it was not shot at itself).
+        if !hit && !miss && self.perception.visible().next().is_some() {
+            return;
+        }
         self.last_react = Some((now, dir));
         if !self.rng.chance(p.react_chance) {
             // Fights from where it stands.
@@ -851,8 +882,9 @@ impl Bot {
             .and_then(|t| self.perception.contact(t))
             .filter(|c| c.visible_now && angle_between(dir, flat(c.pos - eye)) < 25.0);
         let known = target.is_some() || self.perception.visible().any(|c| angle_between(dir, flat(c.pos - eye)) < 25.0);
-        // The duel rule: aim settled on that shooter and bullets left: finish the burst.
-        let duel = target.is_some() && self.err_ratio < 2.0 && gun.clip > 0;
+        // The duel rule: aim on (or closing on) that shooter and bullets
+        // left: finish the burst, then cover only a short step away.
+        let duel = target.is_some() && self.err_ratio < DUEL_AIM && gun.clip > 0;
         let threat = target.map_or(threat, |c| c.pos);
         let startle = self.rng.range(p.startle[0], p.startle[1].max(p.startle[0]));
         self.react = Some(ReactState {
@@ -863,6 +895,7 @@ impl Bot {
             threat,
             known,
             acted: false,
+            duel,
             sidestep_until: 0.0,
         });
         // The reaction keeps the current action through the startle.
@@ -1078,7 +1111,8 @@ impl Bot {
             let stand = if now < self.stand_until { 0.3 } else { 0.0 };
             options.push((Goal::Engage(t), (0.35 + 0.35 * close + fire + orders + stand - long) * range));
         }
-        // Once in cover, it stays for its hold time and while the fight goes on.
+        // Once in cover, it stays for its hold time and while the fight from
+        // it goes on (the cover goal's one exit rule, `COVER_CALM`).
         if held_cover && (now < self.hold_until || now - self.last_fight < COVER_CALM) {
             options.push((Goal::TakeCover, 0.85));
         }
@@ -1581,7 +1615,7 @@ impl Bot {
                         }
                         body.reload = gun.clip < class.weapon.clip;
                     } else if !self.cover_cycle(
-                        view.world(),
+                        (view.world(), ctx.nav),
                         me,
                         gun,
                         class,
@@ -1590,7 +1624,13 @@ impl Bot {
                         now,
                         body,
                     ) {
-                        // No peek sees the threat from here: another spot.
+                        // No peek sees the threat from here: stay down for the
+                        // hold time (watching), then another spot.
+                        if now < self.hold_until {
+                            self.action = Action::Duck { until: now + 1.0 };
+                            body.face = threats.first().copied();
+                            return;
+                        }
                         self.script.avoid.push(spot.pos);
                         self.script.phase = 0;
                         self.script.spot = None;
@@ -1712,7 +1752,7 @@ impl Bot {
     #[allow(clippy::too_many_arguments)]
     fn cover_cycle(
         &mut self,
-        world: &SceneWorld,
+        (world, nav): (&SceneWorld, &NavMesh),
         me: &Soldier,
         gun: &WeaponState,
         class: &ClassSpec,
@@ -1740,11 +1780,31 @@ impl Bot {
                         _ => spot.pos,
                     };
                     let all: &[i8] = if spot.high { &[-1, 1] } else { &[0] };
-                    let mut sides: Vec<i8> = all
-                        .iter()
-                        .copied()
-                        .filter(|&s| world.clear_line(peek_pos(s) + Vec3::Y * STAND_EYE, t))
-                        .collect();
+                    // Sides that see the estimate; when none does, the
+                    // estimate is rough: a line to a point a little either
+                    // side of it (or above it) will do.
+                    // A side peek point must be reachable from the spot (not
+                    // inside the wall the cover hugs).
+                    let open =
+                        |s: i8| s == 0 || world.clear_line(spot.pos + Vec3::Y * 0.5, peek_pos(s) + Vec3::Y * 0.5);
+                    let sees = |s: i8, q: Vec3| open(s) && world.clear_line(peek_pos(s) + Vec3::Y * STAND_EYE, q);
+                    let mut sides: Vec<i8> = all.iter().copied().filter(|&s| sees(s, t)).collect();
+                    // No side sees it: a short step out of the spot that
+                    // does (a corner, the end of a wall) is the peek.
+                    if sides.is_empty()
+                        && let Some(pos) = step_out(world, nav, spot.pos, t)
+                    {
+                        let hurt = me.health < 0.5 * me.max_health;
+                        let exposed = self.rng.range(0.6, 1.8) * if hurt { 0.6 } else { 1.0 } * (1.0 - 0.35 * s);
+                        self.script.blind_peeks = 0;
+                        self.action = Action::Peek { side: STEP_OUT, until: now + exposed, pos };
+                        return true;
+                    }
+                    if sides.is_empty() {
+                        let across = flat(t - spot.pos).normalize_or(Vec3::Z).cross(Vec3::Y) * PEEK_SLACK;
+                        let near_t = [t + across, t - across, t + Vec3::Y * 0.6];
+                        sides = all.iter().copied().filter(|&s| near_t.iter().any(|&q| sees(s, q))).collect();
+                    }
                     if sides.is_empty() {
                         if self.script.blind_peeks >= 2 {
                             return false;
@@ -1768,7 +1828,10 @@ impl Bot {
             }
             Action::Peek { until, .. } => {
                 body.ads = true;
-                if now >= until && !self.trigger.in_burst {
+                // A peek whose aim is closing on a target it sees stays up a
+                // little longer for its shot (it peeked to fire back).
+                let aiming = self.err_ratio < PEEK_AIM_RATIO && now < until + PEEK_GRACE;
+                if now >= until && !self.trigger.in_burst && !aiming {
                     self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) * duck };
                 }
             }
@@ -1839,7 +1902,7 @@ impl Bot {
             // The duel rule: the burst in progress, or the next one if it
             // comes within half a second, is finished first.
             r.burst_seen |= self.trigger.in_burst;
-            let duel = now < r.duel_until && (self.trigger.in_burst || (!r.burst_seen && now < r.since + 0.5));
+            let duel = now < r.duel_until && (self.trigger.in_burst || (!r.burst_seen && now < r.since + DUEL_WAIT));
             let waiting = now < r.act_at || duel;
             if waiting {
                 body.fight_moves = self.target.is_some();
@@ -1910,6 +1973,8 @@ impl Bot {
         threats.extend(self.threats(now, eye).into_iter().filter(|t| t.distance(r.threat) > 3.0));
         threats.truncate(4);
         let seen = self.perception.visible().any(|c| angle_between(flat(r.threat - eye), flat(c.pos - eye)) < 30.0);
+        // A known shooter is fought back from cover: a spot whose peek sees it counts double.
+        let peek_weight = if r.known { 2.0 * Evaluation::PEEK_WEIGHT } else { Evaluation::PEEK_WEIGHT };
         let ev = Evaluation {
             scene: view.scene(),
             world,
@@ -1924,11 +1989,15 @@ impl Bot {
             radius: p.react_radius[usize::from(r.known)],
             max_candidates: p.cover_candidates as usize,
             temperature: 0.05,
-            peek_weight: Evaluation::PEEK_WEIGHT,
+            peek_weight,
             seen,
             region,
         };
-        if let Some(spot) = evaluate(&ev, &mut self.rng) {
+        let spot = evaluate(&ev, &mut self.rng);
+        // In a duel, cover further than a short step away is not worth
+        // turning one's back on the shooter for: fight on (critique 1).
+        let duel_far = r.duel && spot.as_ref().is_some_and(|s| flat(s.pos - feet).length() > DUEL_STEP);
+        if let Some(spot) = spot.filter(|_| !duel_far) {
             let dest = spot.pos;
             let far = flat(dest - feet).length() > 4.0;
             self.script.spot = Some(spot);
@@ -2120,11 +2189,39 @@ impl Bot {
                     // Holds end by their goal's script; Idle keeps holding.
                 }
             }
-            Action::Duck { .. } => body.crouch = true,
+            Action::Duck { .. } => {
+                body.crouch = true;
+                // Back behind the spot after a side peek or a step out.
+                if self.goal == Goal::TakeCover
+                    && self.script.phase == 2
+                    && let Some(spot) = &self.script.spot
+                {
+                    let to = flat(spot.pos - feet);
+                    if to.length() > 0.3 {
+                        body.dir = to.normalize() * (to.length() / 0.6).min(1.0);
+                        body.speed = Some(SpeedMode::Run);
+                    }
+                }
+            }
             Action::Peek { side, pos, .. } => {
-                let to = flat(*pos - feet);
-                if *side != 0 && to.length() > 0.2 {
-                    body.dir = to.normalize() * (to.length() / 0.6).min(1.0);
+                // Out to the peek point, and on past it (up to PEEK_LEAN
+                // times as far from the spot) until the eye sees what it
+                // faces: a peek that stops short of the edge sees nothing.
+                let from = self.script.spot.as_ref().map_or(feet, |s| s.pos);
+                let out = flat(*pos - from);
+                // Out until the chest, and a point a little behind it, are in
+                // view of the threat: a clear view, not the edge of one (rays
+                // cast from the threat, so a point inside a wall does not count).
+                let world = ctx.view.world();
+                let back = me.chest() - out.normalize_or_zero() * PEEK_CLEAR;
+                let sees = body.face.is_some_and(|f| {
+                    let eye = f + Vec3::Y * 0.45;
+                    world.clear_line(eye, me.chest()) && world.clear_line(eye, back)
+                });
+                let goal = if sees || out.length() < 0.1 { *pos } else { from + out * PEEK_LEAN };
+                let to = flat(goal - feet);
+                if *side != 0 && !sees && to.length() > 0.1 {
+                    body.dir = to.normalize();
                     body.speed = Some(SpeedMode::Run);
                 }
             }
@@ -2320,6 +2417,10 @@ impl Bot {
         // Sprinting to cover the view follows the path; the target is kept.
         let target =
             self.target.filter(|_| !body.sprint_away).and_then(|t| self.perception.contact(t).copied().map(|c| (t, c)));
+        if body.sprint_away && self.target.is_some() {
+            // Back on it after the sprint: a re-acquisition, not a new target.
+            self.reacquire = true;
+        }
         let displacing = self.displacing;
         let mut engaged = None;
         if let Some((t, c)) = target {
@@ -2687,6 +2788,30 @@ impl Bot {
 
 /// True when a bolt from `eye` toward `point` would fly at least 85% of the
 /// way before the world stops it (the bot can see its own line of fire).
+/// The nearest point a short walk from cover `spot` whose standing eye
+/// sees `threat` (12 directions at 1.2, 2.0 and 2.8 m), for a step-out peek.
+fn step_out(world: &SceneWorld, nav: &NavMesh, spot: Vec3, threat: Vec3) -> Option<Vec3> {
+    let to = flat(threat - spot).normalize_or(Vec3::Z);
+    for r in STEP_OUT_RANGE {
+        for k in 0..12 {
+            // Sideways first (around the cover's edge), then back and forth.
+            let deg = [90.0f32, -90.0, 60.0, -60.0, 120.0, -120.0, 30.0, -30.0, 150.0, -150.0, 0.0, 180.0][k];
+            let (sn, cs) = deg.to_radians().sin_cos();
+            let dir = Vec3::new(to.x * cs + to.z * sn, 0.0, -to.x * sn + to.z * cs);
+            let q = spot + dir * r;
+            // Nothing in the way at knee height and floor under the point
+            // (cover spots hug walls and may sit just off the nav mesh).
+            if world.clear_line(q + Vec3::Y * STAND_EYE, threat)
+                && world.clear_line(spot + Vec3::Y * 0.5, q + Vec3::Y * 0.5)
+                && nav.nearest_walkable(q, 0.5).is_some()
+            {
+                return Some(q);
+            }
+        }
+    }
+    None
+}
+
 fn line_of_fire(world: &SceneWorld, eye: Vec3, point: Vec3) -> bool {
     let d = point - eye;
     let len = d.length();
