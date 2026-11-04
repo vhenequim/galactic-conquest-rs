@@ -610,6 +610,8 @@ struct PlayStats {
     positional: u32,
     dull: u32,
     occluded: u32,
+    /// Bots' callouts among the played.
+    callouts: u32,
     /// Over their kind's voices.
     dropped: u32,
     since: f32,
@@ -982,6 +984,7 @@ fn play_sounds(
         let settings = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain.max(0.0))).with_speed(speed);
         bank.stats.played += 1;
         bank.stats.positional += u32::from(w.at.is_some());
+        bank.stats.callouts += u32::from(kind == SoundKind::Callout);
         bank.stats.dull += u32::from(dull);
         match w.at {
             Some(p) => commands.spawn((
@@ -996,12 +999,13 @@ fn play_sounds(
     if now - bank.stats.since >= 10.0 {
         let s = bank.stats;
         debug!(
-            "sounds in {:.0} s: {} played ({} positional, {} dull, {} behind walls), {} over their voices",
+            "sounds in {:.0} s: {} played ({} positional, {} dull, {} behind walls, {} callouts), {} over their voices",
             now - s.since,
             s.played,
             s.positional,
             s.dull,
             s.occluded,
+            s.callouts,
             s.dropped
         );
         bank.stats = PlayStats { since: now, ..default() };
