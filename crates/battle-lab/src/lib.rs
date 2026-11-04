@@ -13,6 +13,8 @@
 
 pub mod baseline;
 pub mod metrics;
+pub mod probe;
+pub mod react;
 pub mod report;
 
 use std::collections::BTreeMap;
@@ -242,10 +244,11 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
         let step_ms = t.elapsed().as_secs_f64() * 1e3;
         metrics.observe_cost(step_ms, timed.ms, m.phase_times());
         metrics.observe(&m);
-        if let Some(b) = &brains
-            && m.tick().is_multiple_of(behaviour_every)
-        {
-            metrics.observe_bots(&m, |id| b.debug(id));
+        if let Some(b) = &brains {
+            metrics.react.observe(&m, |id| b.brief(id), |id, e| b.knows(id, e, 1.0));
+            if m.tick().is_multiple_of(behaviour_every) {
+                metrics.observe_bots(&m, |id| b.debug(id));
+            }
         }
     }
     metrics.finish();

@@ -100,6 +100,176 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
     out
 }
 
+/// The R1 reaction metrics of a run ([`crate::react`]): the victims of a
+/// first non-lethal hit (all, the surprised and those already in a duel),
+/// their allies, and the behaviour counters, per the gates of
+/// `docs/design/reactive-bots.md` section 4.2.
+pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
+    use crate::react::{AllyEpisode, HitEpisode, Reactions};
+    let mut out = format!("#### {title}: reactions\n\n");
+    let hits: Vec<&HitEpisode> = reports.iter().flat_map(|r| r.metrics.react.hits.iter()).collect();
+    if hits.is_empty() {
+        out.push_str("no hit episodes\n");
+        return out;
+    }
+    let secs = |v: Option<f32>| v.map_or("-".into(), |x| format!("{x:.2} s"));
+    let share =
+        |k: usize, n: usize| if n == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * k as f32 / n as f32) };
+    out.push_str(
+        "| victims | n | G1 first move (median) | moving within 0.6 s | G2 moved in 1 s (median) | G3 hidden or in \
+         cover by 2 s | G4 exposed in 3 s (median) | G5 alive at 3 s | G6 fire back within 3 s | fire back (median) | \
+         reached cover | first shot after cover (median) |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    type HitFilter = Box<dyn Fn(&HitEpisode) -> bool>;
+    let groups: [(&str, HitFilter); 3] = [
+        ("all", Box::new(|_| true)),
+        ("shooter unknown at hit", Box::new(|e| !e.known)),
+        ("shooter known at hit", Box::new(|e| e.known)),
+    ];
+    for (name, keep) in &groups {
+        let g: Vec<&HitEpisode> = hits.iter().copied().filter(|e| keep(e)).collect();
+        let n = g.len();
+        let first: Vec<f32> = g.iter().map(|e| e.first_move.unwrap_or(f32::INFINITY)).collect();
+        let fire: Vec<f32> = g.iter().filter_map(|e| e.fire_back.filter(|t| *t <= 3.0)).collect();
+        let gap: Vec<f32> = g.iter().filter_map(|e| Some(e.shot_after_arrive? - e.arrive?)).collect();
+        let moved: Vec<f32> = g.iter().map(|e| e.moved_1s).collect();
+        let exposed: Vec<f32> = g.iter().map(|e| e.exposed_3s).collect();
+        out.push_str(&format!(
+            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            secs(median(&first).filter(|m| m.is_finite())),
+            share(first.iter().filter(|&&t| t <= 0.6).count(), n),
+            median(&moved).map_or("-".into(), |m| format!("{m:.2} m")),
+            share(g.iter().filter(|e| e.covered_2s).count(), n),
+            secs(median(&exposed)),
+            share(g.iter().filter(|e| e.alive_3s).count(), n),
+            share(fire.len(), n),
+            secs(median(&fire)),
+            share(g.iter().filter(|e| e.arrive.is_some()).count(), n),
+            secs(median(&gap)),
+        ));
+    }
+    let allies: Vec<&AllyEpisode> = reports.iter().flat_map(|r| r.metrics.react.allies.iter()).collect();
+    out.push_str(
+        "\n| allies within 30 m | n | G7 response: faced and acted (median) | within 1.5 s | faced within 45 deg in \
+         2 s | faced within 30 deg in 2 s | acted in 2 s | alert in 2 s | G8 fired at the attacker in 3 s \
+         |\n|---|---|---|---|---|---|---|---|---|\n",
+    );
+    type AllyFilter = Box<dyn Fn(&AllyEpisode) -> bool>;
+    let agroups: [(&str, AllyFilter); 4] = [
+        ("all", Box::new(|_| true)),
+        ("squad mates", Box::new(|a| a.mate)),
+        ("with a line to the attacker", Box::new(|a| a.los)),
+        ("without a line", Box::new(|a| !a.los)),
+    ];
+    for (name, keep) in &agroups {
+        let g: Vec<&AllyEpisode> = allies.iter().copied().filter(|a| keep(a)).collect();
+        let n = g.len();
+        let resp: Vec<f32> = g.iter().map(|a| a.response().unwrap_or(f32::INFINITY)).collect();
+        let within = |v: Option<f32>, t: f32| v.is_some_and(|x| x <= t);
+        out.push_str(&format!(
+            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} |\n",
+            secs(median(&resp).filter(|m| m.is_finite())),
+            share(resp.iter().filter(|&&r| r <= 1.5).count(), n),
+            share(g.iter().filter(|a| within(a.turn45, 2.0)).count(), n),
+            share(g.iter().filter(|a| within(a.turn30, 2.0)).count(), n),
+            share(g.iter().filter(|a| within(a.act, 2.0)).count(), n),
+            share(g.iter().filter(|a| within(a.alert, 2.0)).count(), n),
+            share(g.iter().filter(|a| a.fire.is_some()).count(), n),
+        ));
+    }
+    // G9: per hit, the squad mates' response times.
+    let (mut spreads, mut pairs, mut same) = (Vec::new(), 0usize, 0usize);
+    for r in reports {
+        let mut by: std::collections::BTreeMap<u32, Vec<&AllyEpisode>> = Default::default();
+        for a in r.metrics.react.allies.iter().filter(|a| a.mate) {
+            by.entry(a.event).or_default().push(a);
+        }
+        for g in by.values() {
+            let ts: Vec<f32> = g.iter().filter_map(|a| a.response()).collect();
+            if ts.len() >= 2 {
+                let mean = ts.iter().sum::<f32>() / ts.len() as f32;
+                spreads.push((ts.iter().map(|t| (t - mean).powi(2)).sum::<f32>() / ts.len() as f32).sqrt());
+            }
+            let ticks: Vec<u64> = g.iter().filter_map(|a| a.alert_tick).collect();
+            for i in 0..ticks.len() {
+                for j in i + 1..ticks.len() {
+                    pairs += 1;
+                    same += usize::from(ticks[i] == ticks[j]);
+                }
+            }
+        }
+    }
+    let sum = |f: &dyn Fn(&Reactions) -> u32| reports.iter().map(|r| f(&r.metrics.react)).sum::<u32>() as usize;
+    let minutes = reports.iter().map(|r| r.metrics.react.bot_seconds).sum::<f32>() / 60.0;
+    let samples = reports.iter().map(|r| r.metrics.behaviour.samples).sum::<u32>() as usize;
+    let bsum = |f: &dyn Fn(&crate::metrics::Behaviour) -> u32| {
+        reports.iter().map(|r| f(&r.metrics.behaviour)).sum::<u32>() as usize
+    };
+    let levels: [usize; 4] = std::array::from_fn(|k| sum(&|x| x.level_ticks[k]));
+    let level_total = levels.iter().sum::<usize>();
+    let ai_p99: Vec<f32> = reports.iter().map(|r| r.metrics.ai_ms_p99 as f32).collect();
+    let step_p99: Vec<f32> = reports.iter().map(|r| r.metrics.step_ms_p99 as f32).collect();
+    let ms = |v: Option<f32>| v.map_or("-".into(), |x| format!("{x:.2} ms"));
+    out.push_str(&format!(
+        "\n- G9 squad response spread (median sd): {}; same-tick pairs {} of {pairs}\n\
+         - G10 moving to cover with a target, standing still: {} of {} ticks\n\
+         - G11 frozen cover episodes: {} of {}\n\
+         - G12 cover switches per bot-minute: {:.2}\n\
+         - G13 investigate share {}; react share {}; eyes-on share {}\n\
+         - reaction-goal entries per bot-minute {:.2}, take-cover entries {:.2}; left cover then re-hit by the same \
+         attacker within 10 s: {} of {}\n\
+         - threat levels (calm / alert / danger / pinned): {} / {} / {} / {}; sprinting near posts {}\n\
+         - AI cost p99 per tick (median over matches) {}; step p99 {}\n",
+        secs(median(&spreads)),
+        share(same, pairs),
+        share(sum(&|x| x.displace_still), sum(&|x| x.displace_ticks)),
+        sum(&|x| x.displace_ticks),
+        share(sum(&|x| x.frozen), sum(&|x| x.cover_episodes)),
+        sum(&|x| x.cover_episodes),
+        sum(&|x| x.cover_switches) as f32 / minutes.max(1e-3),
+        share(bsum(&|b| b.investigate), samples),
+        share(bsum(&|b| b.react), samples),
+        share(bsum(&|b| b.eyes_on), samples),
+        sum(&|x| x.react_entries) as f32 / minutes.max(1e-3),
+        sum(&|x| x.cover_entries) as f32 / minutes.max(1e-3),
+        share(sum(&|x| x.rehits), sum(&|x| x.cover_leaves)),
+        sum(&|x| x.cover_leaves),
+        share(levels[0], level_total),
+        share(levels[1], level_total),
+        share(levels[2], level_total),
+        share(levels[3], level_total),
+        share(sum(&|x| x.post_sprint), sum(&|x| x.post_ticks)),
+        ms(median(&ai_p99)),
+        ms(median(&step_p99)),
+    ));
+    let mut calls: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut cues: std::collections::BTreeMap<String, Vec<f32>> = Default::default();
+    for r in reports {
+        for (k, v) in &r.metrics.react.callouts {
+            *calls.entry(k.clone()).or_default() += v;
+        }
+        for (k, v) in &r.metrics.react.cue_errors {
+            cues.entry(k.clone()).or_default().extend(v);
+        }
+    }
+    let match_minutes = reports.iter().map(|r| r.duration_s).sum::<f32>() / 60.0;
+    if !calls.is_empty() {
+        let list: Vec<String> =
+            calls.iter().map(|(k, v)| format!("{k} {:.1}", *v as f32 / match_minutes.max(1e-3))).collect();
+        out.push_str(&format!(
+            "- callouts per match minute: {}; the same line within 30 m and 4 s: {}\n",
+            list.join(", "),
+            sum(&|x| x.callout_repeats)
+        ));
+    }
+    if !cues.is_empty() {
+        let list: Vec<String> =
+            cues.iter().map(|(k, v)| format!("{k} {:.0} deg (n {})", median(v).unwrap_or(0.0), v.len())).collect();
+        out.push_str(&format!("- direction cue error against the true attacker (median): {}\n", list.join(", ")));
+    }
+    out
+}
+
 /// The gunplay bench ([`battle_sim::gunplay`]) for every class: per rifle
 /// and range, the hit chance on a torso by shot number for each case.
 pub fn gunplay(classes: &[ClassSpec], ranges: &[f32], shots: u32, bursts: u32, seed: u64) -> String {

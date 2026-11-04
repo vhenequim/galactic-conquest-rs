@@ -185,6 +185,23 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// The player-shaped probe: a scripted shooter that cannot die opens
+    /// fire on a squad of four from in front, beside and behind
+    Probe {
+        #[command(flatten)]
+        map: MapArgs,
+        /// Seeds: "7" or a range "1..16" (end exclusive)
+        #[arg(long, default_value = "1..15")]
+        seeds: String,
+        #[arg(long, default_value = "normal")]
+        difficulty: Difficulty,
+        /// Probes run at once
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
+        /// Write the trials as JSON
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Draw the navigation data from above
     NavImage {
         #[command(flatten)]
@@ -409,6 +426,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             for path in reports {
                 let r = battle_lab::baseline::read_reports(&path)?;
                 println!("{}", battle_lab::report::summary(&path.display().to_string(), &r));
+                println!("{}", battle_lab::report::reactions(&path.display().to_string(), &r));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -423,6 +441,26 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     std::fs::create_dir_all(dir)?;
                 }
                 std::fs::write(&out, &text)?;
+                println!("wrote {}", out.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Probe { map, seeds, difficulty, jobs, out } => {
+            use battle_lab::probe::{Side, probe_summary, run_probe};
+            let seeds = parse_seeds(&seeds)?;
+            let lab = map.load()?;
+            let cases: Vec<(u64, Side)> = Side::ALL.iter().flat_map(|&s| seeds.iter().map(move |&x| (x, s))).collect();
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
+            let trials: Vec<_> = pool
+                .install(|| cases.par_iter().map(|&(seed, side)| run_probe(&lab, difficulty, seed, side)).collect());
+            let trials: Vec<_> =
+                trials.into_iter().collect::<anyhow::Result<Vec<_>>>()?.into_iter().flatten().collect();
+            print!("{}", probe_summary(&format!("probe, {difficulty}"), &trials));
+            if let Some(out) = out {
+                if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&out, serde_json::to_string_pretty(&trials)?)?;
                 println!("wrote {}", out.display());
             }
             Ok(ExitCode::SUCCESS)

@@ -21,6 +21,9 @@
 //! speed under [`STOPPED_SPEED_FRAC`] of its run speed), overall and by
 //! range band: how often bots stop before shooting.
 //!
+//! [`crate::react`] measures what bots do in the seconds after they or a
+//! friend near them are shot at.
+//!
 //! Not measured: engagement length, view tracking without contact.
 
 use std::collections::{HashMap, VecDeque};
@@ -177,6 +180,10 @@ pub struct Behaviour {
     pub engage: u32,
     pub suppress: u32,
     pub retreat: u32,
+    pub investigate: u32,
+    /// The R1 reaction goal and "get eyes on".
+    pub react: u32,
+    pub eyes_on: u32,
     /// Samples with a target.
     pub with_target: u32,
     /// Samples peeking left or right, and those of them with a target.
@@ -248,11 +255,14 @@ pub struct Metrics {
     pub step_ms_mean: f64,
     pub step_ms_p99: f64,
     pub ai_ms_mean: f64,
+    pub ai_ms_p99: f64,
     /// Mean milliseconds per tick of each simulation phase.
     pub phase_ms_mean: PhaseTimes,
     /// Seconds into the match and the outcome (`None`: stopped at the cap).
     pub duration_s: f32,
     pub ended: Option<String>,
+    /// R1 reaction metrics (the real AI only).
+    pub react: crate::react::Reactions,
     #[serde(skip)]
     state: Tracker,
 }
@@ -440,7 +450,7 @@ impl Metrics {
                         self.teams[team_of(*soldier).slot()].reactions.push(*seconds);
                     }
                     AgentNote::Omniscience { .. } => self.omniscience_notes += 1,
-                    AgentNote::Stuck { .. } => {}
+                    AgentNote::Stuck { .. } | AgentNote::Callout { .. } | AgentNote::Cue { .. } => {}
                 },
                 MatchEvent::MatchOver(o) => {
                     let who = o.winner.map_or("draw".to_string(), |t| format!("team {}", t.0));
@@ -509,6 +519,12 @@ impl Metrics {
                 b.suppress += 1;
             } else if goal == "retreat" {
                 b.retreat += 1;
+            } else if goal == "investigate" {
+                b.investigate += 1;
+            } else if goal.starts_with("react") {
+                b.react += 1;
+            } else if goal.starts_with("eyes on") {
+                b.eyes_on += 1;
             }
             b.with_target += u32::from(d.target.is_some());
             if d.action == "peek left" || d.action == "peek right" {
@@ -541,12 +557,16 @@ impl Metrics {
         let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
         self.step_ms_mean = mean(&self.state.step_ms);
         self.ai_ms_mean = mean(&self.state.ai_ms);
-        let mut sorted = self.state.step_ms.clone();
-        sorted.sort_by(f64::total_cmp);
-        self.step_ms_p99 = sorted
-            .get(((sorted.len() as f64 * 0.99) as usize).min(sorted.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(0.0);
+        let p99 = |v: &[f64]| {
+            let mut sorted = v.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            sorted
+                .get(((sorted.len() as f64 * 0.99) as usize).min(sorted.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        self.step_ms_p99 = p99(&self.state.step_ms);
+        self.ai_ms_p99 = p99(&self.state.ai_ms);
     }
 
     /// Positions for the audit, and soldiers standing inside each other.

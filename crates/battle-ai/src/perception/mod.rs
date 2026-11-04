@@ -686,6 +686,11 @@ impl Perception {
         });
     }
 
+    /// The eye at the last update.
+    pub fn eye(&self) -> Vec3 {
+        self.eye
+    }
+
     /// The contact for soldier `id`.
     pub fn contact(&self, id: SoldierId) -> Option<&Contact> {
         self.contacts.iter().find(|c| c.soldier == Some(id))

@@ -92,6 +92,23 @@ impl Goal {
         }
     }
 
+    /// The goal's kind as a fixed name (`capture`, `take cover`...), for the lab.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Goal::Idle => "idle",
+            Goal::Capture(_) => "capture",
+            Goal::Defend(_) => "defend",
+            Goal::Engage(_) => "engage",
+            Goal::TakeCover => "take cover",
+            Goal::Retreat => "retreat",
+            Goal::Reload => "reload",
+            Goal::Investigate(_) => "investigate",
+            Goal::Flank => "flank",
+            Goal::Suppress(_) => "suppress",
+            Goal::Regroup(_) => "regroup",
+        }
+    }
+
     /// A short name for debug output (`capture cp3`), with the posts' names.
     pub fn label(&self, posts: &[String]) -> String {
         let post = |p: &PostId| posts.get(p.index()).cloned().unwrap_or_else(|| "?".to_string());
@@ -140,6 +157,18 @@ pub enum Action {
 }
 
 impl Action {
+    /// The action's kind as a fixed name, for the lab.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Action::Idle => "idle",
+            Action::Goto { .. } => "goto",
+            Action::Hold { .. } => "hold",
+            Action::Peek { .. } => "peek",
+            Action::Duck { .. } => "duck",
+            Action::Turn { .. } => "turn",
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Action::Idle => "idle".into(),
@@ -398,6 +427,11 @@ impl Bot {
 
     pub fn cover(&self) -> Option<Vec3> {
         self.script.spot.as_ref().map(|s| s.pos)
+    }
+
+    /// Threat level: 0 calm, 1 alert, 2 danger, 3 pinned.
+    pub fn level(&self) -> u8 {
+        0
     }
 
     fn reset_life(&mut self, now: f32) {

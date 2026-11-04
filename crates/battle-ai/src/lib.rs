@@ -103,6 +103,23 @@ pub struct BotDebug {
     pub suppression: f32,
 }
 
+/// A cheap look at what a bot is doing, for the lab's per-tick metrics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotBrief {
+    /// [`brain::Goal::name`].
+    pub goal: &'static str,
+    /// [`brain::Action::name`].
+    pub action: &'static str,
+    pub target: Option<SoldierId>,
+    /// The cover spot of the current cover goal.
+    pub cover: Option<Vec3>,
+    /// Threat level: 0 calm, 1 alert, 2 danger, 3 pinned.
+    pub level: u8,
+    pub squad: Option<usize>,
+    /// The bot remembers an enemy (a contact under 6 s old) within 60 m.
+    pub threat_near: bool,
+}
+
 /// AI cost, wall clock (never used for decisions).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AiTiming {
@@ -264,6 +281,32 @@ impl Brains {
             sigma: bot.aim.sigma,
             suppression: bot.perception.suppression,
         })
+    }
+
+    /// A cheap summary of what bot `id` is doing (the lab samples it every tick).
+    pub fn brief(&self, id: SoldierId) -> Option<BotBrief> {
+        let bot = self.bots.get(id.index())?.as_ref()?;
+        let now = self.now;
+        let eye = bot.perception.eye();
+        Some(BotBrief {
+            goal: bot.goal.name(),
+            action: bot.action.name(),
+            target: bot.target,
+            cover: bot.cover(),
+            level: bot.level(),
+            squad: bot.squad,
+            threat_near: bot
+                .perception
+                .contacts
+                .iter()
+                .any(|c| c.age(now) < 6.0 && c.predicted(now).distance(eye) < 60.0),
+        })
+    }
+
+    /// True when bot `id` has a contact of `enemy` under `secs` old (or in sight).
+    pub fn knows(&self, id: SoldierId, enemy: SoldierId, secs: f32) -> bool {
+        let Some(Some(bot)) = self.bots.get(id.index()) else { return false };
+        bot.perception.contact(enemy).is_some_and(|c| c.visible_now || c.age(self.now) <= secs)
     }
 
     /// The percepts of bot `id`.
