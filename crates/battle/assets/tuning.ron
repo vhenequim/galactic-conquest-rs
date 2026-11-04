@@ -239,5 +239,118 @@
                 pause_scale: (0.8, 0.6, 0.5, 0.3), // shorter pauses at higher levels (see docs/design/s2-bots.md, section 13)
             ),
         ),
+        // The Clone Wars classes (docs/design/clone-wars.md, section 3). Not
+        // played yet: CW1b puts them on the field. `name` is the kill-feed
+        // name, `movement` the class's speeds and whether it may sprint and
+        // slide, `taken` the damage it takes per zone, `fire_point` where a
+        // gun with no model fires from, `ticket_cost` what a death costs and
+        // `suppression` how much of it reaches the class.
+        "rep_inf_ep3_rifleman": (  // the clone, DC-15A: the marksman's rifle, taps heads
+            name: "DC-15A blaster rifle",
+            health: 160.0,
+            movement: (
+                run_speed: 7.0,
+                sprint_speed: 9.1,
+                can_sprint: true,
+                can_slide: true,
+            ),
+            damage: (
+                base: 75.0,        // B1: 2 torso hits (0.20 s); B2: 4 (0.60 s)
+                head: 2.5,         // 187.5: one tap on a clone or a B1, not on a B2
+                torso: 1.0,
+                limb: 0.75,
+                falloff: Some(None), // precision at range is its identity
+            ),
+            spread: (
+                bloom_per_shot: 0.32,
+                bloom_max: 1.8,
+            ),
+            recoil: (
+                vertical: 0.55,
+                vertical_late: 0.25,
+                climb_shots: 5,
+                horizontal: 0.20,
+                horizontal_bias: 0.0,
+            ),
+            bots: (
+                close_burst: (3, 5),
+                mid_burst: (2, 3),
+                long_burst: (1, 2),
+                head_chance_bonus: (0.3, 1.0, 1.0, 1.0),
+                head_range: 80.0,
+                pause_scale: (0.8, 0.6, 0.5, 0.3),
+            ),
+            ticket_cost: 1.0,
+        ),
+        "cis_inf_marine": (        // the B1, E-5: the spray gun on a fragile droid
+            name: "E-5 blaster rifle",
+            health: 120.0,
+            movement: (
+                run_speed: 6.3,    // 0.9 of a clone
+                sprint_speed: 8.2,
+                can_sprint: true,
+                can_slide: true,
+            ),
+            damage: (
+                base: 85.0,        // 2 torso hits kill a clone (170) to about 37 m, 3 beyond
+                head: 1.35,        // 114.75: head plus any hit, never a one-tap
+                torso: 1.0,
+                limb: 0.75,
+                falloff: (start: 30.0, end: 60.0, min_scale: 0.75),
+            ),
+            spread: (
+                hip_base: 0.9,     // twice the clone's hip cone
+                ads_base: 0.12,    // six times its aimed cone
+                first_shot_scale: 1.0, // no first-shot bonus
+                bloom_per_shot: 0.45,
+                bloom_max: 2.2,
+            ),
+            recoil: (
+                vertical: 0.45,
+                vertical_late: 0.25,
+                climb_shots: 6,
+                horizontal: 0.35,
+                horizontal_bias: 0.0,
+                jitter: 0.10,
+            ),
+            bots: (
+                close_burst: (8, 12), // sprays
+                mid_burst: (6, 10),
+                long_burst: (4, 8),
+                head_chance_bonus: (0.0, 0.0, 0.0, 0.0), // droids aim at centre mass
+                head_range: 30.0,
+                pause_scale: (0.6, 0.5, 0.4, 0.3),
+            ),
+            ticket_cost: 0.5,      // decided 2026-11-04: a B1 costs half a ticket
+            suppression: 0.5,      // droids resist suppression at half strength
+        ),
+        "cis_inf_rifleman": (      // the B2, wrist blaster: walking cover
+            name: "B2 wrist blaster",
+            health: 265.0,         // 4 DC-15A torso hits (decided 2026-11-04); fallback 190 with head x0.7
+            movement: (
+                run_speed: 4.2,    // walks; no sprint, no slide
+                can_sprint: false,
+                can_slide: false,
+            ),
+            damage: (
+                base: 90.0,        // the original: 2 torso hits kill a clone to about 47 m, 3 beyond
+                head: 1.0,         // it does not aim: no head reward
+                torso: 1.0,
+                limb: 0.65,        // torso plus limb (148.5) does not kill
+                falloff: (start: 30.0, end: 60.0, min_scale: 0.8),
+            ),
+            taken: (
+                head: 0.5,         // a DC-15A headshot does 93.75
+            ),
+            spread: (
+                hip_base: 1.2,     // no sights; the shared moving penalty still applies
+                ads_base: 1.2,
+                bloom_per_shot: 0.30,
+                bloom_max: 1.8,
+            ),
+            fire_point: (joint: "bone_r_forearm", offset: (0.424, -0.015, -0.024)), // the wrist end, measured from the model
+            ticket_cost: 1.0,
+            suppression: 0.5,
+        ),
     },
 )
