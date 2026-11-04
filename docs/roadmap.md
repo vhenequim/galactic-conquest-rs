@@ -21,7 +21,8 @@ one map with infantry only.
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Playable 2026-11-04; tuning in play-tests |
-| S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
+| S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; downed and revive; lean; careful bot movement (T1 to T5; T6 to T8 alongside S3) | 5 to 7 weeks | T1 and T2 built 2026-11-04 |
+| S3 Playable battle | Starts from the medic (T6): rifleman and engineer-medic, then sniper, rocketeer and officer; animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
 | S5 Vehicles and space | Ground vehicles, then space battles | 2 to 4 months | |
@@ -203,14 +204,12 @@ Left:
 - Play-testing by hand: nothing of S2 has been played with a mouse and
   keyboard yet; every check so far is scripted or headless.
 - Pace: with bots fighting for the posts instead of hiding, a normal match
-  takes about 6 minutes and an elite one under 5 (about 200 deaths). Longer
-  matches would need more tickets, slower kills or a different respawn
-  rule; a decision for play-testing.
-- Hit volumes: the capsules follow the models, so the stormtrooper's
-  helmet is a larger target than a rebel's head and the rebel's chest
-  capsule covers his backpack. The Empire hits about 4 points more often
-  and the Rebels land twice the headshot share with the same AI. Evening
-  them out is a gunplay choice.
+  takes about 6 minutes and an elite one under 5 (about 200 deaths).
+  Decided 2026-11-04 (S2.5): matches get longer through revives, spawn
+  waves and careful bots, never through more tickets.
+- Hit volumes: the capsules followed the models (the stormtrooper's
+  helmet a larger target, the rebel's pack counted as chest). Equalized in
+  S2.5 T2.
 - Squads still spread over 30 m or more and walk in single file on the
   corridor graph; crouching makes no measured difference to the bots' hit
   rate; sounds are not positional; the first-person rifle is lit by the
@@ -219,7 +218,97 @@ Left:
 - The sight picture of the scoped E-11 when aiming (the lens covers the
   area under the aim point), a player squad, grenades (S3).
 
+## S2.5 Tactical pass
+
+The design is `docs/design/tactical-brainstorm.md`, written after the S2
+play-test (the blasters spread too much from the first shot; make it more
+tactical without losing good gunplay), with your decisions of 2026-11-04
+in its section 8: Insurgency-like lethality, a CS-strong moving penalty,
+equal hitboxes, the factions' rifles like CS2's M4 and AK, headshots that
+kill outright, revives by anyone (slow) and medics (fast), spawn waves,
+and longer matches from those systems, never from more tickets. Each step
+is playable on its own and measured in the lab before the next.
+
+| Step | Contents | Status |
+| --- | --- | --- |
+| T1 Crisp blasters | Centre-weighted cone, reliable first shot, bloom that recovers between shots, stop to shoot, sight kick that matches the recoil, bot bursts and pauses | Built 2026-11-04 |
+| T2 Lethal and fair | 160 HP riflemen, each faction's rifle in tuning, equal hitboxes, hit flinch, suppression on the player, A280 head aim | Built 2026-11-04 |
+| T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death | |
+| T4 Lean and stance | Q/E lean, eye and head in sync, bots lean-peek | |
+| T5 Careful movement | Smoothed paths, cover and wall hugging, formations, watch sectors, stamina | |
+| T6 Medic | Engineer as medic with the dispenser, cover-revive routine, regeneration capped at 50% | With S3 |
+| T7 Corners, crossings, bounding | Bots clear corners and cross streets like soldiers | With or after S3 |
+| T8 Prone | Player prone, then rare bot prone | Last |
+
+Done (2026-11-04): T1 and T2, then a review pass (four reviewers; the
+fixes are listed in `docs/design/s2-bots.md`, section 13.1).
+
+- The rifle: shots bunch toward the cone's centre; the first shot goes
+  where you aim (aimed 0.016 degrees, hip 0.36); bloom recovers with time
+  (0.12 s, then 3 degrees a second), the same at any tick rate; moving
+  costs nothing below a quarter of run speed, then up to 3 degrees from
+  the hip and 1.2 aimed (full at the fastest aimed speed); the sight moves
+  like the real recoil. Bolts stay at 600 m/s.
+- Lethality and factions: riflemen have 160 HP. E-11: 60 damage, 3 body
+  hits in 0.33 s (a torso and two limbs too), head x2 plus one more hit,
+  losing damage from 40 m. A280: 75 damage, 3 body hits in 0.40 s, a
+  one-shot headshot at any range. Each rifle is a class block in
+  `tuning.ron`, applied after the original unit numbers and hot-reloaded.
+- Hitboxes: every head a 0.16 m sphere, no pack in the chest, the trunk at
+  most 0.22 m thick.
+- Feedback: a hit jolts your aim (0.65 degrees, gone in 0.15 s) and near
+  misses within 1.5 m suppress you (dark edges, a real sway, muffled
+  sound), both moving the true aim so the crosshair never lies; aimed, a
+  faint ring shows the cone when it opens.
+- Bots fire through the same rifle, stop before they shoot at every range
+  (easy 70%, normal 88%, hard 97%, elite 100% of shots fired stopped,
+  against about 33% before), start the stop while their aim closes, pause
+  as long as the rifle's own bloom takes to recover, and fire each rifle
+  its own way (E-11 bursts of 4 to 6 beyond 25 m, A280 taps of 1 or 2 and
+  more head aim).
+
+Measured on Mos Eisley, 40-minute cap, the same seeds before (the S2
+build) and after (`out/t13/`; 20 seeds a row, normal over 40):
+
+| | before | after |
+| --- | --- | --- |
+| Normal: wins Empire / Rebels | 45% / 55% | 60% / 40% |
+| Normal: median match | 6.9 min (seeds 1-20) | 4.1 min |
+| Normal: kills per minute | 32.7 | 61.5 |
+| Normal: accuracy Empire / Rebels | 20.1% / 15.8% | 18.0% / 12.8% |
+| Normal: headshot share Empire / Rebels | 6.8% / 14.6% | 8.3% / 17.1% |
+| Normal: first hit to death (median) | 5.05 / 4.88 s | 1.22 / 0.99 s |
+| Normal: reaction (median) | 0.61 s | 0.68 s |
+| Shots fired stopped, easy / normal / hard / elite | 29 / 33 / 34 / 32% | 70 / 88 / 97 / 100% |
+| Empire accuracy, easy / normal / hard / elite | 15.7 / 20.1 / 23.1 / 28.4% | 13.3 / 18.0 / 22.6 / 26.9% |
+| Empire wins, easy / hard / elite | 35 / 55 / 45% | 55 / 85 / 95% |
+| Median match, easy / hard / elite | 7.3 / 5.9 / 5.0 min | 5.2 / 3.5 / 3.3 min |
+
+Matches are shorter, as expected with 3-hit kills; tickets stay at the
+mission's 150 (length comes back with T3's revives and the spawn waves).
+On paper the E-11 hits a torso circle at 40 m with every one of its first
+9 aimed shots (recoil pulled); strafing from the hip at 20 m it hits 1 in
+5, and a counter-strafe gives the standing accuracy back in about 0.05 s.
+
+Left:
+
+- Faction balance on hard and elite: the Empire wins 85% and 95%. With the
+  bots firing both rifles alike the elite Empire still wins 18 of 20 (the
+  E-11 fires 6 shots a second against 5 and blooms less, and the rebel
+  model is about 9% bigger); no fair bot lever closed it. It needs a
+  gunplay decision (the A280's rate or bloom, or the E-11's limb rule).
+  Normal sits at the edge of the 45 to 55% band.
+- About a quarter of the Rebels' kills are a single bolt (the one-shot
+  headshot), 19% even on easy: whether easy bots should be more forgiving
+  is a decision for play-testing.
+- Play-testing by hand: does shot 2 still feel random, does strafing aimed
+  feel right, do fights feel decisive but fair?
+
 ## S3 Playable battle
+
+Starts from the medic (S2.5 T6): rifleman and engineer-medic first, then
+sniper, rocketeer and officer. Grenades come with smoke; positional sound
+and player squad orders move up.
 
 - Classes and weapons from the original data: rifleman, rocketeer, sniper,
   engineer; grenades.

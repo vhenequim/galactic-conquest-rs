@@ -1,5 +1,14 @@
 # Brainstorm: a more tactical Battlefront that keeps sharp gunplay
 
+> **Status (2026-11-04):** T1 "crisp blasters" and T2 "lethal and fair" are
+> built, with the decisions of section 8, and reviewed. The measured results
+> (before and after, every difficulty) are in `docs/roadmap.md`, "S2.5
+> Tactical pass", and the details in `docs/design/s2-bots.md`, sections 13
+> and 13.1. Open: the factions are balanced on easy (Empire 55%), at the
+> band's edge on normal (60% over 40 seeds) and not on hard and elite (85%
+> and 95%), which needs a gunplay decision. T3 (downed and revive) is next. The text below is the proposal
+> as it was written.
+
 *Written after your S2 play-test. Everything here is a proposal, and no code has been changed. Where this document describes our code, the claim was checked against the repo. Numbers marked "estimate" still have to be measured in the headless lab (`battle-lab`). Numbers that come from a lab run not yet written into `docs/` are marked "(unrecorded run)".*
 
 ---

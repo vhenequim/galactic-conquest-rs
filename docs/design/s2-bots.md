@@ -846,6 +846,12 @@ Regression tests:
 4. Duel bands (accuracy, static 25 m / strafing 25 m, +-7 points):
    easy 25% / 12%, normal 45% / 28%, hard 65% / 40%, elite 80% / 50%;
    median reaction within `reaction_mean` +- 0.1 s; monotone across levels.
+   These bands predate T2 (section 13): a duel trial ends at the kill, so
+   with 160 HP riflemen (3 hits) a larger share of its shots fall in the
+   aim's acquisition. Measured after T2 at 25 m against a still target:
+   normal 30.7%, elite 49.6% (before T2: 45.3%, 66.8%); reaction is
+   unchanged. Comparable bands need a fixed window of shots or a target
+   that cannot die.
 
 ## 8. Work split
 
@@ -1086,9 +1092,12 @@ now differs from sections 5 and 7:
 
 - **The weapon (`battle_sim::weapon`, `tuning`).** Shots bunch toward the
   cone's centre; base spread hip 0.45 / ADS 0.02 degrees, first shot x0.8
-  after 0.25 s; bloom recovers between shots (0.12 s, 3 deg/s); moving
-  costs nothing below a quarter of run speed, then up to 3.0 (hip) / 1.2
-  (ADS) degrees at run speed. Riflemen have 160 HP. Each faction's rifle
+  after 0.25 s; bloom recovers between shots (0.12 s, 3 deg/s) as a
+  function of the time since the last shot, so the cone is the same at
+  any tick rate, and a pause recovers it at that rate (it is not wiped);
+  moving costs nothing below a quarter of run speed, then up to 3.0
+  degrees from the hip at run speed and 1.2 aimed at the fastest aimed
+  speed (`ads_move_speed`, 0.6 of run speed). Riflemen have 160 HP. Each faction's rifle
   is a class block over the shared numbers (`SimTuning::classes`, applied
   after the original unit numbers): the E-11 60 damage, head x2, falloff
   from 40 m to x0.8 at 80 m, light bloom and recoil; the A280 75 damage,
@@ -1102,15 +1111,19 @@ now differs from sections 5 and 7:
   not only beyond 12 m: the trigger holds until the bot is under a quarter
   of run speed, or for `stop_wait` (0.08, 0.2, 0.3, 0.4 s) at most. Hard
   and elite bots tap the opposite key (`counter_tap`), the others let go.
-  A stop also stops a bot walking to its objective; the path follower is
-  told (`Follower::hold`) and neither stuck watch counts it.
+  The stop starts once the sights are within four fire gates of the
+  target, so it overlaps the end of the aim as a player's counter-strafe
+  does. A stop also stops a bot walking to its objective; the path
+  follower is told (`Follower::hold`) and neither stuck watch counts it.
 - **Bursts and head aim by rifle (`BotRifleTuning`, the class block's
   `bots`).** Burst lengths within 12 m, 12 to 25 m and beyond 25 m: E-11
-  6-10, 4-8, 4-6; A280 6-10, 3-4, 1-2 (taps). A280 bots aim at the head in
-  half their aimed-down-sights engagements within 60 m (on top of the
-  level's `head_chance` at slow targets) and pause 20% less between
-  bursts: with the E-11's pauses the A280 bots fired a fifth fewer shots
-  and lost three matches in four.
+  6-10, 4-8, 4-6; A280 3-5, 2-3, 1-2 (taps). The pause after a burst is
+  the weapon's own time to recover `burst_discipline` of the bloom
+  (`WeaponState::time_until_bloom`), times the rifle's per-level
+  `pause_scale` (E-11 1.0; A280 0.8, 0.6, 0.5, 0.3 from easy to elite).
+  A280 bots aim at the head in a per-level share of their aimed-down-
+  sights engagements within 80 m (`head_chance_bonus` 0.3, 1.0, 1.0, 1.0;
+  on top of the level's `head_chance` at slow targets).
 - **The lab.** `metrics` counts shots fired stopped (under a quarter of
   run speed) by range band; `battle-lab summary` prints a run as tables;
   `battle-lab gunplay` (`battle_sim::gunplay`) fires bursts at a torso
@@ -1133,3 +1146,64 @@ normal, 1 to 5 on easy and elite):
 The bot tuning was tested over 40 seeds on normal (55% Empire wins).
 Elite Rebels lose four matches in five (5 seeds): elite Empire bots land
 the E-11's 3-hit kills more often than elite A280 bots land headshots.
+
+### 13.1 Review fixes (2026-11-04)
+
+Four reviews (code, gunplay, bots, feel) checked T1 and T2. What changed:
+
+- **Bloom by time.** Recovery was counted per tick: an A280 spray bloomed
+  about a third differently at 60 and 120 Hz, and a 0.25 s pause wiped any
+  spray. `WeaponState::bloom` is now the bloom right after the last shot
+  and `bloom_now` what is left of it; a test fires the same spray and taps
+  at 60, 120 and 240 Hz. The E-11's aimed shot 10 is 0.32 degrees (the
+  design's 0.30; the old code gave 0.23).
+- **Aimed moving penalty.** It is full at the fastest aimed speed, so a
+  full ADS strafe costs 0.69 degrees (was 0.32): E-11 shot 1 at 40 m
+  strafing aimed hits a torso 37% of the time (was 84%), at 20 m 80% (was
+  100%).
+- **E-11 limbs x0.84** (50.4): a torso and two limbs kill. Bots hit limbs
+  about half the time, so with x0.75 most E-11 kills took 4 hits and the
+  A280 killed faster. Hits per kill 4.1 -> 3.7.
+- **The flinch and the suppression sway are in the aim.** `Aim::shake`,
+  set whole by the app each frame, moves the view and the bolts together
+  and spends no recoil (the sway through `look` used to leave the aim 1.4
+  degrees high after a spray).
+- **Near misses at the closest approach**, not at the end of a step (the
+  reported distance no longer depends on the tick rate).
+- **Bots:** the stop starts while the aim closes (median reaction 0.68 s
+  on normal, against 0.82 s in the first T2 build and 0.61 s in S2); the
+  pause between bursts comes from the weapon model; the A280 rules are per
+  level. Waiting for the first-shot base between taps was tried and
+  dropped: the A280 bots fired 13% fewer shots at the same accuracy (a
+  bot's aim error is many times the 0.1 degree it saves).
+- **The lab summary** adds captures per minute, the share of kills by a
+  single bolt and the median reaction.
+
+Measured on Mos Eisley, 40 minutes cap, 20 seeds a row (before: the S2
+build, `out/t13/before`; after: `out/t13/final`):
+
+| | wins Empire | median match | kills / min | accuracy E / R | headshots E / R | K/D Empire | one-bolt kills (Rebels) | shots stopped | captures / min |
+|---|---|---|---|---|---|---|---|---|---|
+| easy, before | 35% | 7.3 min | 25.6 | 15.7 / 12.7% | 7.1 / 15.3% | 0.99 | 0% | 29% | 0.86 |
+| easy, after | 55% | 5.2 min | 48.4 | 13.3 / 11.9% | 9.1 / 11.6% | 1.05 | 19% | 70% | 0.63 |
+| normal 1-20, before | 40% | 6.9 min | 32.7 | 20.1 / 15.8% | 6.8 / 14.6% | 1.01 | 0% | 33% | 0.63 |
+| normal 1-20, after | 50% | 4.1 min | 61.5 | 18.0 / 12.8% | 8.3 / 17.1% | 1.10 | 24% | 88% | 0.53 |
+| normal 21-40, before | 50% | 5.5 min | 32.3 | 20.1 / 15.8% | 6.7 / 14.4% | 1.02 | 0% | 33% | 0.84 |
+| normal 21-40, after | 70% | 4.0 min | 60.2 | 18.3 / 12.6% | 7.7 / 17.0% | 1.11 | 24% | 88% | 0.68 |
+| hard, before | 55% | 5.9 min | 39.8 | 23.1 / 18.0% | 6.8 / 14.9% | 1.17 | 0% | 34% | 0.56 |
+| hard, after | 85% | 3.5 min | 74.5 | 22.6 / 14.9% | 8.0 / 20.3% | 1.23 | 27% | 97% | 0.41 |
+| elite, before | 45% | 5.0 min | 47.2 | 28.4 / 21.4% | 6.4 / 14.3% | 1.04 | 0% | 32% | 0.43 |
+| elite, after | 95% | 3.3 min | 82.3 | 26.9 / 17.6% | 8.0 / 23.2% | 1.17 | 32% | 100% | 0.17 |
+
+**Open: the factions are not balanced on hard and elite.** With the bots
+firing both rifles exactly alike (the E-11's bursts and pauses, no extra
+head aim), the elite Empire wins 18 of 20 with K/D 1.42 and 30.2 against
+23.7% accuracy: the E-11 fires 6 shots a second against 5, blooms less,
+and the rebel is still about 9% bigger from the front (loose clothes). The
+A280's edge, the one-shot headshot, pays only as far as the bots land
+heads; every fair lever tried (more head aim, at longer range, shorter
+pauses, shorter or longer bursts, holding still through the pauses) left
+elite at K/D 1.17 to 1.3. Normal is at the band's edge (60% over 40
+seeds; the first T2 build was 55%), easy inside it. Closing hard and
+elite needs a gunplay decision (for example the A280's rate of fire, its
+bloom, or the E-11's limb rule), not more bot tuning.

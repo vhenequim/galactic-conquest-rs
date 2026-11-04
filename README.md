@@ -216,12 +216,15 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   them or you have them in view, you as the yellow arrow); a chevron over
   every friend within 40 m and the names of those within 25 m you can see;
   health, ammo and the crosshair (its gap is the true cone of fire; red
-  over an enemy, blue over a friend, with the name after a quarter second);
-  hit markers, damage direction arcs and a red vignette when hurt; a hit
-  jolts your view (under a degree, gone in 0.15 s), and bolts passing
-  within 1.5 m of your head suppress you: darker screen edges, a slight
-  sway of the view (real: the crosshair still shows where bolts go) and
-  muffled sound, fading a second after the last one. The end
+  over an enemy, blue over a friend, with the name after a quarter second;
+  aimed down sights, a faint ring shows the cone whenever moving, jumping
+  or bloom open it past the sight's own); hit markers, damage direction
+  arcs and a red vignette when hurt; a hit jolts your aim (under a degree,
+  gone in 0.15 s), and bolts passing within 1.5 m of your head suppress
+  you: darker screen edges, a slight sway of the view and muffled sound
+  (except enemy fire and the whiz of the bolts), fading a second after the
+  last one. The jolt and the sway move your real aim and come back exactly:
+  the crosshair always shows where bolts go. The end
   screen shows the winner and why, both teams' ticket curves and the
   scoreboard (kills, deaths, captures, accuracy; your row reads `You`),
   without the rifle over it.
@@ -257,14 +260,16 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   come from each class's original data; sprint, ADS, spread, recoil and the
   600 m/s bolts are modern choices from the tuning file.
 - Gunplay (`docs/design/tactical-brainstorm.md`, T1 and T2): the first
-  shot goes where you aim, bloom recovers between shots, and moving costs
-  accuracy hard from a quarter of run speed up (stop, or tap the opposite
-  key, then shoot); recoil is a fixed pattern you learn to pull down.
+  shot goes where you aim, bloom recovers between shots (a long spray
+  needs a real pause, not a quick one), and moving costs accuracy hard
+  from a quarter of run speed up, aimed or not (stop, or tap the opposite
+  key, then shoot; an aimed strafe is no longer almost free); recoil is a
+  fixed pattern you learn to pull down.
   Kills are fast: riflemen have 160 HP (the original 400 x 0.4) and
   regenerate from 6 s after the last hit. The factions' rifles differ
   like CS2's M4 and AK: the E-11 (60 damage, 6 shots/s, steady) kills in 3
-  body hits or a headshot and one more, losing a little damage beyond
-  40 m; the A280 (75 damage, 5 shots/s, kicks harder) kills in 3 body hits
+  body hits (a torso and two limbs too) or a headshot and one more, losing
+  a little damage beyond 40 m; the A280 (75 damage, 5 shots/s, kicks harder) kills in 3 body hits
   or one headshot at any range. To keep 56 soldiers fast, rigs
   beyond 40 m cast no shadow, rigs outside the view are not posed, and
   distant rigs are animated less often (drawing only).
@@ -367,9 +372,10 @@ everything (ticket curves, the post timeline, accuracy by range band,
 reaction times, time to kill from the first hit since full health, first
 contact, stuck and path-failure positions, view snaps, and how many shots
 were fired standing still, by range) plus CSV files beside it. `summary`
-prints a run's wins, match length, kills per minute and per team the
-accuracy by range, headshot share, time from the first hit to death and
-shots fired stopped. `gunplay` fires bursts with each team's rifle at a
+prints a run's wins, match length, kills and captures per minute and per
+team the accuracy by range, headshot share, time from the first hit to
+death, the share of kills by a single bolt, the median reaction and shots
+fired stopped. `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the
 hip, strafing, after letting go of the keys, after a counter-strafe) and
 prints the hit chance by shot number.
