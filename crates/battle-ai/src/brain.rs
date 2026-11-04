@@ -1,0 +1,1609 @@
+//! One bot's brain: utility goals with hysteresis over a small action
+//! machine, and the fight layer (target choice, reaction, aim, trigger,
+//! fight movement) on top of any action. Reads only the bot's own
+//! [`Perception`], its team's view and public match state.
+
+use battle_nav::{FollowStatus, Follower, NavMesh, Neighbor, PathRequest, Shortest, SpeedMode, SteerAgent};
+use battle_sim::agents::AgentNote;
+use battle_sim::classes::ClassSpec;
+use battle_sim::events::MatchEvent;
+use battle_sim::rng::SimRng;
+use battle_sim::weapon::{WeaponInput, WeaponState, recoil_kick};
+use battle_sim::{Difficulty, MatchView, PostId, Soldier, SoldierId, SoldierInput, TeamId};
+use glam::{Vec2, Vec3};
+
+use crate::aim::{AimModel, ErrorInputs, aim_point, screen_omega};
+use crate::perception::{Contact, Perception, SightResult, Source};
+use crate::profile::BotProfile;
+use crate::squad::{MemberOrder, SquadOrder};
+use crate::tactics::{Evaluation, ExposureCache, Purpose, Spot, Tactical, evaluate, hides};
+use crate::util::{
+    angle_between, angle_delta, angles_to, flat, flat_dist, in_region, lognormal, post_centre, random_point_in_region,
+    segment_distance, view_right, wish_in_view,
+};
+
+/// Torso radius used for the trigger gate, metres.
+const TORSO_RADIUS: f32 = 0.2;
+/// Hysteresis bonus of the current goal.
+const HYSTERESIS: f32 = 0.15;
+/// Minimum commitment to a goal, seconds (unless damaged).
+const COMMITMENT: f32 = 0.8;
+/// A lost target is tracked (predicted) this long before it is dropped.
+const TRACK_LOST: f32 = 1.5;
+
+/// What a bot is trying to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Goal {
+    Idle,
+    Capture(PostId),
+    Defend(PostId),
+    Engage(SoldierId),
+    TakeCover,
+    Retreat,
+    Reload,
+    Investigate(Vec3),
+    Flank,
+    Suppress(Vec3),
+    Regroup(Vec3),
+}
+
+impl Goal {
+    fn kind(&self) -> u8 {
+        match self {
+            Goal::Idle => 0,
+            Goal::Capture(_) => 1,
+            Goal::Defend(_) => 2,
+            Goal::Engage(_) => 3,
+            Goal::TakeCover => 4,
+            Goal::Retreat => 5,
+            Goal::Reload => 6,
+            Goal::Investigate(_) => 7,
+            Goal::Flank => 8,
+            Goal::Suppress(_) => 9,
+            Goal::Regroup(_) => 10,
+        }
+    }
+
+    /// Same goal for hysteresis (positions may move).
+    fn same(&self, o: &Goal) -> bool {
+        match (self, o) {
+            (Goal::Capture(a), Goal::Capture(b)) | (Goal::Defend(a), Goal::Defend(b)) => a == b,
+            (Goal::Engage(a), Goal::Engage(b)) => a == b,
+            _ => self.kind() == o.kind(),
+        }
+    }
+
+    /// A short name for debug output (`capture cp3`), with the posts' names.
+    pub fn label(&self, posts: &[String]) -> String {
+        let post = |p: &PostId| posts.get(p.index()).cloned().unwrap_or_else(|| "?".to_string());
+        match self {
+            Goal::Idle => "idle".into(),
+            Goal::Capture(p) => format!("capture {}", post(p)),
+            Goal::Defend(p) => format!("defend {}", post(p)),
+            Goal::Engage(t) => format!("engage {}", t.0),
+            Goal::TakeCover => "take cover".into(),
+            Goal::Retreat => "retreat".into(),
+            Goal::Reload => "reload".into(),
+            Goal::Investigate(_) => "investigate".into(),
+            Goal::Flank => "flank".into(),
+            Goal::Suppress(_) => "suppress".into(),
+            Goal::Regroup(_) => "regroup".into(),
+        }
+    }
+}
+
+/// The action machine.
+#[derive(Debug, Clone)]
+pub enum Action {
+    Idle,
+    Goto {
+        follower: Follower,
+        dest: Vec3,
+        sprint: bool,
+    },
+    Hold {
+        until: f32,
+        crouch: bool,
+    },
+    /// Side -1 left, +1 right, 0 over the top.
+    Peek {
+        side: i8,
+        until: f32,
+        pos: Vec3,
+    },
+    Duck {
+        until: f32,
+    },
+    Turn {
+        yaw: f32,
+        until: f32,
+    },
+}
+
+impl Action {
+    pub fn label(&self) -> String {
+        match self {
+            Action::Idle => "idle".into(),
+            Action::Goto { .. } => "goto".into(),
+            Action::Hold { .. } => "hold".into(),
+            Action::Peek { side, .. } => match side {
+                -1 => "peek left".into(),
+                1 => "peek right".into(),
+                _ => "peek over".into(),
+            },
+            Action::Duck { .. } => "duck".into(),
+            Action::Turn { .. } => "turn".into(),
+        }
+    }
+}
+
+/// How a bot is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Match,
+    /// Aim duels: stand and fight, no goals, no movement.
+    Duel,
+}
+
+/// What every brain reads this tick.
+pub struct Ctx<'a, 'v> {
+    pub view: &'a MatchView<'v>,
+    pub nav: &'a NavMesh,
+    pub profile: &'a BotProfile,
+    /// The bot's squad order (from the commander).
+    pub squad_order: SquadOrder,
+    /// The squad's order to this bot.
+    pub order: &'a MemberOrder,
+    /// The squad leader.
+    pub leader: Option<SoldierId>,
+    /// Positions claimed by other bots of the team.
+    pub claims: &'a [(SoldierId, Vec3)],
+    pub mode: Mode,
+    /// Replaces the bot's rifle state (duels without simulated weapons).
+    pub gun: Option<&'a WeaponState>,
+    /// A post changed hands last tick.
+    pub post_event: bool,
+}
+
+/// What the goal and action layers ask of the body this tick.
+#[derive(Debug, Clone, Copy, Default)]
+struct Body {
+    /// World direction to move in (horizontal, length up to 1).
+    dir: Vec3,
+    speed: Option<SpeedMode>,
+    crouch: bool,
+    jump: bool,
+    /// Where to look when not aiming at an enemy.
+    face: Option<Vec3>,
+    reload: bool,
+    ads: bool,
+    /// The fight layer may strafe and crouch.
+    fight_moves: bool,
+}
+
+/// Fight-layer movement state.
+#[derive(Debug, Clone, Copy, Default)]
+struct FightMove {
+    for_target: Option<SoldierId>,
+    sign: f32,
+    reverse_at: f32,
+    crouch: bool,
+    next_jump: f32,
+}
+
+/// Trigger and burst state.
+#[derive(Debug, Clone, Copy, Default)]
+struct Trigger {
+    for_target: Option<SoldierId>,
+    burst_left: u32,
+    in_burst: bool,
+    burst_started: f32,
+    pause_until: f32,
+    ads: bool,
+    head: bool,
+}
+
+/// Stuck detection from progress, alongside the follower's own.
+#[derive(Debug, Clone, Default)]
+struct Stuck {
+    samples: Vec<(f32, Vec3)>,
+    time: f32,
+    stage: u8,
+    side_until: f32,
+    side: f32,
+}
+
+/// Per-goal script state.
+#[derive(Debug, Clone, Default)]
+struct Script {
+    phase: u8,
+    dest: Option<Vec3>,
+    until: f32,
+    since: f32,
+    spot: Option<Spot>,
+    last_eval: f32,
+    peeks: [i8; 2],
+}
+
+/// One bot.
+#[derive(Debug, Clone)]
+pub struct Bot {
+    pub id: SoldierId,
+    pub team: TeamId,
+    pub difficulty: Difficulty,
+    pub squad: Option<usize>,
+    pub perception: Perception,
+    pub aim: AimModel,
+    pub goal: Goal,
+    pub action: Action,
+    pub target: Option<SoldierId>,
+    pub claim: Option<Vec3>,
+    pub notes: Vec<AgentNote>,
+    pub alive: bool,
+    rng: SimRng,
+    aim_rng: SimRng,
+    goal_since: f32,
+    next_think: f32,
+    rethink: bool,
+    blocked: Vec<(u8, f32)>,
+    script: Script,
+    react_until: f32,
+    aiming: bool,
+    reacquire: bool,
+    lost_since: Option<f32>,
+    lost: Option<(SoldierId, f32)>,
+    react_note: Option<(SoldierId, f32)>,
+    trigger: Trigger,
+    fight: FightMove,
+    last_fight: f32,
+    prev_clip: Option<u32>,
+    prev_crouch: bool,
+    stuck: Stuck,
+    cover_roll: Option<(f32, bool)>,
+    last_desired: Vec2,
+    /// Seconds of fighting without a result, decaying out of fights.
+    fight_time: f32,
+    exposure: ExposureCache,
+    /// The tracked aim point's angular velocity: target, rate, last angles.
+    track_rate: Option<(SoldierId, Vec2, Vec2)>,
+}
+
+impl Bot {
+    pub fn new(id: SoldierId, team: TeamId, difficulty: Difficulty, squad: Option<usize>, seed: u64) -> Bot {
+        use battle_sim::rng::tag;
+        let id64 = u64::from(id.0);
+        Bot {
+            id,
+            team,
+            difficulty,
+            squad,
+            perception: Perception::new(SimRng::stream(seed, tag::PERCEPTION, id64)),
+            aim: AimModel::default(),
+            goal: Goal::Idle,
+            action: Action::Idle,
+            target: None,
+            claim: None,
+            notes: Vec::new(),
+            alive: false,
+            rng: SimRng::stream(seed, tag::DECISION, id64),
+            aim_rng: SimRng::stream(seed, tag::AIM, id64),
+            goal_since: 0.0,
+            next_think: 0.0,
+            rethink: true,
+            blocked: Vec::new(),
+            script: Script::default(),
+            react_until: 0.0,
+            aiming: false,
+            reacquire: false,
+            lost_since: None,
+            lost: None,
+            react_note: None,
+            trigger: Trigger::default(),
+            fight: FightMove::default(),
+            last_fight: f32::NEG_INFINITY,
+            prev_clip: None,
+            prev_crouch: false,
+            stuck: Stuck::default(),
+            cover_roll: None,
+            last_desired: Vec2::ZERO,
+            fight_time: 0.0,
+            exposure: ExposureCache::default(),
+            track_rate: None,
+        }
+    }
+
+    /// A random index below `n` from the bot's decision stream (spawn ties).
+    pub fn spawn_pick(&mut self, n: usize) -> usize {
+        self.rng.below(n)
+    }
+
+    /// Still inside the reaction time for the current target.
+    pub fn reacting(&self, now: f32) -> bool {
+        self.target.is_some() && now < self.react_until
+    }
+
+    /// The path being followed, if any.
+    pub fn path(&self) -> Vec<Vec3> {
+        match &self.action {
+            Action::Goto { follower, .. } => follower.path().points.iter().map(|p| p.pos).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn cover(&self) -> Option<Vec3> {
+        self.script.spot.as_ref().map(|s| s.pos)
+    }
+
+    fn reset_life(&mut self, now: f32) {
+        self.perception.clear();
+        self.aim.reset();
+        self.goal = Goal::Idle;
+        self.action = Action::Idle;
+        self.target = None;
+        self.claim = None;
+        self.script = Script::default();
+        self.aiming = false;
+        self.lost_since = None;
+        self.lost = None;
+        self.react_note = None;
+        self.trigger = Trigger::default();
+        self.fight = FightMove::default();
+        self.prev_clip = None;
+        self.prev_crouch = false;
+        self.stuck = Stuck::default();
+        self.cover_roll = None;
+        self.fight_time = 0.0;
+        self.rethink = true;
+        self.goal_since = now;
+        self.next_think = now;
+    }
+
+    /// One tick: perceive, decide, act, aim and shoot.
+    pub fn think(&mut self, ctx: &Ctx<'_, '_>, sight: Option<&[SightResult]>, input: &mut SoldierInput) {
+        let view = ctx.view;
+        let now = view.time();
+        let dt = view.dt();
+        let p = ctx.profile;
+        let tv = view.team(self.team);
+        let Some(me) = tv.get(self.id) else { return };
+        if !me.is_alive() {
+            if self.alive {
+                self.alive = false;
+                self.reset_life(now);
+            }
+            return;
+        }
+        if !self.alive {
+            self.alive = true;
+            self.reset_life(now);
+            // Stagger first decisions.
+            self.next_think = now + p.think_period * (self.id.0 % 8) as f32 / 8.0;
+        }
+        self.perception.update_with(self.id, view, p, sight);
+        let gun = ctx.gun.unwrap_or(&me.gun);
+        let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
+
+        self.observe_shots(me, gun, class, now, p);
+        for _ in 0..self.perception.hits {
+            self.aim.flinch(p, &mut self.aim_rng);
+            self.rethink = true;
+        }
+        let spotted = std::mem::take(&mut self.perception.spotted);
+        for &(t, d) in &spotted {
+            self.notes.push(AgentNote::Spotted { soldier: self.id, target: t, distance: d });
+            self.rethink = true;
+        }
+        self.perception.spotted = spotted;
+        if self.perception.under_fire(now, 0.0) {
+            self.last_fight = now;
+        }
+        if ctx.post_event {
+            self.rethink = true;
+        }
+
+        self.select_target(me, now, p);
+        if self.target.is_some() && self.perception.visible().next().is_some() {
+            self.last_fight = now;
+            self.fight_time += dt;
+        } else {
+            self.fight_time = (self.fight_time - 0.3 * dt).max(0.0);
+        }
+
+        let mut body = Body::default();
+        if ctx.mode == Mode::Duel {
+            self.goal = self.target.map_or(Goal::Idle, Goal::Engage);
+            body.ads = self.trigger.ads;
+        } else {
+            if self.rethink || now >= self.next_think {
+                self.decide(ctx, me, gun, class, now);
+            }
+            self.run_goal(ctx, me, gun, class, now, &mut body);
+            self.run_action(ctx, me, now, dt, &mut body);
+        }
+        self.fight_layer(ctx, me, gun, class, now, dt, body, input);
+    }
+
+    /// Own shots since last tick: recoil compensation, bursts, reaction notes.
+    fn observe_shots(&mut self, me: &Soldier, gun: &WeaponState, class: &ClassSpec, now: f32, p: &BotProfile) {
+        let shots = match self.prev_clip {
+            Some(c) if gun.clip < c => c - gun.clip,
+            _ => 0,
+        };
+        self.prev_clip = Some(gun.clip);
+        if shots == 0 {
+            return;
+        }
+        let r = &class.weapon.recoil;
+        let ads = 1.0 + (r.ads_scale - 1.0) * gun.ads.clamp(0.0, 1.0);
+        let crouch = if me.mover.crouched && me.mover.grounded { r.crouch_scale } else { 1.0 };
+        for k in 0..shots {
+            let index = gun.pattern_index.saturating_sub(shots - k);
+            self.aim.kicked(now, recoil_kick(r, index) * ads * crouch, p);
+        }
+        self.trigger.burst_left = self.trigger.burst_left.saturating_sub(shots);
+        self.last_fight = now;
+        if let Some((t, at)) = self.react_note.take() {
+            self.notes.push(AgentNote::Reacted { soldier: self.id, target: t, seconds: (now - at).max(0.0) });
+        }
+        // The audit: a shot needs a contact the bot has seen, heard or been told of.
+        let known = match self.goal {
+            Goal::Suppress(at) => self.perception.contacts.iter().any(|c| c.predicted(now).distance(at) < 8.0),
+            _ => self.target.is_some_and(|t| self.perception.contact(t).is_some()),
+        };
+        if !known && let Some(t) = self.target {
+            self.notes.push(AgentNote::Omniscience { soldier: self.id, target: t });
+        }
+    }
+
+    /// Picks the enemy to fight among the spotted, visible ones; starts the
+    /// reaction time on a new one.
+    fn select_target(&mut self, me: &Soldier, now: f32, p: &BotProfile) {
+        let eye = me.eye();
+        let best = self
+            .perception
+            .visible()
+            .filter_map(|c| c.soldier.map(|id| (id, c)))
+            .filter(|(id, _)| self.perception.awareness_of(*id) >= 1.0)
+            .map(|(id, c)| {
+                let d = c.pos.distance(eye);
+                let mut s = 1.0 / (1.0 + d / 15.0);
+                if Some(id) == self.target {
+                    s += 0.35;
+                }
+                (id, s)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+            .map(|(id, _)| id);
+        match best {
+            Some(id) if Some(id) != self.target => {
+                let c = *self.perception.contact(id).expect("visible contact");
+                let off = angle_between(me.view_dir(), c.pos - eye);
+                let mut t = lognormal(&mut self.rng, p.reaction_mean, 0.25 * p.reaction_mean);
+                if off < 10.0 {
+                    t *= 0.6;
+                }
+                if now - self.last_fight < 5.0 {
+                    t *= 0.7;
+                }
+                self.reacquire = self.lost.is_some_and(|(l, at)| l == id && now - at < 2.0);
+                if self.reacquire {
+                    t *= 0.5;
+                }
+                self.target = Some(id);
+                self.react_until = now + t;
+                self.aiming = false;
+                self.lost_since = None;
+                self.react_note = Some((id, now));
+                self.rethink = true;
+            }
+            Some(_) => self.lost_since = None,
+            None => {
+                if let Some(t) = self.target {
+                    let since = *self.lost_since.get_or_insert(now);
+                    let gone = self.perception.contact(t).is_none();
+                    if gone || now - since > TRACK_LOST {
+                        self.lost = Some((t, now));
+                        self.target = None;
+                        self.aiming = false;
+                        self.lost_since = None;
+                        self.react_note = None;
+                        self.rethink = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn blocked(&self, g: &Goal, now: f32) -> bool {
+        self.blocked.iter().any(|(k, until)| *k == g.kind() && now < *until)
+    }
+
+    fn block(&mut self, g: Goal, now: f32, secs: f32) {
+        self.blocked.retain(|(k, until)| *k != g.kind() && *until > now);
+        self.blocked.push((g.kind(), now + secs));
+    }
+
+    /// Utility goals with hysteresis and commitment, after the hard gates.
+    fn decide(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, gun: &WeaponState, class: &ClassSpec, now: f32) {
+        let p = ctx.profile;
+        let view = ctx.view;
+        self.rethink = false;
+        self.next_think = now + p.think_period;
+        let eye = me.eye();
+        let h = me.health / me.max_health.max(1.0);
+        let clip = gun.clip as f32 / class.weapon.clip.max(1) as f32;
+        let visible: Vec<Contact> = self.perception.visible().copied().collect();
+        let nearest = visible
+            .iter()
+            .filter_map(|c| c.soldier.map(|id| (id, c.pos.distance(eye))))
+            .filter(|(id, _)| self.perception.awareness_of(*id) >= 1.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let under_fire = self.perception.under_fire(now, 1.5);
+        let damaged = self.perception.damaged_at.is_some_and(|t| now - t < p.think_period.max(0.3));
+
+        // Hard gates.
+        let mut forced = None;
+        if let Some((t, d)) = nearest
+            && d < 8.0
+        {
+            forced = Some(Goal::Engage(t));
+        }
+        if gun.reload.is_some()
+            && !visible.is_empty()
+            && self.script.spot.is_none()
+            && !self.blocked(&Goal::TakeCover, now)
+        {
+            forced = Some(Goal::TakeCover);
+        }
+
+        let mut options: Vec<(Goal, f32)> = Vec::new();
+        // Objective.
+        match ctx.squad_order {
+            SquadOrder::Attack(post) => {
+                let calm = if visible.is_empty() { 0.15 } else { 0.0 };
+                options.push((Goal::Capture(post), 0.45 + calm));
+            }
+            SquadOrder::Defend(post) => {
+                let calm = if visible.is_empty() { 0.15 } else { 0.0 };
+                options.push((Goal::Defend(post), 0.45 + calm));
+            }
+            SquadOrder::None => {
+                // No orders yet: the nearest post the team does not hold.
+                let c = view.conquest();
+                let pick = (0..c.posts.len()).filter(|&i| c.posts[i].owner != Some(self.team)).min_by(|&a, &b| {
+                    post_centre(view.scene(), a)
+                        .distance(me.mover.feet)
+                        .total_cmp(&post_centre(view.scene(), b).distance(me.mover.feet))
+                });
+                if let Some(post) = pick {
+                    options.push((Goal::Capture(PostId(post as u8)), 0.4));
+                }
+            }
+        }
+        options.push((Goal::Idle, 0.05));
+        // Fighting: strong up close or under fire, weaker at range and the
+        // longer a fight goes on without a result (the objective pulls back).
+        if let Some((t, d)) = nearest {
+            let close = (1.0 - (d - 10.0) / 40.0).clamp(0.0, 1.0);
+            let range = if d <= p.max_engage_range + 10.0 { 1.0 } else { 0.3 };
+            let fire = if under_fire { 0.15 } else { 0.0 };
+            let orders = if ctx.squad_order == SquadOrder::None { 0.1 } else { 0.0 };
+            let long = (0.03 * (self.fight_time - 6.0)).clamp(0.0, 0.35);
+            options.push((Goal::Engage(t), (0.35 + 0.35 * close + fire + orders - long) * range));
+        }
+        let threat = self.primary_threat(now, eye);
+        if let Some(_t) = threat {
+            let episode = self.perception.under_fire_at.unwrap_or(f32::NEG_INFINITY);
+            let roll = match self.cover_roll {
+                Some((e, r)) if (e - episode).abs() < 3.0 => r,
+                _ => {
+                    let r = self.rng.chance(p.cover_chance);
+                    self.cover_roll = Some((episode, r));
+                    r
+                }
+            };
+            let exposed = !visible.is_empty() && self.script.spot.is_none();
+            if (under_fire && roll) || matches!(ctx.order, MemberOrder::TakeCover(_)) {
+                let order = if matches!(ctx.order, MemberOrder::TakeCover(_)) { 0.2 } else { 0.0 };
+                options.push((Goal::TakeCover, 0.62 + 0.2 * (1.0 - h) + order));
+            } else if exposed && roll && h < 0.8 {
+                options.push((Goal::TakeCover, 0.55));
+            }
+        }
+        if h < p.retreat_health && self.perception.under_fire(now, 3.0) {
+            options.push((Goal::Retreat, 0.9));
+        }
+        let friends_near = view
+            .team(self.team)
+            .members()
+            .filter(|s| s.is_alive() && s.id != self.id && s.mover.feet.distance(me.mover.feet) < 15.0)
+            .count();
+        if visible.len() >= 3 * (friends_near + 1) {
+            options.push((Goal::Retreat, 0.8));
+        }
+        if clip <= 0.0 {
+            options.push((Goal::Reload, 0.95));
+        } else if clip < 0.3 && visible.is_empty() {
+            options.push((Goal::Reload, 0.6));
+        }
+        if visible.is_empty()
+            && let Some(c) = self
+                .perception
+                .contacts
+                .iter()
+                .filter(|c| !c.visible_now && c.age(now) < 8.0 && c.predicted(now).distance(eye) < 80.0)
+                .max_by(|a, b| (a.confidence - a.age(now) * 0.05).total_cmp(&(b.confidence - b.age(now) * 0.05)))
+        {
+            options.push((Goal::Investigate(c.predicted(now)), 0.35 + 0.25 * c.confidence));
+        }
+        // Squad orders.
+        match ctx.order {
+            MemberOrder::Suppress(at) => {
+                let known =
+                    self.perception.contacts.iter().any(|c| c.age(now) < 4.0 && c.predicted(now).distance(*at) < 6.0);
+                if known && visible.is_empty() {
+                    options.push((Goal::Suppress(*at), 0.72));
+                }
+            }
+            MemberOrder::Flank { contact, .. } => {
+                let known = self.perception.contacts.iter().any(|c| c.predicted(now).distance(*contact) < 12.0);
+                if known {
+                    options.push((Goal::Flank, 0.8));
+                }
+            }
+            MemberOrder::Regroup(at) => options.push((Goal::Regroup(*at), 0.55)),
+            MemberOrder::Advance(_) => {
+                if let SquadOrder::Attack(post) = ctx.squad_order {
+                    options.push((Goal::Capture(post), 0.66));
+                }
+            }
+            _ => {}
+        }
+
+        let choice = forced.unwrap_or_else(|| {
+            let mut best = (Goal::Idle, f32::NEG_INFINITY);
+            for (g, mut s) in options.iter().copied() {
+                if self.blocked(&g, now) {
+                    continue;
+                }
+                if g.same(&self.goal) {
+                    s += HYSTERESIS;
+                }
+                if s > best.1 {
+                    best = (g, s);
+                }
+            }
+            best.0
+        });
+        let committed = now - self.goal_since < COMMITMENT && !damaged && forced.is_none();
+        let still_valid = options.iter().any(|(g, _)| g.same(&self.goal));
+        if committed && still_valid {
+            return;
+        }
+        if !choice.same(&self.goal) {
+            self.set_goal(choice, now);
+        } else {
+            self.goal = choice;
+        }
+    }
+
+    fn set_goal(&mut self, g: Goal, now: f32) {
+        self.goal = g;
+        self.goal_since = now;
+        self.script = Script { since: now, ..Default::default() };
+        self.claim = None;
+        if !matches!(self.action, Action::Idle) {
+            self.action = Action::Idle;
+        }
+    }
+
+    /// The most pressing threat position: the target, else the freshest contact.
+    fn primary_threat(&self, now: f32, eye: Vec3) -> Option<Vec3> {
+        if let Some(c) = self.target.and_then(|t| self.perception.contact(t)) {
+            return Some(c.predicted(now));
+        }
+        self.perception
+            .contacts
+            .iter()
+            .filter(|c| c.age(now) < 6.0)
+            .min_by(|a, b| {
+                let k = |c: &Contact| c.age(now) + c.predicted(now).distance(eye) / 30.0;
+                k(a).total_cmp(&k(b))
+            })
+            .map(|c| c.predicted(now))
+    }
+
+    /// Threat positions for cover and tactical paths, primary first.
+    fn threats(&self, now: f32, eye: Vec3) -> Vec<Vec3> {
+        let mut out: Vec<Vec3> = Vec::new();
+        if let Some(t) = self.primary_threat(now, eye) {
+            out.push(t);
+        }
+        for c in self.perception.contacts.iter().filter(|c| c.age(now) < 8.0) {
+            let q = c.predicted(now);
+            if out.iter().all(|o| o.distance(q) > 3.0) {
+                out.push(q);
+            }
+        }
+        out.truncate(4);
+        out
+    }
+
+    /// Starts walking to `dest`; tactical when threats are known.
+    fn goto(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, dest: Vec3, sprint: bool, now: f32) -> bool {
+        let feet = me.mover.feet;
+        let threats = self.threats(now, me.eye());
+        let req = PathRequest::new(feet, dest);
+        let path = if ctx.profile.exposure_weight > 0.0 && !threats.is_empty() {
+            self.exposure.refresh(now, &threats);
+            let cost =
+                Tactical::new(ctx.view.world(), ctx.nav, &threats, ctx.profile.exposure_weight, &mut self.exposure);
+            ctx.nav.find_path(&req, &cost)
+        } else {
+            ctx.nav.find_path(&req, &Shortest)
+        };
+        match path {
+            Ok(path) => {
+                self.action = Action::Goto { follower: Follower::new(path, 0.6), dest, sprint };
+                self.stuck = Stuck::default();
+                true
+            }
+            Err(_) => {
+                self.notes.push(AgentNote::PathFailed { soldier: self.id, to: dest });
+                self.action = Action::Idle;
+                false
+            }
+        }
+    }
+
+    fn arrived(&self) -> bool {
+        !matches!(self.action, Action::Goto { .. })
+    }
+
+    /// The goal's script: chooses actions.
+    fn run_goal(
+        &mut self,
+        ctx: &Ctx<'_, '_>,
+        me: &Soldier,
+        gun: &WeaponState,
+        class: &ClassSpec,
+        now: f32,
+        body: &mut Body,
+    ) {
+        let view = ctx.view;
+        let p = ctx.profile;
+        let feet = me.mover.feet;
+        let eye = me.eye();
+        let calm = self.perception.visible().next().is_none() && self.perception.contacts.is_empty();
+        match self.goal {
+            Goal::Idle => {
+                if matches!(self.action, Action::Idle) {
+                    self.action = Action::Hold { until: now + 2.0, crouch: false };
+                }
+            }
+            Goal::Capture(post) | Goal::Defend(post) => {
+                let defend = matches!(self.goal, Goal::Defend(_));
+                let pi = post.index();
+                let centre = post_centre(view.scene(), pi);
+                let inside = in_region(view.scene(), pi, feet);
+                let follow = match ctx.order {
+                    MemberOrder::Follow(slot) if !inside && feet.distance(centre) > 35.0 => Some(*slot),
+                    MemberOrder::Advance(dest) => Some(*dest),
+                    _ => None,
+                };
+                if let Some(slot) = follow {
+                    let stale = self.script.dest.is_none_or(|d| d.distance(slot) > 4.0) || now > self.script.until;
+                    if stale || self.arrived() {
+                        if flat_dist(slot, feet) > 2.5 {
+                            self.script.dest = Some(slot);
+                            self.script.until = now + 1.5;
+                            self.goto(ctx, me, slot, calm, now);
+                        } else {
+                            self.action = Action::Hold { until: now + 0.5, crouch: false };
+                        }
+                    }
+                    self.script.phase = 0;
+                } else if !inside && self.script.phase == 0 {
+                    if self.script.dest.is_none() || self.arrived() {
+                        let dest = self.region_spot(ctx, pi, defend, feet).unwrap_or(centre);
+                        self.script.dest = Some(dest);
+                        if !self.goto(ctx, me, dest, calm, now) {
+                            self.block(self.goal, now, 3.0);
+                            self.rethink = true;
+                        }
+                        if flat_dist(dest, feet) < 1.0 {
+                            self.script.phase = 1;
+                        }
+                    }
+                } else {
+                    // Inside (or arrived): hold, then move around a little.
+                    if self.script.phase == 0 {
+                        self.script.phase = 1;
+                        self.action = Action::Idle;
+                    }
+                    if self.arrived() && !matches!(self.action, Action::Hold { .. }) {
+                        let crouch = !calm;
+                        let dur = if defend { self.rng.range(5.0, 10.0) } else { self.rng.range(3.0, 7.0) };
+                        self.action = Action::Hold { until: now + dur, crouch };
+                    }
+                    if let Action::Hold { until, .. } = self.action
+                        && now >= until
+                    {
+                        let dest = self.region_spot(ctx, pi, defend, feet).unwrap_or(centre);
+                        self.script.dest = Some(dest);
+                        self.goto(ctx, me, dest, false, now);
+                    }
+                    if !inside && !defend && self.arrived() {
+                        self.script.phase = 0;
+                        self.script.dest = None;
+                    }
+                }
+                body.face = self.watch_point(view, now, eye, Some(pi));
+                self.claim = self.script.dest;
+            }
+            Goal::Engage(t) => {
+                if let Some(now_target) = self.target
+                    && now_target != t
+                {
+                    self.goal = Goal::Engage(now_target);
+                }
+                if self.target.is_none() {
+                    self.rethink = true;
+                }
+                if !matches!(self.action, Action::Hold { .. }) {
+                    self.action = Action::Hold { until: now + 60.0, crouch: false };
+                }
+                body.fight_moves = true;
+            }
+            Goal::TakeCover | Goal::Retreat => {
+                let retreat = self.goal == Goal::Retreat;
+                let threats = self.threats(now, eye);
+                if threats.is_empty()
+                    && now - self.script.since > 2.0
+                    && (self.goal == Goal::TakeCover || me.health >= 0.9 * me.max_health)
+                {
+                    self.rethink = true;
+                    self.block(self.goal, now, 1.0);
+                    return;
+                }
+                if self.script.phase == 0 {
+                    let friends: Vec<Vec3> = view
+                        .team(self.team)
+                        .members()
+                        .filter(|s| s.is_alive() && s.id != self.id)
+                        .map(|s| s.mover.feet)
+                        .collect();
+                    let claims: Vec<Vec3> =
+                        ctx.claims.iter().filter(|(id, _)| *id != self.id).map(|(_, p)| *p).collect();
+                    let objective = match ctx.squad_order {
+                        SquadOrder::Attack(post) | SquadOrder::Defend(post) => Some(post.index()),
+                        SquadOrder::None => None,
+                    };
+                    let focus = objective.is_some_and(|o| in_region(view.scene(), o, feet));
+                    let ev = Evaluation {
+                        scene: view.scene(),
+                        world: view.world(),
+                        nav: ctx.nav,
+                        me: feet,
+                        threats: &threats,
+                        friends: &friends,
+                        claims: &claims,
+                        objective,
+                        objective_focus: focus,
+                        purpose: if retreat { Purpose::Retreat } else { Purpose::Cover },
+                        radius: if retreat { p.cover_radius.max(20.0) } else { p.cover_radius },
+                        max_candidates: p.cover_candidates as usize,
+                        temperature: p.position_temperature,
+                    };
+                    self.script.last_eval = now;
+                    match (threats.is_empty(), evaluate(&ev, &mut self.rng)) {
+                        (false, Some(spot)) => {
+                            let dest = spot.pos;
+                            self.script.spot = Some(spot);
+                            self.claim = Some(dest);
+                            self.script.phase = 1;
+                            if !self.goto(ctx, me, dest, false, now) {
+                                self.block(self.goal, now, 4.0);
+                                self.rethink = true;
+                            }
+                        }
+                        _ => {
+                            self.block(self.goal, now, 4.0);
+                            self.rethink = true;
+                            return;
+                        }
+                    }
+                }
+                if self.script.phase == 1 && self.arrived() {
+                    self.script.phase = 2;
+                    let until = now + self.rng.range(0.8, 2.5);
+                    self.action = Action::Duck { until };
+                }
+                if self.script.phase == 2 {
+                    let spot = self.script.spot.clone().expect("a spot");
+                    // Flanked: a threat sees the hidden pose.
+                    if let Some(&t) = threats.first()
+                        && now - self.script.last_eval > 3.0
+                        && matches!(self.action, Action::Duck { .. })
+                        && !hides(view.world(), spot.pos, t).0
+                    {
+                        self.script.phase = 0;
+                        self.script.spot = None;
+                        return;
+                    }
+                    if retreat {
+                        self.action = Action::Duck { until: now + 1.0 };
+                        if me.health >= 0.9 * me.max_health || now - self.script.since > 15.0 {
+                            self.block(Goal::Retreat, now, 5.0);
+                            self.rethink = true;
+                        }
+                        body.reload = gun.clip < class.weapon.clip;
+                    } else {
+                        self.cover_cycle(me, gun, class, &spot, threats.first().copied(), now, body);
+                    }
+                }
+                body.face = threats.first().copied();
+            }
+            Goal::Reload => {
+                body.reload = gun.reload.is_none() && gun.clip < class.weapon.clip;
+                if !matches!(self.action, Action::Hold { .. }) {
+                    self.action = Action::Hold { until: now + 4.0, crouch: true };
+                }
+                let full = gun.reload.is_none() && gun.clip as f32 >= 0.3 * class.weapon.clip as f32;
+                if (full && now - self.script.since > 0.3) || now - self.script.since > 4.0 {
+                    self.block(Goal::Reload, now, 1.0);
+                    self.rethink = true;
+                }
+                body.face = self.primary_threat(now, eye);
+            }
+            Goal::Investigate(at) => {
+                if self.script.phase == 0 {
+                    let to = flat(at - feet);
+                    let dest = if to.length() > 4.0 { at - to.normalize() * 3.0 } else { feet };
+                    self.goto(ctx, me, dest, false, now);
+                    self.script.phase = 1;
+                }
+                if self.script.phase == 1 && self.arrived() {
+                    self.script.phase = 2;
+                    self.action = Action::Hold { until: now + 2.0, crouch: false };
+                }
+                if self.script.phase == 2 && matches!(self.action, Action::Hold { until, .. } if now >= until) {
+                    self.block(self.goal, now, 3.0);
+                    self.rethink = true;
+                }
+                body.face = Some(at);
+            }
+            Goal::Flank => {
+                let (route, contact) = match ctx.order {
+                    MemberOrder::Flank { route, contact } => (route.clone(), *contact),
+                    _ => {
+                        self.rethink = true;
+                        return;
+                    }
+                };
+                if self.script.phase == 0 {
+                    // The route minus the contact itself; stop short of it.
+                    let mut points: Vec<Vec3> = route.iter().copied().take(route.len().saturating_sub(1)).collect();
+                    while points.len() > 1 && points[0].distance(feet) < 6.0 {
+                        points.remove(0);
+                    }
+                    let end = points.last().copied().unwrap_or(contact);
+                    let mut path = battle_nav::NavPath::default();
+                    let mut from = feet;
+                    let mut ok = true;
+                    for w in points.iter().copied() {
+                        match ctx.nav.find_path(&PathRequest::new(from, w), &Shortest) {
+                            Ok(seg) => {
+                                let skip = usize::from(!path.points.is_empty());
+                                path.points.extend(seg.points.into_iter().skip(skip));
+                                path.length += seg.length;
+                                from = w;
+                            }
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && !path.points.is_empty() {
+                        self.action = Action::Goto { follower: Follower::new(path, 0.8), dest: end, sprint: true };
+                        self.stuck = Stuck::default();
+                    } else {
+                        self.notes.push(AgentNote::PathFailed { soldier: self.id, to: end });
+                        self.block(Goal::Flank, now, 10.0);
+                        self.rethink = true;
+                    }
+                    self.script.phase = 1;
+                }
+                if self.script.phase == 1 && self.arrived() {
+                    self.block(Goal::Flank, now, 10.0);
+                    self.rethink = true;
+                }
+                body.face = if self.target.is_some() { None } else { Some(contact) };
+            }
+            Goal::Suppress(at) => {
+                if !matches!(self.action, Action::Hold { .. }) {
+                    self.action = Action::Hold { until: now + 6.0, crouch: me.health < me.max_health };
+                }
+                if now - self.script.since > 6.0 || self.target.is_some() {
+                    self.block(self.goal, now, 2.0);
+                    self.rethink = true;
+                }
+                body.face = Some(at);
+            }
+            Goal::Regroup(at) => {
+                if self.script.phase == 0 || self.script.dest.is_none_or(|d| d.distance(at) > 6.0) {
+                    self.script.dest = Some(at);
+                    self.goto(ctx, me, at, calm, now);
+                    self.script.phase = 1;
+                }
+                if self.arrived() || flat_dist(at, feet) < 3.0 {
+                    self.block(self.goal, now, 4.0);
+                    self.rethink = true;
+                }
+            }
+        }
+    }
+
+    /// Duck, peek, fire, duck again: the cover cycle.
+    #[allow(clippy::too_many_arguments)]
+    fn cover_cycle(
+        &mut self,
+        me: &Soldier,
+        gun: &WeaponState,
+        class: &ClassSpec,
+        spot: &Spot,
+        threat: Option<Vec3>,
+        now: f32,
+        body: &mut Body,
+    ) {
+        let low_clip = (gun.clip as f32) < 0.4 * class.weapon.clip as f32;
+        match self.action {
+            Action::Duck { until } => {
+                body.reload = low_clip && gun.reload.is_none();
+                if now >= until && gun.reload.is_none() && threat.is_some() {
+                    // Never the same side three times running.
+                    let sides: &[i8] = if spot.high { &[-1, 1] } else { &[0] };
+                    let mut side = sides[self.rng.below(sides.len())];
+                    if spot.high && self.script.peeks == [side, side] {
+                        side = -side;
+                    }
+                    self.script.peeks = [self.script.peeks[1], side];
+                    let pos = match side {
+                        -1 => spot.peeks.first().copied().unwrap_or(spot.pos),
+                        1 => spot.peeks.get(1).copied().unwrap_or(spot.pos),
+                        _ => spot.pos,
+                    };
+                    let hurt = me.health < 0.5 * me.max_health;
+                    let exposed = self.rng.range(0.6, 1.8) * if hurt { 0.6 } else { 1.0 };
+                    self.action = Action::Peek { side, until: now + exposed, pos };
+                }
+            }
+            Action::Peek { until, .. } => {
+                body.ads = true;
+                if now >= until && !self.trigger.in_burst {
+                    self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) };
+                }
+            }
+            Action::Goto { .. } => {}
+            _ => self.action = Action::Duck { until: now + self.rng.range(0.8, 2.5) },
+        }
+    }
+
+    /// A spot inside (or for Defend, near) a post: a free cover point inside
+    /// the region, else a random standing point inside.
+    fn region_spot(&mut self, ctx: &Ctx<'_, '_>, post: usize, defend: bool, feet: Vec3) -> Option<Vec3> {
+        let view = ctx.view;
+        let scene = view.scene();
+        let centre = post_centre(scene, post);
+        let mut ids = Vec::new();
+        ctx.nav.covers_near(centre, if defend { 25.0 } else { 20.0 }, &mut ids);
+        let claimed = |p: Vec3| ctx.claims.iter().any(|(id, c)| *id != self.id && c.distance(p) < 2.0);
+        let options: Vec<Vec3> = ids
+            .iter()
+            .map(|&i| ctx.nav.cover(i).pos)
+            .filter(|&p| (defend || in_region(scene, post, p)) && !claimed(p))
+            .take(8)
+            .collect();
+        if !options.is_empty() && self.rng.chance(0.7) {
+            return Some(options[self.rng.below(options.len())]);
+        }
+        for _ in 0..3 {
+            if let Some(p) = random_point_in_region(scene, view.world(), post, &mut self.rng)
+                && !claimed(p)
+            {
+                return Some(p);
+            }
+        }
+        let _ = feet;
+        None
+    }
+
+    /// Where to look while holding: a known threat, else toward the enemy.
+    fn watch_point(&self, view: &MatchView<'_>, now: f32, eye: Vec3, post: Option<usize>) -> Option<Vec3> {
+        if let Some(t) = self.primary_threat(now, eye) {
+            return Some(t);
+        }
+        if let Some((h, t)) = self.perception.heard
+            && now - t < 3.0
+        {
+            return Some(h);
+        }
+        let c = view.conquest();
+        let from = post.map_or(eye, |p| post_centre(view.scene(), p));
+        (0..c.posts.len())
+            .filter(|&i| c.posts[i].owner != Some(self.team))
+            .map(|i| post_centre(view.scene(), i))
+            .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from)))
+            .map(|p| p + Vec3::Y * 1.2)
+    }
+
+    /// Runs the current action: movement, stance, path following, stuck recovery.
+    fn run_action(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, now: f32, dt: f32, body: &mut Body) {
+        let feet = me.mover.feet;
+        match &mut self.action {
+            Action::Idle => {}
+            Action::Hold { until, crouch } => {
+                body.crouch |= *crouch;
+                if now >= *until && !matches!(self.goal, Goal::Engage(_)) {
+                    // Holds end by their goal's script; Idle keeps holding.
+                }
+            }
+            Action::Duck { .. } => body.crouch = true,
+            Action::Peek { side, pos, .. } => {
+                let to = flat(*pos - feet);
+                if *side != 0 && to.length() > 0.2 {
+                    body.dir = to.normalize() * (to.length() / 0.6).min(1.0);
+                    body.speed = Some(SpeedMode::Run);
+                }
+            }
+            Action::Turn { yaw, until } => {
+                let d = battle_sim::soldier::view_dir(*yaw, 0.0);
+                body.face = Some(me.eye() + d * 10.0);
+                if now >= *until {
+                    self.action = Action::Idle;
+                }
+            }
+            Action::Goto { follower, dest, sprint } => {
+                let agent = SteerAgent {
+                    feet,
+                    velocity: me.mover.velocity,
+                    radius: 0.35,
+                    grounded: me.mover.grounded,
+                    id: self.id.0,
+                };
+                let near: Vec<Neighbor> = ctx
+                    .view
+                    .team(self.team)
+                    .members()
+                    .filter(|s| s.is_alive() && s.id != self.id && s.mover.feet.distance(feet) < 4.0)
+                    .map(|s| Neighbor {
+                        pos: s.mover.feet,
+                        vel: s.mover.velocity,
+                        radius: 0.35,
+                        id: s.id.0,
+                        moving: flat(s.mover.velocity).length() > 0.5,
+                    })
+                    .collect();
+                let steer = follower.steer(&agent, ctx.nav, &near, dt);
+                let target = follower.target().unwrap_or(*dest);
+                let sprint_ok = *sprint && flat_dist(*dest, feet) > 12.0;
+                body.dir = steer.dir;
+                body.jump |= steer.jump;
+                body.crouch |= steer.crouch;
+                body.speed = Some(match steer.speed {
+                    SpeedMode::Run if sprint_ok => SpeedMode::Sprint,
+                    s => s,
+                });
+                if body.face.is_none() {
+                    body.face = Some(target + Vec3::Y * 1.6);
+                }
+                let dest = *dest;
+                let mut stage = match steer.status {
+                    FollowStatus::Stuck(s) => s,
+                    _ => 0,
+                };
+                match steer.status {
+                    FollowStatus::Arrived => {
+                        self.action = Action::Hold { until: now + 0.5, crouch: false };
+                        self.stuck = Stuck::default();
+                        self.rethink |= matches!(self.goal, Goal::TakeCover | Goal::Retreat);
+                        return;
+                    }
+                    FollowStatus::NeedRepath => {
+                        self.goto(ctx, me, dest, false, now);
+                        return;
+                    }
+                    FollowStatus::Failed => {
+                        self.notes.push(AgentNote::PathFailed { soldier: self.id, to: dest });
+                        self.action = Action::Idle;
+                        self.block(self.goal, now, 3.0);
+                        self.rethink = true;
+                        return;
+                    }
+                    _ => {}
+                }
+                stage = stage.max(self.watch_progress(me, now, dt, body));
+                if stage > self.stuck.stage {
+                    self.stuck.stage = stage;
+                    self.notes.push(AgentNote::Stuck { soldier: self.id, stage, at: feet });
+                    match stage {
+                        1 => {
+                            self.stuck.side = if self.rng.chance(0.5) { 1.0 } else { -1.0 };
+                            self.stuck.side_until = now + 0.5;
+                            body.jump = true;
+                        }
+                        2 => {
+                            self.goto(ctx, me, dest, false, now);
+                            self.stuck.stage = 2;
+                        }
+                        3 => {
+                            self.block(self.goal, now, 10.0);
+                            self.action = Action::Idle;
+                            self.rethink = true;
+                        }
+                        _ => {
+                            // Stage 4 would warp out of everyone's sight; the
+                            // match has no warp, so only the note is left.
+                            let _hidden = crate::perception::hidden_from_witnesses(ctx.view, self.team, &[feet, dest]);
+                            self.action = Action::Idle;
+                            self.block(self.goal, now, 10.0);
+                            self.rethink = true;
+                        }
+                    }
+                }
+                if now < self.stuck.side_until {
+                    let side = Vec3::new(-body.dir.z, 0.0, body.dir.x) * self.stuck.side;
+                    body.dir = (body.dir * 0.3 + side).normalize_or_zero();
+                }
+            }
+        }
+    }
+
+    /// Progress along the path under 30% of the commanded speed over about
+    /// a second raises stuck stages at 0.75, 2, 5 and 12 s.
+    fn watch_progress(&mut self, me: &Soldier, now: f32, dt: f32, body: &Body) -> u8 {
+        if body.dir.length() < 0.1 || !me.mover.grounded && me.mover.air_time < 1.0 {
+            return 0;
+        }
+        let s = &mut self.stuck;
+        if s.samples.last().is_none_or(|(t, _)| now - t >= 0.25) {
+            s.samples.push((now, me.mover.feet));
+            if s.samples.len() > 5 {
+                s.samples.remove(0);
+            }
+        }
+        let (t0, p0) = s.samples[0];
+        let span = now - t0;
+        if span >= 0.75 {
+            let speed = flat_dist(me.mover.feet, p0) / span;
+            if speed < 0.3 * 5.0 {
+                s.time += dt;
+            } else {
+                s.time = (s.time - 2.0 * dt).max(0.0);
+                if s.time == 0.0 {
+                    s.stage = 0;
+                }
+            }
+        }
+        match s.time {
+            t if t >= 12.0 => 4,
+            t if t >= 5.0 => 3,
+            t if t >= 2.0 => 2,
+            t if t >= 0.75 => 1,
+            _ => 0,
+        }
+    }
+
+    /// Aim, trigger and fight movement, then the input.
+    #[allow(clippy::too_many_arguments)]
+    fn fight_layer(
+        &mut self,
+        ctx: &Ctx<'_, '_>,
+        me: &Soldier,
+        gun: &WeaponState,
+        class: &ClassSpec,
+        now: f32,
+        dt: f32,
+        mut body: Body,
+        input: &mut SoldierInput,
+    ) {
+        let p = ctx.profile;
+        let eye = me.eye();
+        let view_angles = Vec2::new(me.aim.view_yaw(), me.aim.view_pitch());
+        let mut fire = false;
+        let mut desired = None;
+        let mut gain = 1.0;
+        let mut pursuit = Vec2::ZERO;
+        let target = self.target.and_then(|t| self.perception.contact(t).copied().map(|c| (t, c)));
+        let mut engaged = None;
+        if let Some((t, c)) = target {
+            if now >= self.react_until {
+                // The percept as seen (perception_lag old) while visible; the
+                // lead below covers the lag. Lost targets are extrapolated.
+                let seen_pos = if c.visible_now { c.pos } else { c.predicted(now) };
+                let d = seen_pos.distance(eye);
+                if self.trigger.for_target != Some(t) {
+                    let slow = flat(c.vel).length() < 2.0;
+                    self.trigger = Trigger {
+                        for_target: Some(t),
+                        ads: d > p.ads_min_range && self.rng.chance(p.ads_chance),
+                        head: d < 30.0 && slow && self.rng.chance(p.head_chance),
+                        ..Default::default()
+                    };
+                }
+                if !self.aiming {
+                    self.aiming = true;
+                    if self.reacquire {
+                        self.aim.reacquire();
+                    } else {
+                        let omega = screen_omega(eye, me.mover.velocity, c.pos, c.vel);
+                        let turn = angle_between(me.view_dir(), c.pos - eye);
+                        self.aim.acquire(p, omega, turn, &mut self.aim_rng);
+                    }
+                }
+                let zone = if !c.visible_now || c.visible >= 1.0 {
+                    if self.trigger.head { c.head } else { c.pos }
+                } else {
+                    c.aim_point
+                };
+                let shift = zone - c.pos;
+                let bolt_speed = class.bolt.speed;
+                let point = aim_point(seen_pos + shift, c.vel, eye, p.perception_lag, bolt_speed, p.lead);
+                let omega = screen_omega(eye, Vec3::ZERO, c.pos, c.vel).length();
+                let inputs = ErrorInputs {
+                    target_omega: omega,
+                    self_speed: flat(me.mover.velocity).length() / class.movement.run_speed.max(0.1),
+                    view_omega: self.aim.view_omega(),
+                    suppression: self.perception.suppression,
+                };
+                self.aim.track(p, &inputs, dt, &mut self.aim_rng);
+                let want = self.aim.desired(eye, point);
+                desired = Some(want);
+                pursuit = self.pursuit(t, angles_to(eye, point), dt);
+                engaged = Some((t, c, d, point, want));
+            }
+        } else if let Goal::Suppress(at) = self.goal {
+            // Bursts at the last known position.
+            let point = self
+                .perception
+                .contacts
+                .iter()
+                .filter(|c| c.predicted(now).distance(at) < 8.0)
+                .map(|c| c.predicted(now))
+                .next()
+                .unwrap_or(at);
+            let inputs = ErrorInputs {
+                target_omega: 0.0,
+                self_speed: flat(me.mover.velocity).length() / class.movement.run_speed.max(0.1),
+                view_omega: self.aim.view_omega(),
+                suppression: self.perception.suppression,
+            };
+            if self.aim.tau == 0.0 || self.trigger.for_target.is_some() {
+                self.trigger = Trigger::default();
+                self.aim.acquire(p, Vec2::ZERO, angle_between(me.view_dir(), point - eye), &mut self.aim_rng);
+            }
+            self.aim.track(p, &inputs, dt, &mut self.aim_rng);
+            let want = self.aim.desired(eye, point);
+            desired = Some(want);
+            let err = angle_delta(want, view_angles).length();
+            let d = point.distance(eye);
+            let gate = 2.0 * (TORSO_RADIUS / d.max(1.0)).atan().to_degrees() * p.fire_gate + 1.0;
+            if self.trigger.in_burst {
+                fire = now - self.trigger.burst_started < 1.5;
+                if !fire {
+                    self.trigger.in_burst = false;
+                    self.trigger.pause_until = now + self.rng.range(0.6, 1.4);
+                }
+            } else if now >= self.trigger.pause_until && err < gate && d < p.max_engage_range {
+                self.trigger.in_burst = true;
+                self.trigger.burst_started = now;
+                fire = true;
+            }
+            if fire && self.blocked_by_friend(ctx, me, eye, point) {
+                fire = false;
+            }
+        } else {
+            self.aim.idle(dt);
+            self.aiming = false;
+        }
+
+        if engaged.is_none() {
+            self.track_rate = None;
+        }
+        if let Some((t, c, d, point, want)) = engaged {
+            let r_torso = (TORSO_RADIUS / d.max(0.5)).atan().to_degrees();
+            let gate = p.fire_gate * r_torso + 0.3;
+            let err = angle_delta(want, view_angles).length();
+            let seen = c.visible_now && c.source == Source::Seen;
+            let in_range = d <= p.max_engage_range;
+            let wants_ads = self.trigger.ads && !matches!(body.speed, Some(SpeedMode::Sprint));
+            body.ads |= wants_ads;
+            // Fires once the sights are half up.
+            let ads_ready = !wants_ads || gun.ads >= 0.5;
+            let winput = WeaponInput {
+                speed_frac: flat(me.mover.velocity).length() / class.movement.run_speed.max(0.1),
+                airborne: !me.mover.grounded,
+                crouched: me.mover.crouched,
+                ..Default::default()
+            };
+            if self.trigger.in_burst {
+                let spread = gun.spread(&winput, &class.weapon);
+                let early = self.difficulty == Difficulty::Elite && spread > 1.5 * r_torso && gun.since_shot < 0.3;
+                let lost = !seen || err > 2.5 * gate.max(1.0);
+                if self.trigger.burst_left == 0 || early || lost || gun.clip == 0 {
+                    self.trigger.in_burst = false;
+                    let s = &class.weapon.spread;
+                    self.trigger.pause_until =
+                        now + s.bloom_recover_delay + p.burst_discipline * gun.bloom / s.bloom_recover_rate.max(0.1);
+                } else {
+                    fire = true;
+                }
+            } else if seen && in_range && now >= self.trigger.pause_until && err < gate && ads_ready && gun.clip > 0 {
+                let n = match d {
+                    d if d < 12.0 => 8 + self.rng.below(9),
+                    d if d < 30.0 => 4 + self.rng.below(5),
+                    d if d < 60.0 => 2 + self.rng.below(4),
+                    _ => 1 + self.rng.below(3),
+                };
+                self.trigger.burst_left = n as u32;
+                self.trigger.in_burst = true;
+                self.trigger.burst_started = now;
+                fire = true;
+            }
+            if fire && self.blocked_by_friend(ctx, me, eye, point) {
+                fire = false;
+                self.trigger.in_burst = false;
+            }
+            if body.fight_moves || ctx.mode == Mode::Duel {
+                self.fight_moves(ctx, me, t, d, fire, now, &mut body);
+            }
+        }
+
+        if desired.is_none() {
+            gain = 0.6;
+            desired = body.face.map(|f| {
+                let a = angles_to(eye, f);
+                Vec2::new(a.x, a.y.clamp(-35.0, 35.0))
+            });
+        }
+        let want = desired.unwrap_or(view_angles);
+        self.last_desired = want;
+        let look = self.aim.drive(p, view_angles, want, pursuit, gain, now, dt);
+        let yaw_next = view_angles.x - look.x;
+
+        // The input.
+        let mut wish = Vec2::ZERO;
+        if body.dir.length() > 1e-3 {
+            wish = wish_in_view(body.dir, yaw_next);
+            let m = body.dir.length().min(1.0);
+            wish = wish.normalize_or_zero() * m;
+        }
+        let speed = body.speed.unwrap_or(SpeedMode::Run);
+        let sprint = speed == SpeedMode::Sprint && !fire && !body.ads && wish.y > 0.5;
+        let crouch = body.crouch || speed == SpeedMode::CrouchWalk;
+        // Over the default, so fields the simulation adds stay default.
+        #[allow(clippy::needless_update)]
+        let out = SoldierInput {
+            wish,
+            look,
+            jump_pressed: body.jump,
+            jump_held: body.jump,
+            crouch,
+            crouch_pressed: crouch && !self.prev_crouch,
+            sprint,
+            walk: speed == SpeedMode::Walk,
+            fire,
+            ads: body.ads && !sprint,
+            reload_pressed: body.reload && !fire,
+            ..Default::default()
+        };
+        *input = out;
+        self.prev_crouch = crouch;
+    }
+
+    /// The aim point's angular velocity (yaw, pitch deg/s), smoothed.
+    fn pursuit(&mut self, target: SoldierId, angles: Vec2, dt: f32) -> Vec2 {
+        let (rate, prev) = match self.track_rate {
+            Some((t, rate, prev)) if t == target => {
+                let raw = angle_delta(angles, prev) / dt.max(1e-4);
+                let alpha = 1.0 - (-dt / 0.05f32).exp();
+                (rate + (raw - rate) * alpha, angles)
+            }
+            _ => (Vec2::ZERO, angles),
+        };
+        self.track_rate = Some((target, rate, prev));
+        rate
+    }
+
+    /// Strafing, crouching and jumping in a fight.
+    #[allow(clippy::too_many_arguments)]
+    fn fight_moves(
+        &mut self,
+        ctx: &Ctx<'_, '_>,
+        me: &Soldier,
+        t: SoldierId,
+        d: f32,
+        firing: bool,
+        now: f32,
+        body: &mut Body,
+    ) {
+        let p = ctx.profile;
+        if ctx.mode == Mode::Duel {
+            return;
+        }
+        let feet = me.mover.feet;
+        if self.fight.for_target != Some(t) {
+            let in_cover = self.script.spot.is_some();
+            self.fight = FightMove {
+                for_target: Some(t),
+                sign: if self.rng.chance(0.5) { 1.0 } else { -1.0 },
+                reverse_at: now + self.rng.range(0.4, 1.2),
+                crouch: d > 20.0 && !in_cover && self.rng.chance(p.crouch_chance),
+                next_jump: now + self.rng.range(0.5, 1.5),
+            };
+        }
+        if self.fight.crouch && d > 20.0 {
+            body.crouch = true;
+            return;
+        }
+        if p.counter_strafe && firing && d > 20.0 {
+            return;
+        }
+        if now >= self.fight.reverse_at {
+            self.fight.sign = -self.fight.sign;
+            self.fight.reverse_at = now + self.rng.range(0.4, 1.2);
+        }
+        let right = view_right(me.aim.view_yaw());
+        let mut dir = right * self.fight.sign;
+        let objective = match self.goal {
+            Goal::Capture(p) | Goal::Defend(p) => Some(p.index()),
+            _ => match ctx.squad_order {
+                SquadOrder::Attack(p) | SquadOrder::Defend(p) => Some(p.index()),
+                SquadOrder::None => None,
+            },
+        };
+        let ok = |dir: Vec3| {
+            let ahead = feet + dir * 1.5;
+            ctx.nav.walkable_line(feet, ahead)
+                && objective
+                    .is_none_or(|o| !in_region(ctx.view.scene(), o, feet) || in_region(ctx.view.scene(), o, ahead))
+        };
+        if !ok(dir) {
+            self.fight.sign = -self.fight.sign;
+            dir = -dir;
+            if !ok(dir) {
+                return;
+            }
+        }
+        body.dir = dir;
+        body.speed = Some(SpeedMode::Run);
+        let hurt = me.health < 0.5 * me.max_health;
+        if p.combat_jump && hurt && d < 12.0 && now >= self.fight.next_jump {
+            body.jump = true;
+            self.fight.next_jump = now + self.rng.range(1.0, 2.5);
+        }
+    }
+
+    /// True when the line of fire passes within 0.5 m of a friend.
+    fn blocked_by_friend(&self, ctx: &Ctx<'_, '_>, me: &Soldier, eye: Vec3, point: Vec3) -> bool {
+        let d = eye.distance(point);
+        ctx.view.team(self.team).members().any(|s| {
+            s.id != me.id
+                && s.is_alive()
+                && s.mover.feet.distance(eye) < d + 2.0
+                && segment_distance(eye, point, s.mover.feet + Vec3::Y * 0.3, s.mover.feet + Vec3::Y * 1.6) < 0.5 + 0.4
+        })
+    }
+
+    /// The desired view of the last tick (debug).
+    pub fn desired_view(&self) -> Vec2 {
+        self.last_desired
+    }
+}
+
+/// True when any post changed hands in the view's last tick.
+pub fn post_changed(view: &MatchView<'_>) -> bool {
+    view.public_events().any(|e| matches!(e, MatchEvent::PostCaptured { .. } | MatchEvent::PostNeutralized { .. }))
+}

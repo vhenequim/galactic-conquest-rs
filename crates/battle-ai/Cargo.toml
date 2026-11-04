@@ -14,3 +14,6 @@ rayon.workspace = true
 battle-scene.workspace = true
 battle-sim.workspace = true
 battle-nav.workspace = true
+
+[dev-dependencies]
+swbf-assets.workspace = true

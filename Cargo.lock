@@ -480,6 +480,7 @@ dependencies = [
  "rayon",
  "ron 0.11.0",
  "serde",
+ "swbf-assets",
  "thiserror 2.0.21",
 ]
 
