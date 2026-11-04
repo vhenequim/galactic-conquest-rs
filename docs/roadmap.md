@@ -27,7 +27,7 @@ the GCW stays as a second era behind a flag. See "Clone Wars" below and
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Playable 2026-11-04; tuning in play-tests |
-| S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; bots that react to fire; downed and revive; lean; careful bot movement (T1, T2, R1, T3 to T5; T6 to T8 alongside S3) | 7 to 10 weeks | T1 and T2 built 2026-11-04; R1 designed |
+| S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; bots that react to fire; downed and revive; lean; careful bot movement (T1, T2, R1, T3 to T5; T6 to T8 alongside S3) | 7 to 10 weeks | T1 and T2 built 2026-11-04; R1a built 2026-11-04 |
 | CW Clone Wars | Republic clones against CIS droids by default: B1 and B2 droids, asymmetric rifles, revive against repair, droid doctrine; GCW behind `--era gcw` (CW1a, CW1b, CW2a, CW2b, interleaved with S2.5) | 6 to 7 weeks | Decided 2026-11-04; spec written |
 | S3 Playable battle | Starts from the medic (T6): rifleman and engineer-medic, then sniper, rocketeer and officer; animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
@@ -242,7 +242,7 @@ and the E-5, and the CW steps sit between the T steps below.
 | --- | --- | --- |
 | T1 Crisp blasters | Centre-weighted cone, reliable first shot, bloom that recovers between shots, stop to shoot, sight kick that matches the recoil, bot bursts and pauses | Built 2026-11-04 |
 | T2 Lethal and fair | 160 HP riflemen, each faction's rifle in tuning, equal hitboxes, hit flinch, suppression on the player, A280 head aim | Built 2026-11-04 |
-| R1 Reactive bots | Bots move to cover at the first hit instead of standing to trade shots, allies react to a friend being hit or killed, faster callouts, peeks, investigate and push, visible callouts and flinches (`docs/design/reactive-bots.md`) | Designed 2026-11-04 |
+| R1 Reactive bots | Bots move to cover at the first hit instead of standing to trade shots, allies react to a friend being hit or killed, faster callouts, peeks, investigate and push, visible callouts and flinches (`docs/design/reactive-bots.md`) | R1a built 2026-11-04 (measured in `docs/design/s2-bots.md` section 14); R1b (push, friends' fire, radio line, slides) open |
 | CW1a Droid models | In parallel with R1, in its own worktree: droid skeletons and animation banks, the hitbox fit, the B1 loaded as an extra class, the three Clone Wars class blocks, hits-to-kill tests | Decided 2026-11-04 |
 | CW1b Republic against CIS | After R1 is committed: one class per soldier, 24 clones against 30 droids, droid deaths and wrecks, Clone Wars becomes the default era, lab runs from both post sets | |
 | T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death; per era: clones downed, droids destroyed, spawn waves 12 s and 15 s | |
