@@ -1,5 +1,6 @@
 //! [`test_arena`]: a small synthetic map for tests and tools that run
-//! without the install.
+//! without the install, and [`test_arena_cw`], the same map with the
+//! Clone Wars sides.
 
 use std::collections::BTreeMap;
 
@@ -151,6 +152,47 @@ pub fn test_arena() -> BattleScene {
     crate::load::settle(&mut scene);
     crate::load::compute_bounds(&mut scene);
     scene
+}
+
+/// [`test_arena`] with the Clone Wars sides, as `tat2c_con` loads them
+/// with `cis_inf_marine` as an extra class: team 1 `rep` with
+/// `rep_inf_ep3_rifleman` (the clone, DC-15A: 5 shots/s, 75 damage, blue
+/// bolts) and team 2 `cis` with `cis_inf_rifleman` (the B2: wrist blaster,
+/// 4 shots/s, 90 damage, skeleton `sbdroid`), plus the unit
+/// `cis_inf_marine` (the B1: E-5, 5 shots/s, 75 damage, skeleton
+/// `bdroid`), which the team's class list does not name. Every soldier
+/// has the retail 400 HP and 7 m/s. Its mission name is
+/// `test_arena_cw`; the geometry, posts and graph are the GCW arena's.
+pub fn test_arena_cw() -> BattleScene {
+    let mut scene = test_arena();
+    scene.mission = "test_arena_cw".into();
+    scene.teams = vec![team(1, "rep", "rep_inf_ep3_rifleman"), team(2, "cis", "cis_inf_rifleman")];
+    let blue = Some([92, 136, 250, 100]);
+    let red = Some([253, 43, 43, 100]);
+    let dc15a = coloured(rifle("rep_weap_inf_rifle", 0.2, 75.0), "com_sfx_laser_blue", blue);
+    let e5 = coloured(rifle("cis_weap_inf_rifle", 0.2, 75.0), "com_sfx_laser_red", red);
+    let mut wrist = coloured(rifle("cis_weap_inf_wrist_blaster", 0.25, 90.0), "com_sfx_laser_red", red);
+    wrist.label = "cannon".into();
+    let droid = |class: &str, team: i32, gun: WeaponStats, skeleton: &str| {
+        let mut u = unit(class, team, gun);
+        u.soldier.skeleton = Some(skeleton.into());
+        u
+    };
+    scene.units = BTreeMap::from([
+        ("rep_inf_ep3_rifleman".to_owned(), unit("rep_inf_ep3_rifleman", 1, dc15a)),
+        ("cis_inf_rifleman".to_owned(), droid("cis_inf_rifleman", 2, wrist, "sbdroid")),
+        ("cis_inf_marine".to_owned(), droid("cis_inf_marine", 2, e5, "bdroid")),
+    ]);
+    scene
+}
+
+/// A gun whose bolts have a texture and a glow colour.
+fn coloured(mut gun: WeaponStats, texture: &str, color: Option<[u8; 4]>) -> WeaponStats {
+    if let Some(o) = &mut gun.ordnance {
+        o.laser_texture = Some(texture.into());
+        o.laser_color = color;
+    }
+    gun
 }
 
 /// The ramp: a 0.2 m thick slab rising 2 m over 7.5 m along -Z, from the
@@ -533,6 +575,35 @@ mod tests {
         assert!(s.bounds.is_finite());
         assert_eq!(s.nav.neighbours(1).count(), 4);
         assert_eq!(s.nav.nearest_hub([19.0, 0.0, 9.0]), Some(2));
+    }
+
+    #[test]
+    fn the_clone_wars_arena_is_the_same_map_with_rep_and_cis() {
+        let (gcw, cw) = (test_arena(), test_arena_cw());
+        assert_eq!(cw.mission, "test_arena_cw");
+        assert_eq!(cw.colliders.len(), gcw.colliders.len());
+        assert_eq!(cw.command_posts.len(), gcw.command_posts.len());
+        assert_eq!(cw.nav.hubs.len(), gcw.nav.hubs.len());
+        let sides: Vec<_> = cw.teams.iter().map(|t| t.side.clone().unwrap()).collect();
+        assert_eq!(sides, ["rep", "cis"]);
+        // The B1 is a unit of team 2 that the class list does not name.
+        assert_eq!(cw.team(2).unwrap().classes.len(), 1);
+        assert_eq!(cw.units_of_team(2).count(), 1);
+        assert_eq!(cw.units.values().filter(|u| u.team == 2).count(), 2);
+        let b1 = cw.unit("cis_inf_marine").unwrap();
+        assert_eq!(b1.soldier.skeleton.as_deref(), Some("bdroid"));
+        let b2 = cw.unit("cis_inf_rifleman").unwrap();
+        assert_eq!(b2.primary().unwrap().damage_per_hit(), 90.0);
+        assert!((b2.primary().unwrap().fire_rate - 4.0).abs() < 1e-4);
+        // Bolts by ordnance: blue for the Republic, red for the CIS.
+        let clone = cw.unit("rep_inf_ep3_rifleman").unwrap();
+        assert_eq!(clone.bolt_look().unwrap().texture.as_deref(), Some("com_sfx_laser_blue"));
+        assert_eq!(b1.bolt_look().unwrap().color, Some([253, 43, 43, 100]));
+        assert_eq!(b2.bolt_look().unwrap().color, Some([253, 43, 43, 100]));
+        // The GCW arena keeps its teams, units and colourless bolts.
+        assert_eq!(gcw.mission, "test_arena");
+        assert_eq!(gcw.teams[0].side.as_deref(), Some("imp"));
+        assert!(gcw.unit("imp_inf_rifleman").unwrap().bolt_look().unwrap().color.is_none());
     }
 
     #[test]

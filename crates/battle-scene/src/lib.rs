@@ -66,10 +66,12 @@ pub mod geom;
 mod load;
 mod units;
 
-pub use arena::test_arena;
+pub use arena::{test_arena, test_arena_cw};
 pub use check::CheckReport;
 pub use geom::Aabb;
-pub use units::{ConquestRules, ExplosionStats, OrdnanceStats, SoldierStats, Team, TeamClass, UnitData, WeaponStats};
+pub use units::{
+    BoltLook, ConquestRules, ExplosionStats, OrdnanceStats, SoldierStats, Team, TeamClass, UnitData, WeaponStats,
+};
 
 /// Errors from loading a battle. Bad data in a single asset is a warning in
 /// [`BattleScene::warnings`]; only problems that leave no usable map are errors.
@@ -755,10 +757,30 @@ pub fn load_battle(lvl_dir: &Path, mission: &str) -> Result<BattleScene> {
 
 /// [`load_battle`] with options.
 pub fn load_battle_with(lvl_dir: &Path, mission: &str, options: &LoadOptions) -> Result<BattleScene> {
+    load_battle_with_classes(lvl_dir, mission, options, &[])
+}
+
+/// [`load_battle_with`] plus soldier classes the mission does not add
+/// (`cis_inf_marine`, the B1 with the E-5, on `tat2c_con`). Each class is
+/// read from its side's file (`side/cis.lvl` for `cis_*`), which the
+/// mission must load, and lands in [`BattleScene::units`] for the team of
+/// that side; the teams' own class lists stay the mission's. A class that
+/// cannot be placed is a warning. With no classes this is
+/// [`load_battle_with`].
+///
+/// The extra classes are an argument rather than a [`LoadOptions`] field
+/// so that the options keep their two-field literals in the crates that
+/// build them.
+pub fn load_battle_with_classes(
+    lvl_dir: &Path,
+    mission: &str,
+    options: &LoadOptions,
+    extra_classes: &[&str],
+) -> Result<BattleScene> {
     let start = std::time::Instant::now();
     let setup = gc_data::mission::load_mission(lvl_dir, mission)?;
     let mission_time = start.elapsed();
-    let mut scene = load::load(lvl_dir, &setup, options)?;
+    let mut scene = load::load(lvl_dir, &setup, options, extra_classes)?;
     scene.timings.mission = mission_time;
     scene.timings.total = start.elapsed();
     Ok(scene)
@@ -771,7 +793,7 @@ pub fn load_battle_from_setup(
     options: &LoadOptions,
 ) -> Result<BattleScene> {
     let start = std::time::Instant::now();
-    let mut scene = load::load(lvl_dir, setup, options)?;
+    let mut scene = load::load(lvl_dir, setup, options, &[])?;
     scene.timings.total = start.elapsed();
     Ok(scene)
 }

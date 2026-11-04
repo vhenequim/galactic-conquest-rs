@@ -95,6 +95,35 @@ impl UnitData {
     pub fn primary(&self) -> Option<&WeaponStats> {
         self.weapons.iter().find(|w| w.channel == 0)
     }
+
+    /// How the main gun's bolts look, from its ordnance, if it has any.
+    pub fn bolt_look(&self) -> Option<BoltLook> {
+        let o = self.primary()?.ordnance.as_ref()?;
+        Some(BoltLook {
+            ordnance: o.class.clone(),
+            texture: o.laser_texture.clone(),
+            color: o.laser_color.or(o.light_color),
+            length: o.laser_length,
+            width: o.laser_width,
+        })
+    }
+}
+
+/// How a gun's bolts look (`LaserTexture`, `LaserGlowColor`,
+/// `LaserLength`, `LaserWidth` of its ordnance), for colouring bolts by
+/// the shooter's ordnance (the Clone Wars era: Republic blue, CIS red)
+/// rather than by team.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoltLook {
+    /// The ordnance class (`rep_weap_inf_rifle_ord`).
+    pub ordnance: String,
+    /// `com_sfx_laser_blue`, ...
+    pub texture: Option<String>,
+    /// `LaserGlowColor`, or the bolt's `LightColor` when it sets none
+    /// (RGBA, 0 to 255).
+    pub color: Option<[u8; 4]>,
+    pub length: Option<f32>,
+    pub width: Option<f32>,
 }
 
 /// A soldier class's numbers.
