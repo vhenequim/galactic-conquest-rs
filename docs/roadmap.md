@@ -31,8 +31,8 @@ the GCW stays as a second era behind a flag. See "Clone Wars" below and
 | CW Clone Wars | Republic clones against CIS droids by default: B1 and B2 droids, asymmetric rifles, revive against repair, droid doctrine; GCW behind `--era gcw` (CW1a, CW1b, CW2a, CW2b, interleaved with S2.5) | 6 to 7 weeks | Decided 2026-11-04; spec written |
 | S3 Playable battle | Starts from the medic (T6): rifleman and engineer-medic, then sniper, rocketeer and officer; animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
-| S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
-| S5 Vehicles and space | Ground vehicles, then space battles | 2 to 4 months | |
+| S4 More maps | Every GC ground map, one at a time, starting with Geonosis (`geo1c_con`) | 4 to 8 weeks | |
+| S5 Vehicles and space | Ground vehicles (starting on Geonosis), then space battles | 2 to 4 months | |
 | M4 HD textures | Upscaled textures from the export manifest | 1 to 2 weeks | |
 | M5 Polish | Localized text, music, settings, packaged build | 2 to 4 weeks | |
 
@@ -359,10 +359,50 @@ Order, against the work in flight:
 | CW2b Droid doctrine | After CW2a | about 2 weeks |
 | T4 to T8, S3 | After CW2b; bounding moves into T7 | as planned |
 
-Waiting for your answer (section 13 of the spec): whether hitboxes follow
-each model, whether the B2 takes 4 hits, whether B1 deaths cost half a
-ticket (default: 1 each), whether the B2 keeps the moving penalty (default:
-yes), and how extra droids scale when you play.
+Answered 2026-11-04 (spec section 13):
+- hitboxes follow each model;
+- the B2 takes 4 DC-15A torso hits (265 HP);
+- a B1 death costs half a ticket;
+- droids resist suppression at half strength.
+
+The defaults stand for the rest:
+- the B2 keeps the moving penalty;
+- extra droids when you play are set per difficulty;
+- the CIS and GCW campaigns auto-resolve;
+- squad orders come with S3.
+
+### Ideas adopted 2026-11-04
+
+Taken from an outside architecture proposal that you shared. The rest of it
+we already have (three levels of AI, shared weapon code, data-driven units,
+suppression) or turned down:
+- starting over with a new folder layout;
+- simulating distant soldiers as statistics;
+- vehicles before the infantry game is done;
+- weapons that hit instantly;
+- Geonosis as the first map.
+
+| Idea | What it means here | When | Size |
+| --- | --- | --- | --- |
+| Legions and Phase I/II as looks only | 501st, 212th, 327th and so on, and Phase I and II armour, are skins and models over the same unit and class block, picked per squad or per match in data. Sources: DEV's Side Mod legion sides, the HD Clone Pack and Clone Wars Extended (`docs/design/mods-review.md`). | After CW1b (needs one rig per class) | S to M |
+| Asset provenance | One data file, `assets/manifest.ron`, which is committed. It lists every asset we use that is not read straight from your install: where it came from (mod, pack, original game, made by us), the source file, any conversion and the mod's credit line. The converted files live in a gitignored cache. | With the first mod asset we use | S |
+| Player squad orders | You lead your fireteam: follow, hold here, attack this post, suppress there, flank, regroup, revive me. Bots run the order through their existing squad logic. | S3 | M |
+| Geonosis second | `geo1c_con` (Clone Wars, open desert) is the first map after Mos Eisley: it tests the bots away from city streets, and it is where vehicles start. | S4 first map; S5 vehicles start there | as S4 and S5 |
+
+If we go past about 60 soldiers, the first optimization is to update distant
+bots less often while keeping one full simulation, so matches stay
+deterministic and the lab stays honest.
+
+### Assets
+
+Decided 2026-11-04: this is a personal project that will not be
+distributed, so copying and converting assets is fine. That covers the
+game's own files, mods, Republic Commando and community models, including a
+Blender-to-GLB route where it helps. If a notice ever came, the material
+would simply be deleted. Two practical rules remain:
+- large binaries stay out of git, to keep the repo small (a gitignored cache);
+- every non-install asset gets a line in the provenance manifest, so it can
+  be swapped later.
 
 ## S3 Playable battle
 
@@ -376,6 +416,8 @@ and player squad orders move up.
 - HUD, minimap, kill feed, sound.
 - Battle setup from GC (planet, sides, units bought, bonus played) and the
   winner sent back with `ResolveBattle`.
+- Player squad orders for your fireteam (follow, hold, attack post,
+  suppress, flank, regroup, revive me).
 
 ## M2 Galaxy map client (first version)
 
