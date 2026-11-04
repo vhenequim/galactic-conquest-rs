@@ -16,6 +16,7 @@
 //!   tickets, bleed, defeat timer), [`events`], [`history`].
 //! * The bot seam: [`agents::Agents`] (implemented by `battle_ai::Brains`)
 //!   and [`view`], which gives bots only what they may know.
+//!   [`scripted`] has crude ground-truth bots for tests and benchmarks.
 //!
 //! Space: right-handed, +Y up, metres; scene headings face +Z; view yaw 0
 //! looks along -Z (see [`movement`] and [`weapon::Aim`]).
@@ -31,6 +32,7 @@ pub mod hitbox;
 pub mod ids;
 pub mod movement;
 pub mod rng;
+pub mod scripted;
 pub mod setup;
 pub mod shapes;
 pub mod sim;

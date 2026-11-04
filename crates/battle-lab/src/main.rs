@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use battle_ai::duel::{DuelConfig, DuelTarget, run_duel};
-use battle_lab::{Lab, RunConfig, run_match};
+use battle_lab::{AgentKind, Lab, RunConfig, run_match, write_reports};
 use battle_nav::soak::{SoakConfig, walk};
 use battle_sim::setup::{Difficulty, HitboxMode, MatchConfig, MatchOverrides, TeamOverride};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -42,6 +42,18 @@ impl MapArgs {
 enum Hitboxes {
     Rig,
     Mannequin,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Agents {
+    /// The real AI (battle-ai)
+    Brains,
+    /// Scripted: run at posts, shoot whatever is visible (ground truth)
+    Rush,
+    /// Scripted: walk between posts, never shoot
+    Walkers,
+    /// Stand still
+    Idle,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -83,9 +95,12 @@ enum Command {
         jobs: usize,
         #[arg(long, value_enum, default_value_t = Hitboxes::Rig)]
         hitboxes: Hitboxes,
-        /// Write the reports as JSON
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
+        /// Who drives the bots
+        #[arg(long, value_enum, default_value_t = Agents::Brains)]
+        agents: Agents,
+        /// Write the reports as JSON (plus .csv and _tickets.csv beside it)
+        #[arg(long, value_name = "FILE", default_value = "out/lab/run.json")]
+        out: PathBuf,
     },
     /// Aim duels: one bot against a scripted target, many trials
     Duel {
@@ -119,6 +134,9 @@ enum Command {
         /// Rewrite the baseline from the report
         #[arg(long)]
         bless: bool,
+        /// With --bless: how the report was made, kept in the file
+        #[arg(long, default_value = "")]
+        note: String,
     },
     /// Draw the navigation data from above
     NavImage {
@@ -153,9 +171,32 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Command::Run { map, seeds, units, tickets, difficulty, minutes, tick_hz, threads, jobs, hitboxes, out } => {
+        Command::Run {
+            map,
+            seeds,
+            units,
+            tickets,
+            difficulty,
+            minutes,
+            tick_hz,
+            threads,
+            jobs,
+            hitboxes,
+            agents,
+            out,
+        } => {
             let seeds = parse_seeds(&seeds)?;
             let lab = map.load()?;
+            for w in &lab.warnings {
+                eprintln!("warning: {w}");
+            }
+            if !map.arena {
+                let rigs: Vec<&str> = lab.rigs.keys().map(String::as_str).collect();
+                println!(
+                    "rigs: {}",
+                    if rigs.is_empty() { "none (mannequin hitboxes)".into() } else { rigs.join(", ") }
+                );
+            }
             let run = RunConfig {
                 overrides: MatchOverrides {
                     units: units.unwrap_or_default(),
@@ -175,21 +216,49 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     ..MatchConfig::default()
                 },
                 tuning: Default::default(),
+                agents: match agents {
+                    Agents::Brains => AgentKind::Brains,
+                    Agents::Rush => AgentKind::Rush,
+                    Agents::Walkers => AgentKind::Walkers,
+                    Agents::Idle => AgentKind::Idle,
+                },
             };
             let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
             let reports: Vec<_> = pool.install(|| seeds.par_iter().map(|&s| run_match(&lab, &run, s)).collect());
             let reports = reports.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
             for r in &reports {
+                let m = &r.metrics;
+                let acc = |t: usize| m.teams[t].accuracy().map_or("-".to_string(), |a| format!("{:.0}%", a * 100.0));
                 println!(
-                    "seed {:>4}: {} by {} after {:.0} s ({} ticks, {:.1}x real time), hash {:016x}",
-                    r.seed, r.winner, r.reason, r.duration_s, r.ticks, r.speed, r.state_hash
+                    "seed {:>4}: {} by {} after {:.0} s, tickets {}/{}, kills {}/{}, accuracy {}/{}, captures {}, \
+                     stuck {}, warps {}, audit {}, step {:.3} ms (p99 {:.3}), {:.1}x real time, hash {:016x}",
+                    r.seed,
+                    r.winner,
+                    r.reason,
+                    r.duration_s,
+                    m.teams[0].tickets_left,
+                    m.teams[1].tickets_left,
+                    m.teams[0].kills,
+                    m.teams[1].kills,
+                    acc(0),
+                    acc(1),
+                    m.captures,
+                    m.stuck.iter().sum::<u32>(),
+                    m.warps,
+                    m.omniscience_shots.len(),
+                    m.step_ms_mean,
+                    m.step_ms_p99,
+                    r.speed,
+                    r.state_hash
+                );
+                let p = &m.phase_ms_mean;
+                println!(
+                    "           ms per tick: think {:.3}, spawn {:.3}, movement {:.3}, separation {:.3}, pose {:.3}, \
+                     weapons {:.3}, bolts {:.3}, rules {:.3}",
+                    p.think, p.spawn, p.movement, p.separation, p.pose, p.weapons, p.bolts, p.rules
                 );
             }
-            if let Some(path) = out {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(&path, serde_json::to_string_pretty(&reports)?)?;
+            for path in write_reports(&out, &reports)? {
                 println!("wrote {}", path.display());
             }
             Ok(ExitCode::SUCCESS)
@@ -227,14 +296,35 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
-        Command::Compare { report, baseline, bless } => {
-            eprintln!(
-                "baseline comparison is not built yet ({} against {}{})",
-                report.display(),
-                baseline.display(),
-                if bless { ", bless" } else { "" }
-            );
-            Ok(ExitCode::from(2))
+        Command::Compare { report, baseline: path, bless, note } => {
+            let reports = battle_lab::baseline::read_reports(&report)?;
+            if bless {
+                let b = battle_lab::baseline::bless(&reports, &note);
+                battle_lab::baseline::write_baseline(&path, &b)?;
+                println!("blessed {} from {} ({} numbers)", path.display(), report.display(), b.metrics.len());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let b = battle_lab::baseline::read_baseline(&path)?;
+            let failures = battle_lab::baseline::compare(&reports, &b);
+            let now = battle_lab::baseline::summarize(&reports);
+            for (name, band) in &b.metrics {
+                let v = now.get(name).map_or("missing".to_string(), |v| format!("{v:.3}"));
+                let bad = failures.iter().any(|f| &f.name == name);
+                println!(
+                    "{} {name:<30} {v:>10}  band {:.3}..{:.3} (blessed {:.3})",
+                    if bad { "FAIL" } else { "ok  " },
+                    band.lo,
+                    band.hi,
+                    band.value
+                );
+            }
+            if failures.is_empty() {
+                println!("{} numbers within their bands", b.metrics.len());
+                Ok(ExitCode::SUCCESS)
+            } else {
+                println!("{} of {} numbers outside their bands", failures.len(), b.metrics.len());
+                Ok(ExitCode::FAILURE)
+            }
         }
         Command::NavImage { map, out } => {
             let lab = map.load()?;

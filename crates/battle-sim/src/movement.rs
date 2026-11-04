@@ -104,6 +104,11 @@ pub struct MoveState {
     pub slide_cooldown: f32,
     /// Head bob and footstep phase: one unit per two footsteps.
     pub step_phase: f32,
+    /// The last step moved without touching anything but the ground below,
+    /// so the body cannot have sunk into anything and the next step skips
+    /// the push out of geometry. False after [`MoveState::new`]; whoever
+    /// moves `feet` by hand sets it false.
+    pub clear: bool,
 }
 
 impl MoveState {
@@ -123,6 +128,7 @@ impl MoveState {
             coyote_ok: false,
             slide_cooldown: 0.0,
             step_phase: 0.0,
+            clear: false,
         }
     }
 
@@ -176,12 +182,17 @@ impl MoveState {
         }
 
         if self.is_mantling() {
+            self.clear = false;
             self.step_mantle(dt, world, t, walk_y);
             self.smooth_eye(t, dt);
             return ev;
         }
 
-        self.depenetrate(world, t);
+        if !self.clear {
+            self.depenetrate(world, t);
+        }
+        self.clear = false;
+        let mut touched = false;
 
         // Crouch: shrinking is always possible, standing needs headroom.
         let want_crouch = input.crouch || self.is_sliding();
@@ -274,7 +285,8 @@ impl MoveState {
             }
             self.velocity = hvel;
             let body = self.body(t);
-            let (a, va, steep) = slide_move(world, body, self.feet, delta, self.velocity, true, walk_y);
+            let (a, va, steep, hit) = slide_move(world, body, self.feet, delta, self.velocity, true, walk_y);
+            touched |= hit;
             self.feet = a;
             self.velocity = va;
             if steep && t.step_height > 0.0 {
@@ -294,7 +306,8 @@ impl MoveState {
             let delta = vel * dt + 0.5 * g * dt * dt;
             vel += g * dt;
             fall_speed = (-vel.y).max(0.0);
-            let (p, v, _) = slide_move(world, self.body(t), self.feet, delta, vel, false, walk_y);
+            let (p, v, _, hit) = slide_move(world, self.body(t), self.feet, delta, vel, false, walk_y);
+            touched |= hit;
             self.feet = p;
             self.velocity = v;
         }
@@ -308,6 +321,8 @@ impl MoveState {
         {
             on_ground = Some((hit, normal));
         }
+        // Resting closer to the ground than half the skin needs the push out.
+        touched |= on_ground.is_some_and(|(hit, _)| hit.distance < SKIN * 0.5);
         if let Some((hit, normal)) = on_ground {
             self.feet.y -= (hit.distance - SKIN).max(0.0);
             self.ground_normal = normal;
@@ -347,7 +362,42 @@ impl MoveState {
             self.step_phase %= 1000.0;
         }
         self.smooth_eye(t, dt);
+        self.clear = !touched;
         ev
+    }
+
+    /// Pushes the body by `delta` (horizontal; soft separation between
+    /// soldiers) with collide-and-slide, so it never goes into a wall. A
+    /// grounded body follows the ground's slope and stays on the ground.
+    /// The velocity is kept.
+    pub fn nudge(&mut self, delta: Vec3, t: &MoveTuning, world: &impl CollisionWorld) {
+        let mut delta = Vec3::new(delta.x, 0.0, delta.z);
+        if delta.length_squared() < 1e-12 || self.is_mantling() {
+            return;
+        }
+        let walk_y = t.walkable_normal_y();
+        let body = self.body(t);
+        if self.grounded {
+            let n = self.ground_normal;
+            if n.y > 1e-3 {
+                delta.y = -(n.x * delta.x + n.z * delta.z) / n.y;
+            }
+        }
+        let (p, _, _, hit) = slide_move(world, body, self.feet, delta, Vec3::ZERO, self.grounded, walk_y);
+        self.feet = p;
+        if hit {
+            self.clear = false;
+        }
+        if self.grounded
+            && let Some(down) = world.sweep(body, self.feet, Vec3::NEG_Y, t.step_height + SKIN)
+            && let Some((normal, _)) = ground_normal(world, &down, walk_y)
+        {
+            self.feet.y -= (down.distance - SKIN).max(0.0);
+            self.ground_normal = normal;
+            if down.distance < SKIN * 0.5 {
+                self.clear = false;
+            }
+        }
     }
 
     /// Wish direction (world, unit or zero) and speed for this step.
@@ -461,7 +511,7 @@ impl MoveState {
             return None;
         }
         let raised = start + Vec3::Y * up;
-        let (across, v, _) = slide_move(world, body, raised, flat, vel, true, walk_y);
+        let (across, v, _, _) = slide_move(world, body, raised, flat, vel, true, walk_y);
         let down = world.sweep(body, across, Vec3::NEG_Y, up + SKIN * 2.0)?;
         let (_, surface) = ground_normal(world, &down, walk_y)?;
         // The round bottom can rest on the edge of something too tall.
@@ -633,9 +683,10 @@ fn clip(v: Vec3, n: Vec3) -> Vec3 {
 }
 
 /// Collide and slide: moves `feet` by `delta`, sliding along what it hits.
-/// Returns the new feet, the clipped velocity and whether a steep
-/// (unwalkable) surface blocked the move. When `grounded`, steep surfaces
-/// count as vertical walls, so they never lift the body.
+/// Returns the new feet, the clipped velocity, whether a steep
+/// (unwalkable) surface blocked the move and whether anything was hit.
+/// When `grounded`, steep surfaces count as vertical walls, so they never
+/// lift the body.
 fn slide_move(
     world: &impl CollisionWorld,
     body: Body,
@@ -644,12 +695,14 @@ fn slide_move(
     velocity: Vec3,
     grounded: bool,
     walk_y: f32,
-) -> (Vec3, Vec3, bool) {
+) -> (Vec3, Vec3, bool, bool) {
     let mut pos = feet;
     let mut remaining = delta;
     let mut vel = velocity;
-    let mut planes: Vec<Vec3> = Vec::with_capacity(4);
+    let mut planes = [Vec3::ZERO; 4];
+    let mut count = 0;
     let mut steep = false;
+    let mut touched = false;
     for _ in 0..4 {
         let len = remaining.length();
         if len < 1e-6 {
@@ -660,6 +713,7 @@ fn slide_move(
             pos += remaining;
             break;
         };
+        touched = true;
         let travel = (hit.distance - SKIN).clamp(0.0, len);
         pos += dir * travel;
         remaining = dir * (len - travel);
@@ -670,14 +724,14 @@ fn slide_move(
                 n = horizontal(n).try_normalize().unwrap_or(n);
             }
         }
-        planes.push(n);
+        planes[count] = n;
+        count += 1;
         remaining = clip(remaining, n);
         vel = clip(vel, n);
         // Two planes: slide along their crease; three: stop.
-        let violated: Vec<Vec3> =
-            planes[..planes.len() - 1].iter().copied().filter(|p| remaining.dot(*p) < -1e-6).collect();
-        if let Some(p) = violated.first() {
-            if violated.len() > 1 || planes.len() > 3 {
+        let mut violated = planes[..count - 1].iter().copied().filter(|p| remaining.dot(*p) < -1e-6);
+        if let Some(p) = violated.next() {
+            if violated.next().is_some() || count > 3 {
                 vel = Vec3::ZERO;
                 break;
             }
@@ -686,7 +740,7 @@ fn slide_move(
             vel = crease * crease.dot(vel);
         }
     }
-    (pos, vel, steep)
+    (pos, vel, steep, touched)
 }
 
 /// Seconds the ground integrator takes from rest to `wish_speed`, from

@@ -124,10 +124,19 @@ impl Soldier {
         view_dir(self.aim.view_yaw(), self.aim.view_pitch())
     }
 
-    /// The centre of the torso hitbox (or 1.2 m above the feet without one):
-    /// the default aim point.
+    /// The centre of the torso hitbox at chest height (or 1.2 m above the
+    /// feet without one): the default aim point. A skeleton rig has several
+    /// torso capsules (neck, upper back, chest, belly); the one whose centre
+    /// is nearest 70% of the head's height above the feet is the chest.
     pub fn chest(&self) -> Vec3 {
-        self.zone_centre(Zone::Torso).unwrap_or(self.mover.feet + Vec3::Y * 1.2)
+        let feet = self.mover.feet;
+        let want = feet.y + 0.7 * (self.head().y - feet.y);
+        self.hitboxes
+            .iter()
+            .filter(|h| h.zone == Zone::Torso)
+            .map(|h| (h.a + h.b) * 0.5)
+            .min_by(|a, b| (a.y - want).abs().total_cmp(&(b.y - want).abs()))
+            .unwrap_or(feet + Vec3::Y * 1.2)
     }
 
     /// The centre of the head hitbox (or just below the eye without one).

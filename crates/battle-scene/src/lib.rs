@@ -502,8 +502,23 @@ pub struct CommandPost {
     /// recovered from its hash); `None` until read.
     pub neutralize_time: Option<f32>,
     /// The hologram model its class names (`HoloOdf`'s geometry), key of
-    /// [`RenderData::models`] when loaded; `None` until read.
+    /// [`RenderData::models`] when loaded; `None` when the hologram class
+    /// names none (retail `com_holo_controlzone` has no `GeometryName`: the
+    /// engine draws the team icon as the hologram).
     pub holo_model: Option<String>,
+    /// The team icons its class lists (`com_icon_imperial empire`), the
+    /// models the hologram shows per side; keys of [`RenderData::models`]
+    /// when loaded with render data.
+    pub team_icons: Vec<PostIcon>,
+}
+
+/// One team icon of a command post class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostIcon {
+    /// The side word after the model name (`empire`, `alliance`), lowercase.
+    pub side: String,
+    /// The model (`com_icon_imperial`), lowercase.
+    pub model: String,
 }
 
 /// A spawn point.

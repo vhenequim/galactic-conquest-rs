@@ -1,0 +1,111 @@
+(
+    mission: "tat2g_con",
+    run: "battle-lab run --seeds 1..4 --minutes 5 (brains, rig hitboxes); blessed with the standing skeleton bots: re-bless once battle-ai lands",
+    metrics: {
+        "bleed_s_1_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "bleed_s_2_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "captures_1_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "captures_2_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "duration_s_median": (
+            value: 300.00003,
+            lo: 210.00002,
+            hi: 390.00006,
+        ),
+        "finished_share": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 0.1,
+        ),
+        "kill_zone_deaths_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "kills_1_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "kills_2_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "matches": (
+            value: 3.0,
+            lo: 3.0,
+            hi: 3.0,
+        ),
+        "omniscience_notes_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "omniscience_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "overlap_s_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "path_failures_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "post_flips_per_10min": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "spawn_deaths_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "stuck_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "teamkills_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "warps_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "wins_1": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 0.1,
+        ),
+        "wins_2": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 0.1,
+        ),
+    },
+)

@@ -5,6 +5,7 @@
 
 use glam::Vec3;
 
+use crate::agents::AgentNote;
 use crate::hitbox::Zone;
 use crate::ids::{BoltId, PostId, SoldierId, TeamId};
 
@@ -14,6 +15,23 @@ pub enum NoiseKind {
     Gunshot,
     Footstep,
     Land,
+}
+
+/// How far each sound carries, metres (the design's hearing radii).
+pub mod noise {
+    /// A rifle shot.
+    pub const GUNSHOT: f32 = 100.0;
+    /// A running footstep.
+    pub const RUN: f32 = 18.0;
+    pub const SPRINT: f32 = 28.0;
+    /// Walking (the walk key, or slower than walking speed).
+    pub const WALK: f32 = 6.0;
+    /// Crouched footsteps are silent.
+    pub const CROUCH: f32 = 0.0;
+    /// Landing from a fall or jump.
+    pub const LAND: f32 = 15.0;
+    /// Landings slower than this (m/s, downwards) make no sound.
+    pub const LAND_MIN_SPEED: f32 = 2.0;
 }
 
 /// Why a match ended.
@@ -133,5 +151,9 @@ pub enum MatchEvent {
         stage: u8,
         pos: Vec3,
     },
+    /// Any other bot telemetry from `Agents::drain_notes` (spotting,
+    /// reaction, warps, path failures, omniscience), for the lab. Not
+    /// public: it can carry positions.
+    Agent(AgentNote),
     MatchOver(Outcome),
 }

@@ -2,47 +2,67 @@
 //! lab and the Bevy app step the same `Match`, so a lab result is game
 //! behaviour and a seed replays the same in both.
 //!
-//! The order of one [`Match::step`] (the design's full order; the
-//! skeleton runs the steps marked "now"):
+//! The order of one [`Match::step`]:
 //!
-//! 1. Snapshot every soldier into the history (now).
-//! 2. Bots think: `Agents::think` fills their inputs (now).
-//! 3. Waiting soldiers whose wait is over spawn at their chosen post (now).
-//! 4. Movement, parallel per soldier against the static world (now,
-//!    sequential), then soft separation between soldiers.
-//! 5. Weapons in id order: shots leave the eye along the view inside the
-//!    cone, the kick goes into the aim.
-//! 6. Bolts: swept against the world and every enemy's hitboxes; damage,
-//!    near misses.
-//! 7. Deaths, kill zones, tickets, regeneration, respawn waits.
-//! 8. Conquest: presence in capture regions (now), capture, bleed, the
-//!    defeat timer, the outcome.
-//! 9. Animation and hitbox posing (now: mannequin capsules).
+//! 1. Snapshot every soldier into the history.
+//! 2. Bots think: `Agents::think` fills their inputs from the previous
+//!    tick's state and events.
+//! 3. Waiting soldiers whose wait is over spawn at their chosen post, at a
+//!    free spawn point no enemy can see if there is one.
+//! 4. Movement, parallel per soldier: bots' `look` through `Aim::look`,
+//!    sprint cancelled by fire, ADS and reloads, `MoveState::step`. Then
+//!    soft separation between soldiers (a spatial hash; pushes through
+//!    collide-and-slide, so never into walls). Footsteps and landings
+//!    become `Noise` events.
+//! 5. Animation and hitboxes, parallel per soldier: the class rig's
+//!    `Animator` and `HitboxRig::pose` (every `anim_every` ticks,
+//!    staggered by id; shifted with the feet in between), mannequin
+//!    capsules without a rig. Posed before the shots so bolts hit the pose
+//!    of this tick, the one the app draws. (The design lists this last;
+//!    the order only moves the pose one tick earlier.)
+//! 6. Weapons in id order: `WeaponState::tick`; each shot leaves the eye
+//!    along the view turned by its cone offset, the kick goes into the
+//!    aim, a `Shot` and a gunshot `Noise`.
+//! 7. Bolts, parallel per bolt: swept against the world and the hitboxes
+//!    of every soldier not on the shooter's team (friendly fire off),
+//!    sphere broadphase first; merged in bolt-id order into `Damaged`,
+//!    `Impact` and `NearMiss` events.
+//! 8. Deaths (`Killed`, a ticket each), kill zones, regeneration, `Dead`
+//!    to `Waiting` after the death clip.
+//! 9. Conquest: presence in capture regions, capture, bleed, the defeat
+//!    timer, the outcome.
+//! 10. `Agents::drain_notes`; `Stuck` notes become events.
 //!
 //! Determinism: every random draw comes from a per-soldier stream
 //! ([`crate::rng::SimRng::stream`]), parallel phases write only their own
-//! soldier's slot and merge in id order, nothing iterates a hash map.
+//! slot and merge in id order, nothing iterates a hash map. The result is
+//! the same for any [`MatchConfig::threads`].
 
+use std::f32::consts::PI;
 use std::sync::Arc;
+use std::time::Instant;
 
-use battle_scene::BattleScene;
-use glam::{Vec2, Vec3};
+use battle_scene::{BattleScene, RegionKind, Volume};
+use glam::{EulerRot, Quat, Vec2, Vec3};
+use rayon::prelude::*;
+use soldier::{Animator, AnimatorConfig, SoldierMotion, Xform};
 
 use crate::agents::{AgentNote, Agents};
-use crate::ballistics::Bolt;
+use crate::ballistics::{Bolt, BoltStep, damage};
 use crate::classes::ClassSpec;
-use crate::conquest::ConquestState;
-use crate::events::{MatchEvent, Outcome};
+use crate::collide::Body;
+use crate::conquest::{ConquestState, PostPresence};
+use crate::events::{MatchEvent, NoiseKind, Outcome, noise};
 use crate::history::{History, Snapshot, SoldierSnap};
-use crate::hitbox::mannequin;
+use crate::hitbox::{Hitbox, Zone, mannequin};
 use crate::ids::{BoltId, PostId, SoldierId, TeamId, Tick};
-use crate::movement::{MoveInput, MoveState};
+use crate::movement::{MoveEvents, MoveInput, MoveState};
 use crate::rng::{SimRng, tag};
-use crate::setup::{MatchConfig, MatchSetup};
+use crate::setup::{HitboxMode, MatchConfig, MatchSetup};
 use crate::soldier::{Control, Life, Score, Soldier, SoldierInput};
 use crate::tuning::SimTuning;
 use crate::view::MatchView;
-use crate::weapon::{Aim, WeaponState};
+use crate::weapon::{Aim, WeaponInput, WeaponState};
 use crate::world::SceneWorld;
 
 /// Seconds of soldier history kept for perception lag.
@@ -50,6 +70,18 @@ pub const HISTORY_SECONDS: f32 = 0.5;
 
 /// Ticks a shot counts as "firing" in snapshots (muzzle flash).
 const FIRING_TICKS: Tick = 60;
+
+/// Seconds a dead soldier lies in its death clip before it waits to spawn.
+pub const DEATH_CLIP_SECONDS: f32 = 1.5;
+
+/// A bolt passing this close to a head (metres) without hitting is a near miss.
+pub const NEAR_MISS_RADIUS: f32 = 2.5;
+
+/// Spawn points seen by an enemy within this distance are avoided, metres.
+pub const SPAWN_SIGHT_RANGE: f32 = 150.0;
+
+/// Seconds after a shot the third-person rig keeps the rifle raised.
+const AIMING_HOLD: f32 = 0.6;
 
 /// A bolt in flight.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +106,83 @@ pub enum SpawnError {
     NotOwned,
 }
 
+/// One soldier's input when it changed (with [`MatchConfig::record_inputs`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputRecord {
+    pub tick: Tick,
+    pub soldier: SoldierId,
+    pub input: SoldierInput,
+}
+
+/// Places that kill: death regions and the void under the map.
+#[derive(Clone, Debug, Default)]
+pub struct KillZones {
+    pub volumes: Vec<Volume>,
+    /// Feet below this height die.
+    pub floor: f32,
+}
+
+impl KillZones {
+    /// The scene's death regions and 20 m under its bounds.
+    pub fn from_scene(scene: &BattleScene) -> KillZones {
+        let volumes = scene.regions.iter().filter(|r| r.kind == RegionKind::Death).map(|r| r.volume.clone()).collect();
+        let floor = if scene.bounds.is_empty() { -100.0 } else { scene.bounds.min[1] - 20.0 };
+        KillZones { volumes, floor }
+    }
+
+    /// True when feet at `p` are in a kill zone.
+    pub fn kills(&self, p: Vec3) -> bool {
+        p.y < self.floor || self.volumes.iter().any(|v| v.contains(p.to_array()))
+    }
+}
+
+/// Per-soldier state only the simulation needs.
+#[derive(Clone, Debug, Default)]
+struct SoldierExtra {
+    /// Shots since the last animator update.
+    anim_shots: u32,
+    /// Direction of the last bolt that hit, since the last animator update.
+    anim_hit: Option<Vec3>,
+    /// Feet and heading the hitboxes were posed at.
+    pose_feet: Vec3,
+    pose_heading: f32,
+    /// A spawn post asked for while still dead.
+    spawn_request: Option<PostId>,
+}
+
+/// Per-bolt state only the simulation needs.
+#[derive(Clone, Debug, Default)]
+struct BoltExtra {
+    /// The first step's length: the shot's age inside the tick it left.
+    first_step: Option<f32>,
+    /// Soldiers this bolt already passed near.
+    near: Vec<SoldierId>,
+}
+
+/// A soldier as a bolt target this tick.
+#[derive(Clone, Copy, Debug)]
+struct Target {
+    id: SoldierId,
+    team: TeamId,
+    centre: Vec3,
+    radius: f32,
+    head: Vec3,
+}
+
+/// What one bolt did this tick.
+struct BoltResult {
+    step: BoltStep<SoldierId>,
+    near: Vec<(SoldierId, Vec3, f32)>,
+}
+
+/// A death to apply.
+struct Death {
+    victim: SoldierId,
+    killer: Option<SoldierId>,
+    zone: Option<Zone>,
+    distance: f32,
+}
+
 /// One match.
 pub struct Match {
     scene: Arc<BattleScene>,
@@ -84,8 +193,11 @@ pub struct Match {
     /// One class per team slot.
     classes: Vec<ClassSpec>,
     soldiers: Vec<Soldier>,
+    extra: Vec<SoldierExtra>,
     inputs: Vec<SoldierInput>,
     bolts: Vec<BoltFlight>,
+    bolt_extra: Vec<BoltExtra>,
+    next_bolt: u32,
     conquest: ConquestState,
     history: History,
     /// This tick's events.
@@ -96,6 +208,29 @@ pub struct Match {
     tick: Tick,
     /// Next spawn point to try, per post.
     spawn_cursor: Vec<usize>,
+    kill_zones: KillZones,
+    pool: Option<Arc<rayon::ThreadPool>>,
+    input_log: Vec<InputRecord>,
+    last_logged: Vec<Option<SoldierInput>>,
+    times: PhaseTimes,
+}
+
+/// Wall-clock milliseconds of one tick's phases (diagnostics only).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PhaseTimes {
+    /// `Agents::think`.
+    pub think: f64,
+    /// Spawn choices and spawning.
+    pub spawn: f64,
+    pub movement: f64,
+    /// Separation and footsteps.
+    pub separation: f64,
+    /// Animation and hitboxes.
+    pub pose: f64,
+    pub weapons: f64,
+    pub bolts: f64,
+    /// Deaths, life, Conquest, notes.
+    pub rules: f64,
 }
 
 impl Match {
@@ -146,7 +281,7 @@ impl Match {
                     max_health: class.soldier.health,
                     since_damage: 0.0,
                     hitboxes: Vec::new(),
-                    animator: None,
+                    animator: class.rig.as_ref().map(|_| Animator::new(animator_config(class))),
                     feet_prev: centre,
                     input: SoldierInput::default(),
                     fired_at: None,
@@ -157,9 +292,15 @@ impl Match {
         }
         let conquest = ConquestState::new(&scene, &setup, &tuning.conquest);
         let posts = scene.command_posts.len();
+        let pool = (config.threads > 0)
+            .then(|| rayon::ThreadPoolBuilder::new().num_threads(config.threads).build().ok().map(Arc::new))
+            .flatten();
+        let n = soldiers.len();
         Match {
             history: History::new(HISTORY_SECONDS, config.tick_hz),
-            inputs: vec![SoldierInput::default(); soldiers.len()],
+            inputs: vec![SoldierInput::default(); n],
+            extra: vec![SoldierExtra::default(); n],
+            kill_zones: KillZones::from_scene(&scene),
             scene,
             world,
             tuning,
@@ -168,12 +309,18 @@ impl Match {
             classes,
             soldiers,
             bolts: Vec::new(),
+            bolt_extra: Vec::new(),
+            next_bolt: 0,
             conquest,
             events: Vec::new(),
             prev_events: Vec::new(),
             notes: Vec::new(),
             tick: 0,
             spawn_cursor: vec![0; posts],
+            pool,
+            input_log: Vec::new(),
+            last_logged: vec![None; n],
+            times: PhaseTimes::default(),
         }
     }
 
@@ -187,6 +334,14 @@ impl Match {
         let dt = self.config.dt();
         std::mem::swap(&mut self.events, &mut self.prev_events);
         self.events.clear();
+        // Wall-clock cost per phase, for the lab (never used to decide anything).
+        let mut times = PhaseTimes::default();
+        let mut clock = Instant::now();
+        let mut lap = |slot: &mut f64| {
+            let now = Instant::now();
+            *slot = (now - clock).as_secs_f64() * 1e3;
+            clock = now;
+        };
 
         // 1. History.
         let snap = self.snapshot();
@@ -212,6 +367,7 @@ impl Match {
             bolts: &self.bolts,
         };
         agents.think(&view, &mut self.inputs);
+        lap(&mut times.think);
 
         // 3. Spawns.
         let mut choices = Vec::new();
@@ -225,17 +381,96 @@ impl Match {
                 }
             }
         }
+        // A post with no free point stays full for the rest of the tick.
+        let mut full = vec![false; self.scene.command_posts.len()];
         for (id, post) in choices {
-            self.spawn(id, post);
-        }
-
-        // 4. Movement.
-        for (s, input) in self.soldiers.iter_mut().zip(&self.inputs) {
-            s.feet_prev = s.mover.feet;
-            if !s.is_alive() {
+            if full.get(post.index()).copied().unwrap_or(true) {
                 continue;
             }
-            let class = &self.classes[s.class];
+            if self.spawn(id, post) == Some(false) {
+                full[post.index()] = true;
+            }
+        }
+        if self.config.record_inputs {
+            self.log_inputs();
+        }
+        lap(&mut times.spawn);
+
+        // 4. Movement, separation, footsteps.
+        let moves = self.movement(dt);
+        lap(&mut times.movement);
+        self.separation(dt);
+        self.footsteps(&moves);
+        lap(&mut times.separation);
+
+        // 5. Animation and hitboxes.
+        self.pose(dt);
+        lap(&mut times.pose);
+
+        // 6. Weapons.
+        self.weapons(dt);
+        lap(&mut times.weapons);
+
+        // 7. Bolts.
+        let mut deaths = self.fly_bolts(dt);
+        lap(&mut times.bolts);
+
+        // 8. Deaths, kill zones, regeneration, respawn waits.
+        for s in self.soldiers.iter().filter(|s| s.is_alive()) {
+            if self.kill_zones.kills(s.mover.feet) && !deaths.iter().any(|d| d.victim == s.id) {
+                deaths.push(Death { victim: s.id, killer: None, zone: None, distance: 0.0 });
+            }
+        }
+        for d in deaths {
+            self.kill(d);
+        }
+        self.life(dt);
+
+        // 9. Conquest.
+        let presence = self.presence();
+        let from = self.events.len();
+        self.conquest.step_with(dt, &presence, &self.scene.conquest, &self.tuning.conquest, &mut self.events);
+        for e in &self.events[from..] {
+            if let MatchEvent::PostCaptured { by, .. } = e {
+                for id in by {
+                    self.soldiers[id.index()].score.captures += 1;
+                }
+            }
+        }
+
+        // 10. Telemetry.
+        agents.drain_notes(&mut self.notes);
+        for note in self.notes.drain(..) {
+            match note {
+                AgentNote::Stuck { soldier, stage, at } => {
+                    self.events.push(MatchEvent::Stuck { soldier, stage, pos: at })
+                }
+                other => self.events.push(MatchEvent::Agent(other)),
+            }
+        }
+        lap(&mut times.rules);
+        self.times = times;
+        self.tick += 1;
+        &self.events
+    }
+
+    /// Wall-clock milliseconds the last tick spent in each phase.
+    pub fn phase_times(&self) -> PhaseTimes {
+        self.times
+    }
+
+    /// Phase 4a: every alive soldier's controller, in parallel.
+    fn movement(&mut self, dt: f32) -> Vec<MoveEvents> {
+        let classes = &self.classes;
+        let world = &*self.world;
+        let inputs = &self.inputs;
+        let step = |i: usize, s: &mut Soldier| -> MoveEvents {
+            s.feet_prev = s.mover.feet;
+            if !s.is_alive() {
+                return MoveEvents::default();
+            }
+            let input = &inputs[i];
+            let class = &classes[s.class];
             if s.is_bot() {
                 s.aim.look(input.look);
             }
@@ -253,33 +488,445 @@ impl Match {
                 walk: input.walk,
                 ads: s.gun.ads,
             };
-            s.mover.step(&mi, &class.movement, &*self.world, dt);
-            s.aim.recover(s.gun.since_shot, &class.weapon.recoil, dt);
+            s.mover.step(&mi, &class.movement, world, dt)
+        };
+        match &self.pool {
+            Some(pool) => pool.install(|| self.soldiers.par_iter_mut().enumerate().map(|(i, s)| step(i, s)).collect()),
+            None => self.soldiers.iter_mut().enumerate().map(|(i, s)| step(i, s)).collect(),
         }
+    }
 
-        // 8. Conquest: who is inside each capture region.
-        let presence = self.presence();
-        self.conquest.step(dt, &presence, &self.scene.conquest, &self.tuning.conquest, &mut self.events);
+    /// Phase 4b: overlapping soldiers push apart (design 4.6). Two parts
+    /// per pair, along the horizontal line between them: whatever this
+    /// tick's moves closed of the gap below contact is undone (so soldiers
+    /// walking into each other stop or shove, never pass through), and the
+    /// overlap left eases out at `min(gain * overlap, max_speed)`. The
+    /// faster mover takes the smaller share. Each soldier's total push is
+    /// one collide-and-slide move; when a wall stops a soldier's push, a
+    /// second pass gives its partner the whole correction.
+    fn separation(&mut self, dt: f32) {
+        const CELL: f32 = 1.0;
+        let alive: Vec<usize> = (0..self.soldiers.len()).filter(|&i| self.soldiers[i].is_alive()).collect();
+        if alive.len() < 2 {
+            return;
+        }
+        let key = |p: Vec3| ((p.x / CELL).floor() as i64, (p.z / CELL).floor() as i64);
+        let mut grid: Vec<((i64, i64), usize)> = alive.iter().map(|&i| (key(self.soldiers[i].mover.feet), i)).collect();
+        grid.sort_unstable();
+        // Pairs that can touch (the cells are larger than any two radii).
+        let mut pairs = Vec::new();
+        for &a in &alive {
+            let (ka, kz) = key(self.soldiers[a].mover.feet);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let cell = (ka + dx, kz + dz);
+                    let start = grid.partition_point(|(k, _)| *k < cell);
+                    pairs.extend(
+                        grid[start..]
+                            .iter()
+                            .take_while(|(k, _)| *k == cell)
+                            .filter(|(_, b)| *b > a)
+                            .map(|(_, b)| (a, *b)),
+                    );
+                }
+            }
+        }
+        pairs.sort_unstable();
+        let mut blocked = vec![false; self.soldiers.len()];
+        for pass in 0..2 {
+            let soft = pass == 0;
+            let mut push = vec![Vec3::ZERO; self.soldiers.len()];
+            let mut any = false;
+            for &(a, b) in &pairs {
+                let (sa, sb) = (&self.soldiers[a], &self.soldiers[b]);
+                let Some((n, c, mut share_a)) =
+                    separation_pair(sa, sb, &self.classes, &self.tuning.separation, dt, soft)
+                else {
+                    continue;
+                };
+                if pass == 1 {
+                    match (blocked[a], blocked[b]) {
+                        (true, false) => share_a = 0.0,
+                        (false, true) => share_a = 1.0,
+                        _ => continue,
+                    }
+                }
+                push[a] -= n * c * share_a;
+                push[b] += n * c * (1.0 - share_a);
+                any = true;
+            }
+            if !any {
+                return;
+            }
+            for (i, (s, p)) in self.soldiers.iter_mut().zip(&push).enumerate() {
+                if *p != Vec3::ZERO {
+                    let before = s.mover.feet;
+                    s.mover.nudge(*p, &self.classes[s.class].movement, &*self.world);
+                    let moved = Vec2::new(s.mover.feet.x - before.x, s.mover.feet.z - before.z).length();
+                    blocked[i] = moved < 0.5 * Vec2::new(p.x, p.z).length();
+                }
+            }
+            if !blocked.iter().any(|&b| b) {
+                return;
+            }
+        }
+    }
 
-        // 9. Hitboxes (mannequin until the class rigs are animated).
-        for s in &mut self.soldiers {
-            s.hitboxes.clear();
-            if s.is_alive() {
-                let m = &self.classes[s.class].movement;
+    /// Footsteps and landings as noises, in id order.
+    fn footsteps(&mut self, moves: &[MoveEvents]) {
+        for (s, ev) in self.soldiers.iter().zip(moves) {
+            if !s.is_alive() {
+                continue;
+            }
+            let m = &self.classes[s.class].movement;
+            let (radius, kind) = if let Some(speed) = ev.landed {
+                if speed < noise::LAND_MIN_SPEED {
+                    continue;
+                }
+                (noise::LAND, NoiseKind::Land)
+            } else if ev.footstep && s.mover.grounded {
+                let r = if s.mover.crouched {
+                    noise::CROUCH
+                } else if s.mover.sprinting {
+                    noise::SPRINT
+                } else if s.input.walk || s.mover.speed() <= m.walk_speed + 0.2 {
+                    noise::WALK
+                } else {
+                    noise::RUN
+                };
+                (r, NoiseKind::Footstep)
+            } else {
+                continue;
+            };
+            if radius > 0.0 {
+                self.events.push(MatchEvent::Noise { source: s.id, pos: s.mover.feet, radius, kind });
+            }
+        }
+    }
+
+    /// Phase 5: animators and hitboxes, in parallel.
+    fn pose(&mut self, dt: f32) {
+        let classes = &self.classes;
+        let rig_hitboxes = self.config.hitboxes == HitboxMode::Rig;
+        let every = u64::from(self.config.anim_every.max(1));
+        let tick = self.tick;
+        let pose_one = |i: usize, s: &mut Soldier, ex: &mut SoldierExtra| {
+            if matches!(s.life, Life::Waiting { .. }) {
+                s.hitboxes.clear();
+                return;
+            }
+            let alive = s.is_alive();
+            let class = &classes[s.class];
+            let heading = s.aim.view_yaw().to_radians() + PI;
+            let rig = class.rig.as_deref();
+            let mut posed = false;
+            if let (Some(rig), Some(anim)) = (rig, s.animator.as_mut()) {
+                let due = (tick + i as u64).is_multiple_of(every) || (alive && s.hitboxes.is_empty());
+                if due {
+                    let local = Quat::from_rotation_y(-heading);
+                    let m = &s.mover;
+                    let fired_recently = s.fired_at.is_some_and(|t| (tick.saturating_sub(t) as f32) * dt < AIMING_HOLD);
+                    let motion = SoldierMotion {
+                        velocity: (local * m.velocity).to_array(),
+                        body_yaw: heading,
+                        crouch: m.crouched,
+                        sprint: m.sprinting,
+                        airborne: !m.grounded && (m.air_time > 0.15 || m.velocity.y > 1.0),
+                        aim_pitch: s.aim.view_pitch().to_radians(),
+                        aim_yaw: 0.0,
+                        aiming: s.input.fire || s.input.ads || s.gun.ads > 0.01 || fired_recently,
+                        shots: std::mem::take(&mut ex.anim_shots),
+                        reloading: s.gun.reload.is_some(),
+                        hit: ex.anim_hit.take().map(|d| (local * d).to_array()),
+                        dead: !alive,
+                    };
+                    anim.update(&rig.rig, dt * every as f32, &motion);
+                    if alive && rig_hitboxes {
+                        let root = Xform::new(Quat::from_rotation_y(heading).to_array(), m.feet.to_array());
+                        s.hitboxes.clear();
+                        s.hitboxes.extend(rig.hitboxes.pose(anim.model_pose(), &root).capsules.iter().map(|c| {
+                            let zone = match c.zone {
+                                soldier::Zone::Head => Zone::Head,
+                                soldier::Zone::Torso => Zone::Torso,
+                                soldier::Zone::Limb => Zone::Limb,
+                            };
+                            Hitbox::new(Vec3::from(c.a), Vec3::from(c.b), c.radius, zone)
+                        }));
+                        ex.pose_feet = m.feet;
+                        ex.pose_heading = heading;
+                    }
+                    posed = true;
+                }
+            }
+            if !alive {
+                s.hitboxes.clear();
+                return;
+            }
+            if rig.is_some() && rig_hitboxes {
+                if !posed && !s.hitboxes.is_empty() {
+                    // Between animator updates the capsules follow the feet.
+                    let turn = Quat::from_rotation_y(heading - ex.pose_heading);
+                    let (from, to) = (ex.pose_feet, s.mover.feet);
+                    for h in &mut s.hitboxes {
+                        h.a = to + turn * (h.a - from);
+                        h.b = to + turn * (h.b - from);
+                    }
+                    ex.pose_feet = to;
+                    ex.pose_heading = heading;
+                }
+            } else {
+                let m = &class.movement;
                 let height = if s.mover.crouched { m.crouch_height } else { m.stand_height };
                 let yaw = s.aim.view_yaw().to_radians();
+                s.hitboxes.clear();
                 s.hitboxes.extend(mannequin(height).iter().map(|h| h.placed(s.mover.feet, yaw)));
             }
-        }
-
-        agents.drain_notes(&mut self.notes);
-        for note in self.notes.drain(..) {
-            if let AgentNote::Stuck { soldier, stage, at } = note {
-                self.events.push(MatchEvent::Stuck { soldier, stage, pos: at });
+        };
+        match &self.pool {
+            Some(pool) => pool.install(|| {
+                self.soldiers
+                    .par_iter_mut()
+                    .zip(self.extra.par_iter_mut())
+                    .enumerate()
+                    .for_each(|(i, (s, ex))| pose_one(i, s, ex))
+            }),
+            None => {
+                for (i, (s, ex)) in self.soldiers.iter_mut().zip(self.extra.iter_mut()).enumerate() {
+                    pose_one(i, s, ex);
+                }
             }
         }
-        self.tick += 1;
-        &self.events
+    }
+
+    /// Phase 6: rifles in id order; shots become bolts.
+    fn weapons(&mut self, dt: f32) {
+        for i in 0..self.soldiers.len() {
+            let s = &mut self.soldiers[i];
+            if !s.is_alive() {
+                continue;
+            }
+            let class = &self.classes[s.class];
+            let input = s.input;
+            let m = &s.mover;
+            let winput = WeaponInput {
+                trigger: input.fire,
+                ads: input.ads,
+                reload: input.reload_pressed,
+                sprinting: m.sprinting,
+                blocked: m.is_mantling(),
+                speed_frac: m.speed() / class.movement.run_speed.max(1e-3),
+                airborne: !m.grounded,
+                crouched: m.crouched,
+            };
+            let wev = s.gun.tick(&winput, &class.weapon, dt);
+            let eye = s.eye();
+            for shot in &wev.shots {
+                // The shot leaves where the crosshair is, then the view kicks.
+                let view = Quat::from_euler(
+                    EulerRot::YXZ,
+                    s.aim.view_yaw().to_radians(),
+                    s.aim.view_pitch().to_radians(),
+                    0.0,
+                );
+                let cone =
+                    Quat::from_euler(EulerRot::YXZ, (-shot.spread.x).to_radians(), shot.spread.y.to_radians(), 0.0);
+                let dir = view * cone * Vec3::NEG_Z;
+                let id = BoltId(self.next_bolt);
+                self.next_bolt = self.next_bolt.wrapping_add(1);
+                let bolt = Bolt::new(eye, dir, class.bolt.speed, class.bolt.max_range);
+                let dir = bolt.dir;
+                self.bolts.push(BoltFlight { id, shooter: s.id, team: s.team, bolt, born: self.tick });
+                self.bolt_extra.push(BoltExtra { first_step: Some(shot.age), near: Vec::new() });
+                s.aim.kick(shot.kick);
+                s.fired_at = Some(self.tick);
+                s.score.shots += 1;
+                self.extra[i].anim_shots += 1;
+                self.events.push(MatchEvent::Shot { soldier: s.id, bolt: id, origin: eye, dir });
+                self.events.push(MatchEvent::Noise {
+                    source: s.id,
+                    pos: eye,
+                    radius: noise::GUNSHOT,
+                    kind: NoiseKind::Gunshot,
+                });
+            }
+            if wev.reload_started {
+                self.events.push(MatchEvent::Reload { soldier: s.id });
+            }
+            if wev.dry_fire {
+                self.events.push(MatchEvent::DryFire { soldier: s.id });
+            }
+            s.aim.recover(s.gun.since_shot, &class.weapon.recoil, dt);
+        }
+    }
+
+    /// Phase 7: every bolt one step (new ones by their age), in parallel;
+    /// hits merged in bolt-id order. Returns the deaths.
+    fn fly_bolts(&mut self, dt: f32) -> Vec<Death> {
+        if self.bolts.is_empty() {
+            return Vec::new();
+        }
+        let targets: Vec<Target> = self
+            .soldiers
+            .iter()
+            .filter(|s| s.is_alive() && !s.hitboxes.is_empty())
+            .map(|s| {
+                let n = s.hitboxes.len() as f32 * 2.0;
+                let centre = s.hitboxes.iter().fold(Vec3::ZERO, |c, h| c + h.a + h.b) / n;
+                let radius = s
+                    .hitboxes
+                    .iter()
+                    .map(|h| (h.a - centre).length().max((h.b - centre).length()) + h.radius)
+                    .fold(0.0, f32::max);
+                Target { id: s.id, team: s.team, centre, radius, head: s.head() }
+            })
+            .collect();
+        let soldiers = &self.soldiers;
+        let world = &*self.world;
+        let ff = self.config.friendly_fire;
+        let fly = |b: &mut BoltFlight, ex: &mut BoltExtra| -> BoltResult {
+            let step = ex.first_step.take().unwrap_or(dt);
+            let start = b.bolt.pos;
+            let dir = b.bolt.dir;
+            let reach = b.bolt.speed * step.max(0.0);
+            let hittable = |t: &&Target| t.id != b.shooter && (ff || t.team != b.team);
+            let candidates = targets
+                .iter()
+                .filter(hittable)
+                .filter(|t| segment_sphere(start, dir, reach, t.centre, t.radius))
+                .map(|t| (t.id, soldiers[t.id.index()].hitboxes.as_slice()));
+            let result = b.bolt.step(step, world, candidates);
+            let hit = match &result {
+                BoltStep::Target { target, .. } => Some(*target),
+                _ => None,
+            };
+            let travelled = (b.bolt.pos - start).length();
+            let mut near = Vec::new();
+            for t in targets.iter().filter(hittable) {
+                if Some(t.id) == hit || ex.near.contains(&t.id) {
+                    continue;
+                }
+                let along = (t.head - start).dot(dir).clamp(0.0, travelled);
+                let point = start + dir * along;
+                let distance = point.distance(t.head);
+                if distance < NEAR_MISS_RADIUS {
+                    ex.near.push(t.id);
+                    near.push((t.id, point, distance));
+                }
+            }
+            BoltResult { step: result, near }
+        };
+        let results: Vec<BoltResult> = match &self.pool {
+            Some(pool) => pool.install(|| {
+                self.bolts.par_iter_mut().zip(self.bolt_extra.par_iter_mut()).map(|(b, ex)| fly(b, ex)).collect()
+            }),
+            None => self.bolts.iter_mut().zip(self.bolt_extra.iter_mut()).map(|(b, ex)| fly(b, ex)).collect(),
+        };
+
+        let mut deaths = Vec::new();
+        let mut keep = Vec::with_capacity(results.len());
+        for (i, r) in results.into_iter().enumerate() {
+            let b = &self.bolts[i];
+            for (soldier, point, distance) in r.near {
+                self.events.push(MatchEvent::NearMiss { soldier, shooter: b.shooter, point, distance });
+            }
+            match r.step {
+                BoltStep::Flying => keep.push(true),
+                BoltStep::Expired => keep.push(false),
+                BoltStep::World(hit) => {
+                    self.events.push(MatchEvent::Impact {
+                        bolt: b.id,
+                        shooter: b.shooter,
+                        point: hit.point,
+                        normal: hit.normal,
+                        on_target: false,
+                    });
+                    keep.push(false);
+                }
+                BoltStep::Target { target, zone, point, distance } => {
+                    let (shooter, dir, id) = (b.shooter, b.bolt.dir, b.id);
+                    let from = point - dir * distance;
+                    let shooter_class = self.soldiers[shooter.index()].class;
+                    let amount = damage(&self.classes[shooter_class].damage, zone, distance);
+                    let enemy = self.soldiers[shooter.index()].team != self.soldiers[target.index()].team;
+                    let t = &mut self.soldiers[target.index()];
+                    if t.is_alive() && t.health > 0.0 {
+                        let dealt = amount.min(t.health);
+                        t.health -= amount;
+                        t.since_damage = 0.0;
+                        let killed = t.health <= 0.0;
+                        self.extra[target.index()].anim_hit = Some(dir);
+                        self.events.push(MatchEvent::Damaged { target, shooter, amount, zone, point, from, killed });
+                        if enemy {
+                            let sc = &mut self.soldiers[shooter.index()].score;
+                            sc.hits += 1;
+                            sc.headshots += u32::from(zone == Zone::Head);
+                            sc.damage += dealt;
+                        }
+                        if killed {
+                            deaths.push(Death { victim: target, killer: Some(shooter), zone: Some(zone), distance });
+                        }
+                    }
+                    self.events.push(MatchEvent::Impact { bolt: id, shooter, point, normal: -dir, on_target: true });
+                    keep.push(false);
+                }
+            }
+        }
+        let mut k = keep.iter();
+        self.bolts.retain(|_| *k.next().unwrap_or(&false));
+        let mut k = keep.iter();
+        self.bolt_extra.retain(|_| *k.next().unwrap_or(&false));
+        deaths
+    }
+
+    /// A soldier dies: the death clip starts, a ticket goes.
+    fn kill(&mut self, d: Death) {
+        let s = &mut self.soldiers[d.victim.index()];
+        if !s.is_alive() {
+            return;
+        }
+        s.life = Life::Dead { at: self.tick };
+        s.health = s.health.min(0.0);
+        s.hitboxes.clear();
+        s.score.deaths += 1;
+        let team = s.team;
+        if let Some(k) = d.killer
+            && k != d.victim
+            && self.soldiers[k.index()].team != team
+        {
+            self.soldiers[k.index()].score.kills += 1;
+        }
+        self.events.push(MatchEvent::Killed { victim: d.victim, killer: d.killer, zone: d.zone, distance: d.distance });
+        self.conquest.on_death(team, &mut self.events);
+    }
+
+    /// Regeneration and the respawn wait.
+    fn life(&mut self, dt: f32) {
+        let clip = (DEATH_CLIP_SECONDS / dt).round() as Tick;
+        let wait = (self.tuning.conquest.respawn_wait / dt).round() as Tick;
+        for (s, ex) in self.soldiers.iter_mut().zip(&mut self.extra) {
+            match s.life {
+                Life::Alive => {
+                    let t = &self.classes[s.class].soldier;
+                    s.since_damage += dt;
+                    if t.regen_rate > 0.0 && s.since_damage >= t.regen_delay && s.health < s.max_health {
+                        s.health = (s.health + t.regen_rate * dt).min(s.max_health);
+                    }
+                }
+                Life::Dead { at } if self.tick >= at + clip => {
+                    s.life = Life::Waiting { ready_at: at + wait, choice: ex.spawn_request.take() };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn log_inputs(&mut self) {
+        for (i, (input, s)) in self.inputs.iter().zip(&self.soldiers).enumerate() {
+            if s.is_alive() && self.last_logged[i] != Some(*input) {
+                self.last_logged[i] = Some(*input);
+                self.input_log.push(InputRecord { tick: self.tick, soldier: s.id, input: *input });
+            }
+        }
     }
 
     /// The human's input for the next ticks (kept until replaced).
@@ -302,7 +949,8 @@ impl Match {
         }
     }
 
-    /// Picks the post a waiting soldier spawns at once its wait is over.
+    /// Picks the post a dead or waiting soldier spawns at once its wait is
+    /// over.
     pub fn request_spawn(&mut self, id: SoldierId, post: PostId) -> Result<(), SpawnError> {
         let s = self.soldiers.get(id.index()).ok_or(SpawnError::NoSoldier)?;
         if post.index() >= self.scene.command_posts.len() {
@@ -316,39 +964,78 @@ impl Match {
                 *choice = Some(post);
                 Ok(())
             }
-            _ => Err(SpawnError::Alive),
+            Life::Dead { .. } => {
+                self.extra[id.index()].spawn_request = Some(post);
+                Ok(())
+            }
+            Life::Alive => Err(SpawnError::Alive),
         }
     }
 
-    /// Puts a soldier at a free spawn point of `post` (skipped when the
-    /// team cannot spawn there or no point is free).
-    fn spawn(&mut self, id: SoldierId, post: PostId) {
+    /// Puts a soldier at a free spawn point of `post`: no soldier within
+    /// the clear radius, the standing capsule fits, and preferably no
+    /// enemy can see it (a rule of the game, the same for everyone).
+    /// `Some(true)` when it spawned, `Some(false)` when no point is free,
+    /// `None` when the team may not spawn there.
+    fn spawn(&mut self, id: SoldierId, post: PostId) -> Option<bool> {
         let team = self.soldiers[id.index()].team;
         if !self.conquest.can_spawn(team, post) {
-            return;
+            return None;
         }
-        let Some(cp) = self.scene.command_posts.get(post.index()) else { return };
+        let units = usize::from(self.setup.team(team).units);
+        if self.soldiers.iter().filter(|s| s.team == team && s.is_alive()).count() >= units {
+            return None;
+        }
+        let cp = self.scene.command_posts.get(post.index())?;
         let n = cp.spawns.len();
+        if n == 0 {
+            return None;
+        }
+        // Presence is last tick's: check for enemies inside now too.
+        if let Some(v) = &cp.capture {
+            let inside = |s: &Soldier| {
+                let f = s.mover.feet;
+                v.contains(f.to_array()) || v.contains((f + Vec3::Y * 1.2).to_array())
+            };
+            if self.soldiers.iter().any(|o| o.is_alive() && o.team != team && inside(o)) {
+                return None;
+            }
+        }
         let clear = self.tuning.conquest.spawn_clear_radius;
         let class = &self.classes[self.soldiers[id.index()].class];
-        let body = crate::collide::Body { radius: class.movement.radius, height: class.movement.stand_height };
-        let start = self.spawn_cursor[post.index()];
-        let free = (0..n).map(|k| (start + k) % n).find(|&k| {
+        let body = Body { radius: class.movement.radius, height: class.movement.stand_height };
+        let start = self.spawn_cursor[post.index()] % n;
+        let enemies: Vec<Vec3> =
+            self.soldiers.iter().filter(|o| o.is_alive() && o.team != team).map(|o| o.eye()).collect();
+        let mut fallback = None;
+        let mut pick = None;
+        for k in (0..n).map(|k| (start + k) % n) {
             let p = Vec3::from(cp.spawns[k].position);
             let taken = self.soldiers.iter().any(|o| o.is_alive() && o.mover.feet.distance(p) < clear);
-            !taken && self.world.fits(body, p + Vec3::Y * 0.05)
-        });
-        let Some(k) = free else { return };
-        self.spawn_cursor[post.index()] = (k + 1) % n.max(1);
+            if taken || !self.world.fits(body, p + Vec3::Y * 0.05) {
+                continue;
+            }
+            let chest = p + Vec3::Y * 1.2;
+            let seen =
+                enemies.iter().any(|&e| e.distance(chest) < SPAWN_SIGHT_RANGE && self.world.clear_line(e, chest));
+            if !seen {
+                pick = Some(k);
+                break;
+            }
+            fallback.get_or_insert(k);
+        }
+        let Some(k) = pick.or(fallback) else { return Some(false) };
+        self.spawn_cursor[post.index()] = (k + 1) % n;
         let point = cp.spawns[k];
         let feet = Vec3::from(point.position) + Vec3::Y * 0.02;
+        let config = animator_config(class);
         let s = &mut self.soldiers[id.index()];
         s.mover = MoveState::new(feet, &class.movement);
         // A scene heading (0 faces +Z) as a view yaw (0 looks along -Z).
         s.aim = Aim { yaw: (point.yaw.to_degrees() + 180.0).rem_euclid(360.0), pitch: 0.0, recoil: Vec2::ZERO };
         s.gun = WeaponState::new(
             &class.weapon,
-            SimRng::stream(self.setup.seed, tag::WEAPON, self.tick ^ u64::from(id.0) << 32).next_u64(),
+            SimRng::stream(self.setup.seed, tag::WEAPON, self.tick ^ (u64::from(id.0) << 32)).next_u64(),
         );
         s.health = class.soldier.health;
         s.max_health = class.soldier.health;
@@ -356,26 +1043,38 @@ impl Match {
         s.life = Life::Alive;
         s.feet_prev = feet;
         s.spawned_at = self.tick;
+        s.fired_at = None;
+        s.hitboxes.clear();
+        if let Some(a) = s.animator.as_mut() {
+            *a = Animator::new(config);
+        }
+        let ex = &mut self.extra[id.index()];
+        ex.anim_shots = 0;
+        ex.anim_hit = None;
+        ex.spawn_request = None;
         self.events.push(MatchEvent::Spawned { soldier: id, post, at: feet });
+        Some(true)
     }
 
     /// Alive soldiers inside each post's capture region, per team slot
     /// (feet or chest inside).
-    fn presence(&self) -> Vec<[u8; 2]> {
+    fn presence(&self) -> Vec<PostPresence> {
         self.scene
             .command_posts
             .iter()
             .map(|cp| {
-                let mut n = [0u8; 2];
+                let mut p = PostPresence::default();
                 if let Some(v) = &cp.capture {
                     for s in self.soldiers.iter().filter(|s| s.is_alive()) {
                         let feet = s.mover.feet;
                         if v.contains(feet.to_array()) || v.contains((feet + Vec3::Y * 1.2).to_array()) {
-                            n[s.team.slot()] = n[s.team.slot()].saturating_add(1);
+                            let slot = s.team.slot();
+                            p.count[slot] = p.count[slot].saturating_add(1);
+                            p.inside[slot].push(s.id);
                         }
                     }
                 }
-                n
+                p
             })
             .collect()
     }
@@ -451,6 +1150,22 @@ impl Match {
         &self.events
     }
 
+    /// The soldier history perception reads (the last half second).
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Death regions and the floor under the map.
+    pub fn kill_zones(&self) -> &KillZones {
+        &self.kill_zones
+    }
+
+    /// Every input change, with [`MatchConfig::record_inputs`] (the human's
+    /// mouse goes through [`Match::look`] and is not in it).
+    pub fn input_log(&self) -> &[InputRecord] {
+        &self.input_log
+    }
+
     pub fn tick(&self) -> Tick {
         self.tick
     }
@@ -500,6 +1215,31 @@ impl Match {
         self.tuning = tuning;
     }
 
+    /// Puts a soldier at `feet` looking at (`yaw`, `pitch`) degrees, alive
+    /// with full health and a full rifle (scripts and tests). A soldier
+    /// that was not alive spawns there, without a `Spawned` event.
+    pub fn debug_place(&mut self, id: SoldierId, feet: Vec3, yaw: f32, pitch: f32) {
+        let Some(s) = self.soldiers.get_mut(id.index()) else { return };
+        let class = &self.classes[s.class];
+        if !s.is_alive() {
+            s.health = class.soldier.health;
+            s.max_health = class.soldier.health;
+            s.gun = WeaponState::new(
+                &class.weapon,
+                SimRng::stream(self.setup.seed, tag::WEAPON, u64::from(id.0)).next_u64(),
+            );
+            s.life = Life::Alive;
+            s.spawned_at = self.tick;
+            if let Some(a) = s.animator.as_mut() {
+                *a = Animator::new(animator_config(class));
+            }
+        }
+        s.mover = MoveState::new(feet, &class.movement);
+        s.feet_prev = feet;
+        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch, recoil: Vec2::ZERO };
+        s.hitboxes.clear();
+    }
+
     /// Sets a post's owner and charge (scripts and HUD work).
     pub fn debug_set_post(&mut self, post: PostId, owner: Option<TeamId>, charge: f32) {
         if let Some(p) = self.conquest.posts.get_mut(post.index()) {
@@ -528,6 +1268,9 @@ impl Match {
             h.f32(s.aim.pitch);
             h.f32(s.health);
             h.u64(u64::from(s.gun.clip));
+            for b in &s.hitboxes {
+                h.vec3(b.a);
+            }
         }
         for b in &self.bolts {
             h.u64(u64::from(b.id.0));
@@ -541,6 +1284,64 @@ impl Match {
         h.u64(u64::from(self.conquest.tickets[1]));
         h.0
     }
+}
+
+/// The animator settings of a class: its reload time fits the reload clip.
+fn animator_config(class: &ClassSpec) -> AnimatorConfig {
+    AnimatorConfig { reload_time: class.weapon.reload_time, ..Default::default() }
+}
+
+/// The push between two alive soldiers, if they overlap: the unit
+/// horizontal direction from `a` to `b`, the distance to correct this
+/// tick (with the soft ease-out when `soft`), and `a`'s share of it.
+fn separation_pair(
+    a: &Soldier,
+    b: &Soldier,
+    classes: &[ClassSpec],
+    t: &crate::tuning::SeparationTuning,
+    dt: f32,
+    soft: bool,
+) -> Option<(Vec3, f32, f32)> {
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+    let (ma, mb) = (&classes[a.class].movement, &classes[b.class].movement);
+    let reach = ma.radius + mb.radius;
+    let d = flat(b.mover.feet - a.mover.feet);
+    let dist = d.length();
+    if dist >= reach {
+        return None;
+    }
+    // Only bodies at about the same height touch.
+    let height = ma.stand_height.min(mb.stand_height) * 0.8;
+    if (b.mover.feet.y - a.mover.feet.y).abs() > height {
+        return None;
+    }
+    let n = if dist > 1e-4 {
+        d / dist
+    } else {
+        // Exactly on top of each other: a fixed direction from the ids.
+        let angle = (a.id.0 as f32 * 2.399_963 + b.id.0 as f32 * 0.618) % std::f32::consts::TAU;
+        Vec3::new(angle.cos(), 0.0, angle.sin())
+    };
+    let overlap = reach - dist;
+    let before = flat(b.feet_prev - a.feet_prev).length();
+    let closed = (before.min(reach) - dist).max(0.0);
+    let ease = if soft { (t.gain * overlap).min(t.max_speed) * dt } else { 0.0 };
+    let c = (closed + ease).min(overlap);
+    if c <= 0.0 {
+        return None;
+    }
+    let moved_a = flat(a.mover.feet - a.feet_prev).length();
+    let moved_b = flat(b.mover.feet - b.feet_prev).length();
+    const EPS: f32 = 1e-4;
+    let share_a = (moved_b + EPS) / (moved_a + moved_b + 2.0 * EPS);
+    Some((n, c, share_a))
+}
+
+/// True when the segment from `start` along unit `dir` for `len` metres
+/// passes within `radius` of `centre`.
+fn segment_sphere(start: Vec3, dir: Vec3, len: f32, centre: Vec3, radius: f32) -> bool {
+    let along = (centre - start).dot(dir).clamp(0.0, len.max(0.0));
+    (start + dir * along).distance_squared(centre) <= radius * radius
 }
 
 /// FNV-1a over quantised values.
@@ -635,5 +1436,13 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(run(5), run(5));
+    }
+
+    #[test]
+    fn segment_sphere_culls() {
+        assert!(segment_sphere(Vec3::ZERO, Vec3::X, 10.0, Vec3::new(5.0, 0.5, 0.0), 1.0));
+        assert!(!segment_sphere(Vec3::ZERO, Vec3::X, 10.0, Vec3::new(5.0, 1.5, 0.0), 1.0));
+        assert!(!segment_sphere(Vec3::ZERO, Vec3::X, 3.0, Vec3::new(5.0, 0.0, 0.0), 1.0));
+        assert!(segment_sphere(Vec3::ZERO, Vec3::X, 3.0, Vec3::new(-0.5, 0.0, 0.0), 1.0));
     }
 }

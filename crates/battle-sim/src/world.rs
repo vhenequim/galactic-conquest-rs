@@ -12,7 +12,7 @@
 //! capsule overlaps nothing that stops bodies) and [`SceneWorld::floors`]
 //! (every surface on a vertical, top down).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::math::Pose;
@@ -27,10 +27,24 @@ use crate::collide::{
     Blocks, Body, CollisionWorld, Contact, ContactQuery, RayHit, ShapeWorld, StaticShape, SweepHit, SweepQuery,
     nearest, ray_shape, ray_shape_with,
 };
-use crate::shapes::shape_world;
+use crate::shapes::{TERRAIN_TILE, tiled_shape_world};
 
 /// Bounds larger than this (metres) count as unbounded.
 const HUGE: f32 = 1.0e6;
+
+thread_local! {
+    /// Candidate shape ids, reused by every query on this thread.
+    static IDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with this thread's candidate buffer (a fresh one if a query
+/// is already using it).
+fn with_ids<R>(f: impl FnOnce(&mut Vec<u32>) -> R) -> R {
+    IDS.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut ids) => f(&mut ids),
+        Err(_) => f(&mut Vec::new()),
+    })
+}
 
 /// One BVH over the shapes that block one kind of mover.
 #[derive(Clone)]
@@ -87,9 +101,11 @@ pub struct SceneWorld {
 
 impl SceneWorld {
     /// Every scene collider that stops bodies or bolts (see
-    /// [`crate::shapes::shape_world`]). A few tens of milliseconds on tat2.
+    /// [`crate::shapes::shape_world`]), with the terrain cut into small
+    /// tiles ([`crate::shapes::tiled_shape_world`]) so a query touches only
+    /// the cells near it. A few tens of milliseconds on tat2.
     pub fn build(scene: &BattleScene) -> SceneWorld {
-        SceneWorld::from_shapes(shape_world(scene))
+        SceneWorld::from_shapes(tiled_shape_world(scene, TERRAIN_TILE))
     }
 
     /// From any list of shapes (tests).
@@ -126,11 +142,12 @@ impl SceneWorld {
         let capsule = body.capsule();
         let pose = Pose::from_translation(body.center(feet));
         let aabb = capsule.compute_aabb(&pose);
-        let mut ids = Vec::new();
-        self.body.candidates(&aabb, &mut ids);
-        ids.iter().all(|&i| {
-            let s = &self.shapes[i as usize];
-            !query::intersection_test(&s.pose, s.shape.as_ref(), &pose, &capsule).is_ok_and(|r| r.intersecting)
+        with_ids(|ids| {
+            self.body.candidates(&aabb, ids);
+            ids.iter().all(|&i| {
+                let s = &self.shapes[i as usize];
+                !query::intersection_test(&s.pose, s.shape.as_ref(), &pose, &capsule).is_ok_and(|r| r.intersecting)
+            })
         })
     }
 
@@ -142,19 +159,20 @@ impl SceneWorld {
     pub fn floors(&self, x: f32, z: f32, y_max: f32, y_min: f32, out: &mut Vec<RayHit>) {
         const STEP: f32 = 1e-3;
         let mut y = y_max;
-        let mut ids = Vec::new();
         let aabb = Aabb::new(Vec3::new(x, y_min, z), Vec3::new(x, y_max, z));
-        self.body.candidates(&aabb, &mut ids);
-        for _ in 0..64 {
-            if y <= y_min {
-                break;
+        with_ids(|ids| {
+            self.body.candidates(&aabb, ids);
+            for _ in 0..64 {
+                if y <= y_min {
+                    break;
+                }
+                let ray = Ray::new(Vec3::new(x, y, z), Vec3::NEG_Y);
+                let hits = ids.iter().filter_map(|&i| ray_shape_with(&self.shapes[i as usize], &ray, y - y_min, false));
+                let Some(hit) = nearest(hits.filter(|h| h.distance > 0.0), |h| h.distance) else { break };
+                out.push(hit);
+                y = hit.point.y - STEP;
             }
-            let ray = Ray::new(Vec3::new(x, y, z), Vec3::NEG_Y);
-            let hits = ids.iter().filter_map(|&i| ray_shape_with(&self.shapes[i as usize], &ray, y - y_min, false));
-            let Some(hit) = nearest(hits.filter(|h| h.distance > 0.0), |h| h.distance) else { break };
-            out.push(hit);
-            y = hit.point.y - STEP;
-        }
+        })
     }
 
     fn cast(&self, index: &Index, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
@@ -188,17 +206,19 @@ impl CollisionWorld for SceneWorld {
         let start = Pose::from_translation(body.center(feet));
         let end = Pose::from_translation(body.center(feet) + dir * max_distance.max(0.0));
         let aabb = capsule.compute_aabb(&start).merged(&capsule.compute_aabb(&end));
-        let mut ids = Vec::new();
-        self.body.candidates(&aabb, &mut ids);
-        nearest(ids.iter().filter_map(|&i| q.against(&self.shapes[i as usize])), |h| h.distance)
+        with_ids(|ids| {
+            self.body.candidates(&aabb, ids);
+            nearest(ids.iter().filter_map(|&i| q.against(&self.shapes[i as usize])), |h| h.distance)
+        })
     }
 
     fn contacts(&self, body: Body, feet: Vec3, margin: f32, out: &mut Vec<Contact>) {
         let q = ContactQuery::new(body, feet, margin);
         let aabb = body.capsule().compute_aabb(&Pose::from_translation(body.center(feet))).loosened(margin.max(0.0));
-        let mut ids = Vec::new();
-        self.body.candidates(&aabb, &mut ids);
-        out.extend(ids.iter().filter_map(|&i| q.against(&self.shapes[i as usize])));
+        with_ids(|ids| {
+            self.body.candidates(&aabb, ids);
+            out.extend(ids.iter().filter_map(|&i| q.against(&self.shapes[i as usize])));
+        })
     }
 
     fn ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
@@ -242,9 +262,10 @@ mod tests {
     #[test]
     fn parity_with_the_brute_force_world_on_the_test_arena() {
         let scene = battle_scene::test_arena();
-        let brute = shape_world(&scene);
         let fast = SceneWorld::build(&scene);
-        assert_eq!(fast.shapes().len(), brute.shapes.len());
+        // The same shapes (terrain tiles included), tested one by one.
+        let brute = ShapeWorld { shapes: fast.shapes().to_vec() };
+        assert!(fast.shapes().len() > crate::shapes::shape_world(&scene).shapes.len(), "the terrain is tiled");
         let mut rng = SimRng::new(7);
         let point = |rng: &mut SimRng| Vec3::new(rng.range(-34.0, 34.0), rng.range(-1.0, 5.0), rng.range(-34.0, 34.0));
         let (mut sweeps, mut rays) = (0, 0);

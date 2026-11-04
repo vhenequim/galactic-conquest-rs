@@ -39,6 +39,15 @@ fn tat2_conquest_loads_and_passes_the_checks() {
         assert!(matches!(cp.team, 1 | 2), "{} team {}", cp.name, cp.team);
         assert!(cp.spawns.len() >= 9, "{} has {} spawns", cp.name, cp.spawns.len());
         assert!(cp.instance.is_some(), "{} has no instance", cp.name);
+        // com_bldg_controlzone: CaptureTime 10, NeutralizeTime~ 12, and the
+        // team icons its hologram shows (com_holo_controlzone names no model).
+        assert_eq!((cp.capture_time, cp.neutralize_time), (Some(10.0), Some(12.0)), "{}", cp.name);
+        assert_eq!(cp.holo_model, None, "{}", cp.name);
+        let icon = |side: &str| cp.team_icons.iter().find(|i| i.side == side).map(|i| i.model.as_str());
+        assert_eq!((icon("empire"), icon("alliance")), (Some("com_icon_imperial"), Some("com_icon_alliance")));
+        for i in &cp.team_icons {
+            assert!(s.render.models.contains_key(&i.model), "icon model {} loaded", i.model);
+        }
     }
     assert_eq!(s.regions.iter().filter(|r| r.kind == RegionKind::Capture).count(), 6);
 
@@ -134,4 +143,11 @@ fn headless_load_has_the_same_colliders() {
     assert_eq!(headless.colliders.len(), full.colliders.len());
     assert_eq!(headless.render.instances.len(), full.render.instances.len());
     assert_eq!(check::check(&headless), check::check(&full));
+    // The post class numbers do not need render data.
+    for (a, b) in headless.command_posts.iter().zip(&full.command_posts) {
+        assert_eq!(
+            (a.capture_time, a.neutralize_time, &a.team_icons),
+            (b.capture_time, b.neutralize_time, &b.team_icons)
+        );
+    }
 }

@@ -18,8 +18,8 @@ use crate::convert::{self, pose_from_transform, pose_from_world};
 use crate::geom::{self, Aabb};
 use crate::{
     Barrier, BattleScene, Blocks, Collider, CommandPost, Error, HintKind, HintNode, LoadOptions, Mask, NavGraph,
-    NavHub, NavLink, Owner, PlacedInstance, Pose, Region, RegionKind, Result, Shape, SpawnPoint, TerrainLayer,
-    TerrainRender, Texture, Volume, VolumeShape, units,
+    NavHub, NavLink, Owner, PlacedInstance, Pose, PostIcon, Region, RegionKind, Result, Shape, SpawnPoint,
+    TerrainLayer, TerrainRender, Texture, Volume, VolumeShape, units,
 };
 
 /// Class name prefix of the invisible collision boxes, which the game does
@@ -151,9 +151,21 @@ pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Resu
         }
     }
 
+    // Command post classes: capture and neutralise times, hologram, team icons.
+    let post_class_names: BTreeSet<String> =
+        view.command_posts(&parents).iter().map(|cp| cp.class.to_ascii_lowercase()).collect();
+    let post_classes: BTreeMap<String, PostClass> =
+        post_class_names.into_iter().map(|c| (c.clone(), post_class(&odf, &assets, &c))).collect();
+    let extra_models: BTreeSet<String> = post_classes
+        .values()
+        .flat_map(|p| p.holo_model.iter().chain(p.icons.iter().map(|i| &i.model)))
+        .filter(|m| assets.modls.contains_key(*m))
+        .cloned()
+        .collect();
+
     if options.render {
         let t = Instant::now();
-        build_render(&mut scene, &assets, tern.as_ref(), options);
+        build_render(&mut scene, &assets, tern.as_ref(), options, &extra_models);
         scene.timings.models = t.elapsed() - scene.timings.textures;
     } else {
         // Without render data no model is loaded; keep the names only.
@@ -166,6 +178,14 @@ pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Resu
 
     let t = Instant::now();
     build_gameplay(&mut scene, &view, &parents, setup);
+    for cp in scene.command_posts.iter_mut().chain(scene.other_posts.iter_mut()) {
+        if let Some(pc) = post_classes.get(&cp.class.to_ascii_lowercase()) {
+            cp.capture_time = pc.capture_time;
+            cp.neutralize_time = pc.neutralize_time;
+            cp.holo_model = pc.holo_model.clone();
+            cp.team_icons = pc.icons.clone();
+        }
+    }
     scene.teams = units::teams(setup);
     scene.conquest = units::conquest_rules(setup);
     let mut warnings = Vec::new();
@@ -188,15 +208,67 @@ pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Resu
     Ok(scene)
 }
 
-/// Models, textures, the terrain mesh and the sky.
+/// The property listing a post class's team icons (`com_icon_imperial
+/// empire`, one value per side); its name is not in the dictionary.
+const TEAM_ICON_HASH: u32 = 0xb642_10d2;
+
+/// What a command post's class chain says about it.
+#[derive(Debug, Clone, Default)]
+struct PostClass {
+    capture_time: Option<f32>,
+    neutralize_time: Option<f32>,
+    holo_model: Option<String>,
+    icons: Vec<PostIcon>,
+}
+
+/// `CaptureTime`, `NeutralizeTime` (gctool prints it `NeutralizeTime~`: a
+/// name recovered from its hash; the lookup is by hash either way), the
+/// geometry of the `HoloOdf~` class and the team icons of a post class.
+/// Model names are resolved to model keys where a loaded file holds them.
+fn post_class(odf: &OdfDb, assets: &AssetIndex<'_>, class: &str) -> PostClass {
+    let Ok(r) = odf.resolve(class) else { return PostClass::default() };
+    let seconds =
+        |key: &str| r.get(key).and_then(swbf_assets::odf::views::parse_f32).filter(|v| v.is_finite() && *v > 0.0);
+    let model = |name: &str| {
+        let g = name.trim().to_ascii_lowercase();
+        assets.resolve_model(&g).unwrap_or(g)
+    };
+    let holo_model = r
+        .get("HoloOdf")
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .and_then(|h| odf.resolve(h).ok())
+        .and_then(|h| h.get("GeometryName").map(str::trim).filter(|g| !g.is_empty()).map(model));
+    let icons = r
+        .defining(TEAM_ICON_HASH)
+        .map(|c| {
+            c.props
+                .iter()
+                .filter(|p| p.hash == TEAM_ICON_HASH)
+                .filter_map(|p| {
+                    let mut words = p.value.split_whitespace();
+                    let name = words.next()?;
+                    let side = words.next().unwrap_or_default().to_ascii_lowercase();
+                    Some(PostIcon { side, model: model(name) })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    PostClass { capture_time: seconds("CaptureTime"), neutralize_time: seconds("NeutralizeTime"), holo_model, icons }
+}
+
+/// Models, textures, the terrain mesh and the sky. `extra` names models
+/// no instance uses that are wanted anyway (post holograms and icons).
 fn build_render(
     scene: &mut BattleScene,
     assets: &AssetIndex<'_>,
     tern: Option<&terrain::Terrain>,
     options: &LoadOptions,
+    extra: &BTreeSet<String>,
 ) {
     let render = &mut scene.render;
     let mut wanted: BTreeSet<String> = render.instances.iter().filter_map(|i| i.model.clone()).collect();
+    wanted.extend(extra.iter().cloned());
     let sky_geometry: Vec<String> = assets.skies.iter().flat_map(|s| gc_scene::world::sky_dome_models(*s)).collect();
     for g in &sky_geometry {
         match assets.resolve_model(g) {
@@ -516,6 +588,7 @@ fn build_gameplay(scene: &mut BattleScene, view: &World, parents: &ClassParents,
                 capture_time: None,
                 neutralize_time: None,
                 holo_model: None,
+                team_icons: Vec::new(),
                 name: cp.name.clone(),
                 class: cp.class.clone(),
                 label: cp.label.clone(),
