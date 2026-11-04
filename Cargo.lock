@@ -509,6 +509,9 @@ dependencies = [
  "battle-scene",
  "battle-sim",
  "glam",
+ "png",
+ "rayon",
+ "swbf-assets",
  "thiserror 2.0.21",
 ]
 
