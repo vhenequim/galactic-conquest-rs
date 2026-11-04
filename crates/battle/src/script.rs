@@ -8,19 +8,31 @@
 //! 1.0     look          10 -2 0.25      # degrees right and up, over seconds
 //! 1.0     lookat        0 5             # absolute yaw and pitch, degrees
 //! 1.2     fire          on              # fire, ads, sprint, crouch, walk, jump: on/off
-//! 1.3     press         jump            # one press: jump, crouch, reload, respawn
+//! 1.3     press         jump            # one press: jump, crouch, reload
 //! 2.0     shot          out/burst.png   # save a screenshot
 //! 2.0     debug         on              # the tuning overlay
 //! 2.0     god           on              # no lasting damage
 //! 2.0     slowmo        0.05            # 1/20 of the normal time per frame
+//! 0.0     spawn         cp1             # pick a post on the spawn screen (name or 1..6)
+//! 3.0     post          cp3 imp 0.4     # set a post: owner (imp, all, 1, 2, none), charge
+//! 3.0     difficulty    all hard        # a team's bots: easy, normal, hard, elite
+//! 3.0     bots          off             # bots stop thinking and spawning
+//! 3.0     follow        ALL-03          # view through a soldier (name, id, me or none)
+//! 3.0     select        ALL-03          # the soldier the AI debug view shows
+//! 3.0     aidebug       on              # the F4 AI debug view
+//! 3.0     kill          IMP-02 ALL-05 head  # a made-up kill feed line (killer may be none)
+//! 3.0     end           imp tickets     # end the match: winner (imp, all, none), reason
 //! 4.0     quit
 //! ```
 //!
 //! Lines run in time order (ties keep file order). The runner is pure:
-//! the Bevy driver in [`crate::player`] feeds it the simulation clock.
+//! the Bevy driver in [`crate::player`] feeds it the simulation clock and
+//! resolves names of posts, teams and soldiers against the match.
 
 use std::path::PathBuf;
 
+use battle_sim::Difficulty;
+use battle_sim::events::EndReason;
 use bevy::math::{Vec2, Vec3};
 
 /// Why a script could not be read.
@@ -49,8 +61,6 @@ pub enum Press {
     Jump,
     Crouch,
     Reload,
-    /// Respawn at the next spawn point.
-    Respawn,
 }
 
 /// One scripted action.
@@ -86,6 +96,38 @@ pub enum Action {
     /// Simulation seconds per rendered frame, as a fraction of the normal
     /// 1/60 s (slow motion for screenshots of fast things).
     Slowmo(f32),
+    /// Request a spawn at a post (its name, or its number on the spawn screen).
+    Spawn(String),
+    /// Set a post's owner (a team key, or `None` for neutral) and charge.
+    Post {
+        post: String,
+        owner: Option<String>,
+        charge: f32,
+    },
+    /// A team's bot difficulty from now on.
+    Difficulty {
+        team: String,
+        level: Difficulty,
+    },
+    /// Bots think and spawn (on) or stand (off).
+    Bots(bool),
+    /// View through a soldier (`None`: back to the human or the free camera).
+    Follow(Option<String>),
+    /// The soldier the AI debug view describes.
+    Select(String),
+    /// The F4 AI debug view.
+    AiDebug(bool),
+    /// A made-up kill for the kill feed.
+    Kill {
+        killer: Option<String>,
+        victim: String,
+        head: bool,
+    },
+    /// End the match now (the end screen without playing it out).
+    End {
+        winner: Option<String>,
+        reason: EndReason,
+    },
     Quit,
 }
 
@@ -173,8 +215,7 @@ impl Script {
                     ["jump"] => Action::Press(Press::Jump),
                     ["crouch"] => Action::Press(Press::Crouch),
                     ["reload"] => Action::Press(Press::Reload),
-                    ["respawn"] => Action::Press(Press::Respawn),
-                    _ => return Err(err("press takes jump, crouch, reload or respawn".into())),
+                    _ => return Err(err("press takes jump, crouch or reload".into())),
                 },
                 "shot" => match args {
                     [path] => Action::Shot(PathBuf::from(path)),
@@ -186,6 +227,61 @@ impl Script {
                     let v = nums(1, 0)?;
                     Action::Slowmo(v[0].clamp(0.001, 1.0))
                 }
+                "spawn" => match args {
+                    [post] => Action::Spawn(post.to_string()),
+                    _ => return Err(err("spawn takes a post".into())),
+                },
+                "post" => match args {
+                    [post, owner, charge] => {
+                        let charge = charge
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|c| c.is_finite())
+                            .ok_or_else(|| err(format!("bad charge {charge:?}")))?;
+                        let owner = (!owner.eq_ignore_ascii_case("none")).then(|| owner.to_string());
+                        Action::Post { post: post.to_string(), owner, charge: charge.clamp(0.0, 1.0) }
+                    }
+                    _ => return Err(err("post takes a post, an owner (team or none) and a charge".into())),
+                },
+                "difficulty" => match args {
+                    [team, level] => Action::Difficulty { team: team.to_string(), level: level.parse().map_err(err)? },
+                    _ => return Err(err("difficulty takes a team and a level".into())),
+                },
+                "bots" => Action::Bots(onoff()?),
+                "follow" => match args {
+                    [who] if who.eq_ignore_ascii_case("none") => Action::Follow(None),
+                    [who] => Action::Follow(Some(who.to_string())),
+                    _ => return Err(err("follow takes a soldier, me or none".into())),
+                },
+                "select" => match args {
+                    [who] => Action::Select(who.to_string()),
+                    _ => return Err(err("select takes a soldier".into())),
+                },
+                "aidebug" => Action::AiDebug(onoff()?),
+                "kill" => {
+                    let head = args.get(2).is_some_and(|w| w.eq_ignore_ascii_case("head"));
+                    match args {
+                        [killer, victim] | [killer, victim, _] if args.len() == 2 || head => Action::Kill {
+                            killer: (!killer.eq_ignore_ascii_case("none")).then(|| killer.to_string()),
+                            victim: victim.to_string(),
+                            head,
+                        },
+                        _ => return Err(err("kill takes a killer (or none), a victim and optionally head".into())),
+                    }
+                }
+                "end" => match args {
+                    [winner, reason] => {
+                        let reason = match reason.to_ascii_lowercase().as_str() {
+                            "tickets" => EndReason::Tickets,
+                            "posts" => EndReason::Posts,
+                            "timelimit" | "time" => EndReason::TimeLimit,
+                            _ => return Err(err(format!("bad reason {reason:?} (tickets, posts, timelimit)"))),
+                        };
+                        let winner = (!winner.eq_ignore_ascii_case("none")).then(|| winner.to_string());
+                        Action::End { winner, reason }
+                    }
+                    _ => return Err(err("end takes a winner (team or none) and a reason".into())),
+                },
                 "quit" => Action::Quit,
                 other => return Err(err(format!("unknown action {other:?}"))),
             };
@@ -252,6 +348,11 @@ impl ScriptRunner {
         total
     }
 
+    /// The file line of the last action returned (0 before any).
+    pub fn last_line(&self) -> usize {
+        self.next.checked_sub(1).and_then(|i| self.script.steps.get(i)).map_or(0, |s| s.line)
+    }
+
     /// Every action has run and no turn is left.
     pub fn finished(&self) -> bool {
         self.next >= self.script.steps.len() && self.turns.is_empty()
@@ -290,6 +391,32 @@ mod tests {
                 Err(ScriptError::Syntax { line: l, .. }) => assert_eq!(l, line, "{text}"),
                 other => panic!("{text}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn match_actions_parse() {
+        let s = Script::parse(
+            "0 spawn cp1\n1 post cp3 all 0.25\n1 post 2 none 0\n2 difficulty imp elite\n3 bots off\n\
+             4 follow ALL-03\n4 follow none\n5 kill IMP-01 ALL-02 head\n5 kill none ALL-02\n6 end imp tickets\n\
+             6 select 3\n6 aidebug on",
+        )
+        .unwrap();
+        let a: Vec<&Action> = s.steps.iter().map(|s| &s.action).collect();
+        assert_eq!(a[0], &Action::Spawn("cp1".into()));
+        assert_eq!(a[1], &Action::Post { post: "cp3".into(), owner: Some("all".into()), charge: 0.25 });
+        assert_eq!(a[2], &Action::Post { post: "2".into(), owner: None, charge: 0.0 });
+        assert_eq!(a[3], &Action::Difficulty { team: "imp".into(), level: Difficulty::Elite });
+        assert_eq!(a[4], &Action::Bots(false));
+        assert_eq!(a[5], &Action::Follow(Some("ALL-03".into())));
+        assert_eq!(a[6], &Action::Follow(None));
+        assert_eq!(a[7], &Action::Kill { killer: Some("IMP-01".into()), victim: "ALL-02".into(), head: true });
+        assert_eq!(a[8], &Action::Kill { killer: None, victim: "ALL-02".into(), head: false });
+        assert_eq!(a[9], &Action::End { winner: Some("imp".into()), reason: EndReason::Tickets });
+        assert_eq!(a[10], &Action::Select("3".into()));
+        assert_eq!(a[11], &Action::AiDebug(true));
+        for bad in ["0 post cp1 imp", "0 difficulty imp expert", "0 end imp sometime", "0 kill a b c", "0 spawn"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
         }
     }
 

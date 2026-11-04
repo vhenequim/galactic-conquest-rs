@@ -133,13 +133,6 @@
         regen_rate: 40.0,
         respawn_time: 2.0,
     ),
-    dummy: (
-        health: 400.0,
-        respawn_time: 3.0,
-        shooter_interval: 1.5,
-        shooter_spread_deg: 0.5,
-        shooter_damage: 40.0,
-    ),
     hud: (
         crosshair_min_gap: 3.0,
         crosshair_length: 9.0,

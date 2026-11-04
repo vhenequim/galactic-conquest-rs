@@ -1,255 +1,233 @@
-//! Shared combat state in the Bevy app: who can be hit ([`Target`]), their
-//! [`Health`], bolts in flight, and render interpolation of everything the
-//! fixed-rate simulation moves.
+//! The match's shots and hits as the app shows them: every bolt in flight
+//! drawn from [`battle_sim::Match::bolts`] as a streak between its last two
+//! steps, and the match's events turned into effect messages ([`Impact`],
+//! [`MuzzleFlashAt`]) and sounds.
 //!
-//! Anything that shoots writes a [`FireBolt`]; [`step_bolts`] moves every
-//! bolt each fixed step with swept rays against the world and every
-//! target's hitboxes, applies damage, and reports [`Damaged`] and
-//! [`Impact`]. Targets of the shooter's team are never hit.
+//! Bolts really leave the shooter's eye (the simulation's rule); their
+//! streaks start at the muzzle the viewer sees, the human's first-person
+//! rifle or a bot's drawn rifle, and join the true path over
+//! `bolt.converge_distance` metres.
 
-use avian3d::character_controller::move_and_slide::MoveAndSlide;
-use avian3d::prelude::SpatialQuery;
+use std::collections::{BTreeMap, BTreeSet};
+
+use battle_sim::events::MatchEvent;
+use battle_sim::sim::BoltFlight;
+use battle_sim::{BoltId, TeamId};
 use bevy::prelude::*;
 
 use crate::TuningRes;
-use crate::ballistics::{Bolt, BoltStep, damage};
-use crate::hitbox::{Hitbox, Zone};
-use crate::physics::AvianWorld;
+use crate::audio::{Sound, SoundKind};
+use crate::camera::{CameraView, WorldCamera, view_rotation, viewmodel_fov, world_fov};
+use crate::effects::EffectAssets;
+use crate::fpview::ViewmodelMuzzle;
+use crate::game::{MatchRes, MatchRestarted, SimEvent};
+use crate::soldiers::SoldierMuzzles;
+use crate::viewmodel::{carry_over, muzzle_in_view};
 
-/// Something bolts can hit: its team and its hitboxes in world space,
-/// refreshed by its owner every fixed step (empty when dead).
-#[derive(Component, Debug, Clone, Default)]
-pub struct Target {
-    pub team: u8,
-    pub hitboxes: Vec<Hitbox>,
-}
-
-/// Hit points.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub struct Health {
-    pub current: f32,
-    pub max: f32,
-    /// Seconds since the last damage.
-    pub since_damage: f32,
-}
-
-impl Health {
-    pub fn new(max: f32) -> Health {
-        Health { current: max, max, since_damage: f32::INFINITY }
-    }
-
-    pub fn is_dead(&self) -> bool {
-        self.current <= 0.0
-    }
-}
-
-/// How a bolt deals damage.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BoltDamage {
-    /// The tuned rifle damage, scaled by hit zone and distance.
-    Rifle,
-    /// A fixed amount, whatever the zone.
-    Flat(f32),
-}
-
-/// The look of a bolt.
+/// The colour of a bolt: team 1's (`bolt.color`, red) or team 2's
+/// (`bolt.enemy_color`, green).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoltLook {
     Player,
     Enemy,
 }
 
-/// Fire a bolt.
-#[derive(Message, Debug, Clone, Copy)]
-pub struct FireBolt {
-    /// Where the bolt really starts (the shooter's eye).
-    pub origin: Vec3,
-    pub dir: Vec3,
-    /// Where its streak starts (the viewmodel's muzzle), if elsewhere.
-    pub muzzle: Option<Vec3>,
-    pub speed: f32,
-    /// Seconds it has already flown (shots between fixed steps).
-    pub age: f32,
-    pub team: u8,
-    pub shooter: Option<Entity>,
-    pub damage: BoltDamage,
-    pub look: BoltLook,
+/// The bolt colour of a team.
+pub fn look_of(team: TeamId) -> BoltLook {
+    if team == TeamId::ONE { BoltLook::Player } else { BoltLook::Enemy }
 }
 
-/// A target took damage.
-#[derive(Message, Debug, Clone, Copy)]
-pub struct Damaged {
-    pub target: Entity,
-    pub shooter: Option<Entity>,
-    pub amount: f32,
-    pub zone: Zone,
-    pub point: Vec3,
-    /// Where the bolt came from.
-    pub from: Vec3,
-    pub killed: bool,
-}
-
-/// A bolt stopped.
+/// A bolt stopped: sparks, a scorch mark and a flash of light.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct Impact {
     pub point: Vec3,
     pub normal: Vec3,
-    /// It hit a target, not the world.
+    /// It hit a soldier, not the world.
     pub on_target: bool,
     pub look: BoltLook,
 }
 
-/// A bolt in flight.
-#[derive(Component, Debug, Clone)]
-pub struct BoltFlight {
-    pub bolt: Bolt,
-    pub team: u8,
-    pub shooter: Option<Entity>,
-    pub damage: BoltDamage,
+/// A shot left a muzzle here: a brief light.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct MuzzleFlashAt {
+    pub at: Vec3,
     pub look: BoltLook,
-    pub origin: Vec3,
-    /// Drawn position (true position plus the muzzle offset) before and
-    /// after the last fixed step.
-    pub drawn_prev: Vec3,
-    pub drawn_curr: Vec3,
 }
 
-/// Positions before and after the last fixed step, for drawing in between.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
-pub struct Interp {
-    pub prev: Vec3,
-    pub curr: Vec3,
+/// A drawn bolt.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BoltView {
+    pub id: BoltId,
+    /// From the true start (the eye) to where the streak starts (the muzzle).
+    pub offset: Vec3,
 }
 
-impl Interp {
-    pub fn at(p: Vec3) -> Interp {
-        Interp { prev: p, curr: p }
-    }
-
-    /// Moves to `p`, keeping the old position for interpolation.
-    pub fn push(&mut self, p: Vec3) {
-        self.prev = self.curr;
-        self.curr = p;
-    }
-
-    /// Jumps to `p` without interpolating (teleports, respawns).
-    pub fn snap(&mut self, p: Vec3) {
-        self.prev = p;
-        self.curr = p;
-    }
-
-    pub fn lerp(&self, alpha: f32) -> Vec3 {
-        self.prev.lerp(self.curr, alpha)
-    }
+/// The drawn bolts by id, and the muzzle offsets of shots not drawn yet.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct BoltViews {
+    pub by_id: BTreeMap<BoltId, Entity>,
+    pub offsets: BTreeMap<BoltId, Vec3>,
 }
 
-/// Entities whose [`Transform`] translation follows their [`Interp`].
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct FollowInterp;
-
-/// Places every [`FollowInterp`] entity between its last two fixed steps.
-pub fn interpolate(fixed: Res<Time<Fixed>>, mut q: Query<(&Interp, &mut Transform), With<FollowInterp>>) {
-    let alpha = fixed.overstep_fraction();
-    for (i, mut t) in &mut q {
-        t.translation = i.lerp(alpha);
-    }
+/// Where the streak of a bolt is drawn: its head (between the last two
+/// steps, `alpha` of the way), its direction and length. `travelled` is
+/// the true distance flown at the last step, `step` the distance of one
+/// step.
+pub fn streak(
+    b: &battle_sim::ballistics::Bolt,
+    offset: Vec3,
+    step: f32,
+    alpha: f32,
+    converge: f32,
+    length: f32,
+) -> (Vec3, f32) {
+    let back = (step * (1.0 - alpha)).min(b.travelled).max(0.0);
+    let flown = b.travelled - back;
+    let f = if converge > 0.0 { (1.0 - flown / converge).clamp(0.0, 1.0) } else { 0.0 };
+    let head = b.pos - b.dir * back + offset * f;
+    (head, length.min(flown + 0.05).max(0.05))
 }
 
-/// Spawns new bolts and moves every bolt one fixed step.
+/// Turns the match's events into effect messages and sounds, and keeps
+/// where each new bolt's streak starts.
 #[allow(clippy::too_many_arguments)]
-pub fn step_bolts(
-    mut commands: Commands,
-    time: Res<Time>,
+pub fn route_events(
+    mut events: MessageReader<SimEvent>,
+    game: Res<MatchRes>,
+    view: Res<CameraView>,
     tuning: Res<TuningRes>,
-    spatial: SpatialQuery,
-    mover: MoveAndSlide,
-    mut fire: MessageReader<FireBolt>,
-    mut bolts: Query<(Entity, &mut BoltFlight)>,
-    mut targets: Query<(Entity, &Target, &mut Health)>,
-    mut damaged: MessageWriter<Damaged>,
+    muzzles: Res<SoldierMuzzles>,
+    vm: Res<ViewmodelMuzzle>,
+    mut bolts: ResMut<BoltViews>,
     mut impacts: MessageWriter<Impact>,
-    assets: Option<Res<crate::effects::EffectAssets>>,
+    mut flashes: MessageWriter<MuzzleFlashAt>,
+    mut sounds: MessageWriter<Sound>,
+    camera: Query<&Transform, With<WorldCamera>>,
+    real: Query<&crate::fpview::FpRig>,
 ) {
-    let world = AvianWorld { query: &spatial, mover: &mover };
-    let dt = time.delta_secs();
+    let m = &game.0;
     let t = &tuning.0;
-    let snapshot: Vec<(Entity, u8, Vec<Hitbox>)> = targets
-        .iter()
-        .filter(|(_, tg, h)| !h.is_dead() && !tg.hitboxes.is_empty())
-        .map(|(e, tg, _)| (e, tg.team, tg.hitboxes.clone()))
-        .collect();
-
-    let mut fly = |flight: &mut BoltFlight, step: f32| -> bool {
-        let candidates = snapshot
-            .iter()
-            .filter(|(e, team, _)| *team != flight.team && Some(*e) != flight.shooter)
-            .map(|(e, _, boxes)| (*e, boxes.as_slice()));
-        match flight.bolt.step(step, &world, candidates) {
-            BoltStep::Flying => true,
-            BoltStep::Expired => false,
-            BoltStep::World(hit) => {
-                impacts.write(Impact { point: hit.point, normal: hit.normal, on_target: false, look: flight.look });
-                false
-            }
-            BoltStep::Target { target, zone, point, distance } => {
-                let amount = match flight.damage {
-                    BoltDamage::Rifle => damage(&t.damage, zone, distance),
-                    BoltDamage::Flat(x) => x,
+    let me = m.human();
+    let first_person = view.is_human(m);
+    let ear = camera.single().map(|c| c.translation).ok();
+    let team_of = |id| m.soldier(id).map_or(TeamId::ONE, |s| s.team);
+    for SimEvent(e) in events.read() {
+        match e {
+            MatchEvent::Shot { soldier, bolt, origin, dir } => {
+                let Some(s) = m.soldier(*soldier) else { continue };
+                let muzzle = if Some(*soldier) == me && first_person {
+                    let fov = world_fov(t, s.gun.ads);
+                    let offset = match vm.0 {
+                        Some(p) => carry_over(p, viewmodel_fov(t, real.single().is_ok()), fov),
+                        None => muzzle_in_view(s.gun.ads, viewmodel_fov(t, false), fov),
+                    };
+                    *origin + view_rotation(s.aim.view_yaw(), s.aim.view_pitch(), 0.0) * offset
+                } else {
+                    muzzles.0.get(soldier.index()).copied().flatten().unwrap_or(*origin + *dir * 0.5)
                 };
-                if let Ok((_, _, mut health)) = targets.get_mut(target)
-                    && !health.is_dead()
-                {
-                    health.current -= amount;
-                    health.since_damage = 0.0;
-                    damaged.write(Damaged {
-                        target,
-                        shooter: flight.shooter,
-                        amount,
-                        zone,
-                        point,
-                        from: flight.origin,
-                        killed: health.is_dead(),
-                    });
+                bolts.offsets.insert(*bolt, muzzle - *origin);
+                let look = look_of(s.team);
+                flashes.write(MuzzleFlashAt { at: muzzle + *dir * 0.3, look });
+                if Some(*soldier) == me {
+                    sounds.write(Sound::new(SoundKind::Blaster));
+                } else if let Some(ear) = ear {
+                    let d = ear.distance(*origin);
+                    if d < 150.0 {
+                        sounds.write(Sound { kind: SoundKind::EnemyBlaster, volume: (8.0 / d.max(8.0)).max(0.12) });
+                    }
                 }
-                impacts.write(Impact { point, normal: -flight.bolt.dir, on_target: true, look: flight.look });
-                false
             }
-        }
-    };
-
-    for (e, mut flight) in &mut bolts {
-        flight.drawn_prev = flight.drawn_curr;
-        if fly(&mut flight, dt) {
-            flight.drawn_curr = flight.bolt.pos + flight.bolt.visual_offset();
-        } else {
-            commands.entity(e).despawn();
+            MatchEvent::Impact { shooter, point, normal, on_target, .. } => {
+                impacts.write(Impact {
+                    point: *point,
+                    normal: *normal,
+                    on_target: *on_target,
+                    look: look_of(team_of(*shooter)),
+                });
+            }
+            MatchEvent::Reload { soldier } if Some(*soldier) == me => {
+                sounds.write(Sound::new(SoundKind::Reload));
+            }
+            MatchEvent::DryFire { soldier } if Some(*soldier) == me => {
+                sounds.write(Sound::new(SoundKind::DryFire));
+            }
+            _ => {}
         }
     }
+}
 
-    for f in fire.read() {
-        let mut bolt = Bolt::new(f.origin, f.dir, f.speed, t.bolt.max_range);
-        if let Some(m) = f.muzzle {
-            bolt = bolt.with_muzzle(m, t.bolt.converge_distance);
+/// Narrowest a bolt is drawn, as an angle from the camera (radians): far
+/// bolts stay a couple of pixels wide.
+pub const MIN_BOLT_ANGLE: f32 = 0.0022;
+
+/// Draws every bolt in flight, spawning and removing streaks as bolts
+/// come and go.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn sync_bolts(
+    mut commands: Commands,
+    game: Res<MatchRes>,
+    fixed: Res<Time<Fixed>>,
+    tuning: Res<TuningRes>,
+    assets: Option<Res<EffectAssets>>,
+    mut views: ResMut<BoltViews>,
+    mut restarted: MessageReader<MatchRestarted>,
+    camera: Query<&Transform, (With<WorldCamera>, Without<BoltView>)>,
+    mut q: Query<(&BoltView, &mut Transform, &mut Visibility)>,
+) {
+    let m = &game.0;
+    let flights: &[BoltFlight] = m.bolts();
+    if restarted.read().count() > 0 {
+        views.offsets.clear();
+    }
+    let live: BTreeSet<BoltId> = flights.iter().map(|f| f.id).collect();
+    views.by_id.retain(|id, e| {
+        let keep = live.contains(id);
+        if !keep {
+            commands.entity(*e).despawn();
         }
-        let start = f.origin + bolt.visual_offset();
-        let mut flight = BoltFlight {
-            bolt,
-            team: f.team,
-            shooter: f.shooter,
-            damage: f.damage,
-            look: f.look,
-            origin: f.origin,
-            drawn_prev: start,
-            drawn_curr: start,
+        keep
+    });
+    let b = &tuning.0.bolt;
+    let alpha = fixed.overstep_fraction();
+    let eye = camera.single().map(|c| c.translation).ok();
+    let place =
+        |f: &BoltFlight, offset: Vec3| {
+            let step = f.bolt.speed * m.dt();
+            let (head, len) = streak(&f.bolt, offset, step, alpha, b.converge_distance, b.length);
+            let dir = f.bolt.dir;
+            // The capsule mesh is 2 long on Y; stretched, its caps taper the streak.
+            let centre = head - dir * (len * 0.5);
+            let thickness = eye.map_or(b.thickness, |e| b.thickness.max(e.distance(centre) * MIN_BOLT_ANGLE));
+            Transform::from_translation(centre)
+                .with_rotation(Quat::from_rotation_arc(Vec3::Y, dir))
+                .with_scale(Vec3::new(thickness, len * 0.5, thickness))
         };
-        // A shot fired inside the step has already flown for its age.
-        if f.age > 0.0 && !fly(&mut flight, f.age) {
-            continue;
+    for f in flights {
+        match views.by_id.get(&f.id) {
+            Some(&e) => {
+                if let Ok((v, mut t, mut vis)) = q.get_mut(e) {
+                    *t = place(f, v.offset);
+                    *vis = Visibility::Visible;
+                }
+            }
+            None => {
+                let offset = views.offsets.remove(&f.id).unwrap_or(Vec3::ZERO);
+                let look = look_of(f.team);
+                let mut e = commands.spawn((BoltView { id: f.id, offset }, place(f, offset), Visibility::Visible));
+                if let Some(a) = &assets {
+                    e.insert(a.bolt_bundle(look));
+                }
+                let id = e.id();
+                views.by_id.insert(f.id, id);
+            }
         }
-        flight.drawn_curr = flight.bolt.pos + flight.bolt.visual_offset();
-        let mut entity = commands.spawn((flight, Transform::from_translation(start), Visibility::Hidden));
-        if let Some(a) = &assets {
-            entity.insert(a.bolt_bundle(f.look));
+    }
+    // Offsets of shots whose bolt never showed (stopped within the step).
+    if views.offsets.len() > 256 {
+        let cut = views.offsets.len() - 256;
+        let old: Vec<BoltId> = views.offsets.keys().take(cut).copied().collect();
+        for id in old {
+            views.offsets.remove(&id);
         }
     }
 }
@@ -257,93 +235,28 @@ pub fn step_bolts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use battle_sim::ballistics::Bolt;
 
     #[test]
-    fn interp_lerps_and_snaps() {
-        let mut i = Interp::at(Vec3::ZERO);
-        i.push(Vec3::X);
-        assert_eq!(i.lerp(0.5), Vec3::new(0.5, 0.0, 0.0));
-        i.snap(Vec3::Y);
-        assert_eq!(i.lerp(0.3), Vec3::Y);
-        let mut h = Health::new(400.0);
-        assert!(!h.is_dead());
-        h.current -= 400.0;
-        assert!(h.is_dead());
-    }
-}
-
-#[cfg(test)]
-mod headless {
-    //! The bolt pipeline in an app without a window: avian's spatial
-    //! query, a target, a wall.
-
-    use std::time::Duration;
-
-    use avian3d::prelude::{Collider, PhysicsPlugins};
-    use bevy::time::TimeUpdateStrategy;
-
-    use super::*;
-    use crate::hitbox::mannequin;
-    use crate::physics::static_collider;
-
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin, PhysicsPlugins::default()))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
-            .insert_resource(Time::<Fixed>::from_hz(120.0))
-            .insert_resource(TuningRes::default())
-            .add_message::<FireBolt>()
-            .add_message::<Damaged>()
-            .add_message::<Impact>()
-            .add_systems(FixedUpdate, step_bolts);
-        app.finish();
-        app.cleanup();
-        app
-    }
-
-    fn fire(app: &mut App, origin: Vec3, dir: Vec3, team: u8) {
-        app.world_mut().write_message(FireBolt {
-            origin,
-            dir,
-            muzzle: None,
-            speed: 150.0,
-            age: 0.0,
-            team,
-            shooter: None,
-            damage: BoltDamage::Flat(40.0),
-            look: BoltLook::Enemy,
-        });
-    }
-
-    #[test]
-    fn bolts_hit_targets_and_stop_at_walls() {
-        let mut app = app();
-        let feet = Vec3::new(0.0, 0.0, -14.0);
-        let boxes = mannequin(1.9).iter().map(|h| h.placed(feet, 0.0)).collect();
-        let target = app.world_mut().spawn((Target { team: 1, hitboxes: boxes }, Health::new(400.0))).id();
-        app.world_mut().spawn((
-            Transform::from_xyz(5.0, 1.5, -10.0),
-            static_collider(Collider::cuboid(2.0, 3.0, 0.2), true, true),
-        ));
-        for _ in 0..3 {
-            app.update();
-        }
-        // Straight at the chest: hit.
-        let eye = Vec3::new(0.0, 1.45, 0.0);
-        fire(&mut app, eye, (feet + Vec3::Y * 1.3 - eye).normalize(), 2);
-        for _ in 0..30 {
-            app.update();
-        }
-        let h = app.world().get::<Health>(target).unwrap();
-        assert_eq!(h.current, 360.0, "the bolt hit the chest");
-        // Same team: no damage. Through the wall at x = 5: stopped.
-        fire(&mut app, eye, Vec3::NEG_Z, 1);
-        fire(&mut app, Vec3::new(5.0, 1.45, 0.0), Vec3::NEG_Z, 2);
-        for _ in 0..30 {
-            app.update();
-        }
-        assert_eq!(app.world().get::<Health>(target).unwrap().current, 360.0);
-        let bolts = app.world_mut().query::<&BoltFlight>().iter(app.world()).count();
-        assert_eq!(bolts, 1, "only the same-team bolt still flies");
+    fn streaks_trail_one_step_and_join_the_true_path() {
+        let mut b = Bolt::new(Vec3::ZERO, Vec3::NEG_Z, 600.0, 500.0);
+        let step = 5.0;
+        b.pos = Vec3::new(0.0, 0.0, -10.0);
+        b.travelled = 10.0;
+        let offset = Vec3::new(0.2, -0.1, 0.0);
+        // At the start of the frame the head is one step back, half joined.
+        let (head, len) = streak(&b, offset, step, 0.0, 10.0, 3.0);
+        assert!(head.abs_diff_eq(Vec3::new(0.1, -0.05, -5.0), 1e-5), "{head}");
+        assert_eq!(len, 3.0);
+        // At the end of it, on the true path.
+        let (head, _) = streak(&b, offset, step, 1.0, 10.0, 3.0);
+        assert!(head.abs_diff_eq(Vec3::new(0.0, 0.0, -10.0), 1e-5));
+        // A new bolt never draws behind its start, and starts short.
+        b.pos = Vec3::new(0.0, 0.0, -1.0);
+        b.travelled = 1.0;
+        let (head, len) = streak(&b, offset, step, 0.0, 10.0, 3.0);
+        assert!(head.abs_diff_eq(offset, 1e-5), "{head}");
+        assert!((len - 0.05).abs() < 1e-6);
+        assert_eq!(look_of(TeamId::TWO), BoltLook::Enemy);
     }
 }

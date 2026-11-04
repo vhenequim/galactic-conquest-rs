@@ -110,18 +110,35 @@ pub struct DrawOptions {
     pub layers: Option<RenderLayers>,
     /// No shadows (viewmodels).
     pub no_shadows: bool,
+    /// Culling bounds of every skinned part in the root's frame; `None`
+    /// never culls them (the bind-pose bounds do not follow the joints).
+    pub bounds: Option<Aabb>,
+}
+
+/// The entities of a spawned rig.
+#[derive(Debug, Clone, Default)]
+pub struct RigEntities {
+    /// One per joint, in skeleton order.
+    pub joints: Vec<Entity>,
+    /// The skinned parts and the weapon's parts.
+    pub meshes: Vec<Entity>,
+}
+
+/// Bounds that hold a soldier in any pose, standing or fallen: 3 m wide
+/// and 2.4 m tall around its feet.
+pub fn soldier_bounds() -> Aabb {
+    Aabb::from_min_max(Vec3::new(-1.5, -0.3, -1.5), Vec3::new(1.5, 2.4, 1.5))
 }
 
 /// Spawns the joints and meshes of a rig under `root`, joints at `pose`
-/// (one transform per joint, in the root's frame). Returns the joint
-/// entities, in skeleton order.
+/// (one transform per joint, in the root's frame).
 pub fn spawn(
     commands: &mut Commands,
     root: Entity,
     rig: &RigMeshes,
     pose: &[Xform],
     opts: &DrawOptions,
-) -> Vec<Entity> {
+) -> RigEntities {
     let joints: Vec<Entity> = (0..rig.joint_count)
         .map(|i| {
             let t = pose.get(i).map(transform).unwrap_or_default();
@@ -130,18 +147,21 @@ pub fn spawn(
             e
         })
         .collect();
+    let mut meshes = Vec::new();
     for (mesh, mat) in &rig.parts {
         let mut e = commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
             SkinnedMesh { inverse_bindposes: rig.inverse_bindposes.clone(), joints: joints.clone() },
-            // The bind-pose bounds do not follow the joints.
-            NoFrustumCulling,
-            Aabb::default(),
             Transform::default(),
         ));
+        match opts.bounds {
+            Some(b) => e.insert(b),
+            None => e.insert((NoFrustumCulling, Aabb::default())),
+        };
         decorate(&mut e, opts);
         let id = e.id();
+        meshes.push(id);
         commands.entity(root).add_child(id);
     }
     if let Some(&joint) = rig.weapon_joint.and_then(|j| joints.get(j)) {
@@ -149,10 +169,11 @@ pub fn spawn(
             let mut e = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default()));
             decorate(&mut e, opts);
             let id = e.id();
+            meshes.push(id);
             commands.entity(joint).add_child(id);
         }
     }
-    joints
+    RigEntities { joints, meshes }
 }
 
 fn decorate(e: &mut EntityCommands, opts: &DrawOptions) {

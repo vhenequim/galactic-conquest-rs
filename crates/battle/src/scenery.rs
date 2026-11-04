@@ -231,6 +231,11 @@ pub fn build_models(
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Scenery;
 
+/// A drawn instance: its index in the scene's render instances (command
+/// posts find their model by it).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneryInstance(pub usize);
+
 /// A sky dome, centred on the camera every frame.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyDome {
@@ -277,7 +282,7 @@ pub fn spawn_scenery(
         materials: models.values().map(Vec::len).sum(),
         ..default()
     };
-    for inst in render.instances.iter().filter(|i| i.visible) {
+    for (index, inst) in render.instances.iter().enumerate().filter(|(_, i)| i.visible) {
         let Some(parts) = inst.model.as_ref().and_then(|m| models.get(m)) else { continue };
         if parts.is_empty() {
             continue;
@@ -287,6 +292,7 @@ pub fn spawn_scenery(
         commands
             .spawn((
                 Scenery,
+                SceneryInstance(index),
                 Name::new(inst.name.clone()),
                 Transform::from_translation(pos).with_rotation(rot),
                 Visibility::default(),

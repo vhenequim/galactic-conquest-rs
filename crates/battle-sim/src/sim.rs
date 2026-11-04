@@ -500,6 +500,12 @@ impl Match {
         self.tuning = tuning;
     }
 
+    /// A soldier to change directly, for the app's scripts and debug tools
+    /// only (teleports, god mode); gameplay never calls it.
+    pub fn debug_soldier_mut(&mut self, id: SoldierId) -> Option<&mut Soldier> {
+        self.soldiers.get_mut(id.index())
+    }
+
     /// Sets a post's owner and charge (scripts and HUD work).
     pub fn debug_set_post(&mut self, post: PostId, owner: Option<TeamId>, charge: f32) {
         if let Some(p) = self.conquest.posts.get_mut(post.index()) {

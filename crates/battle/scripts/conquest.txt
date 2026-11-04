@@ -1,0 +1,59 @@
+# A Conquest play-through on Mos Eisley (tat2g_con): the spawn screen,
+# the map calibration overlay, spawning at cp1, a walk into cp3's capture
+# region, a capture in progress, the HUD with the kill feed, the F4 AI
+# debug view, a bot's eyes and the end screen.
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --script crates/battle/scripts/conquest.txt --mute
+# Positions are scene space (metres); yaw 0 looks along -Z. Screenshots go
+# to out/battle/. The kill feed lines are made up (`kill`) and the end is
+# forced (`end`) so the run does not depend on how the bots play.
+
+0.00  god     on
+
+# The spawn screen at the start, then with the F3 overlay: the AI graph's
+# hubs, the capture regions and spawn points over the game's map texture.
+0.05  shot    out/battle/conquest_spawn_screen.png
+0.10  debug   on
+0.15  shot    out/battle/minimap_calibration.png
+0.20  debug   off
+
+# Spawn at cp1 and look around: friends spawning at the post.
+0.30  spawn   cp1
+1.50  shot    out/battle/conquest_spawned.png
+1.60  look    180 0 1.0
+3.00  shot    out/battle/conquest_friends.png
+
+# To cp3, the rebels' post in the cantina: from the street east of it,
+# in through the side door and into its capture region, where the rebels
+# stand: contested.
+3.20  tp      48.5 0 81 0 0
+3.40  move    1 0
+4.50  lookat  90 0
+5.80  move    0 0
+6.00  lookat  150 -3
+6.30  shot    out/battle/conquest_in_cp3.png
+
+# A capture in progress: cp3 neutral with the Empire at 45 %, two kills in
+# the feed.
+6.40  post    cp3 none 0.45
+6.40  kill    IMP-02 ALL-05 head
+6.60  kill    ALL-03 IMP-04
+6.80  post    cp6 imp 0.6
+7.00  shot    out/battle/conquest_capture.png
+7.10  post    cp3 imp 1.0
+7.30  shot    out/battle/conquest_hud.png
+
+# The AI debug view, looking at the rebels around cp3.
+7.40  aidebug on
+7.70  shot    out/battle/conquest_ai_debug.png
+7.80  aidebug off
+
+# Through a rebel's eyes.
+7.90  follow  ALL-03
+8.30  shot    out/battle/conquest_follow.png
+8.40  follow  none
+
+# The end screen (forced: the Empire wins on tickets).
+8.60  end     imp tickets
+9.00  shot    out/battle/conquest_end.png
+9.20  quit
