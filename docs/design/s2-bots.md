@@ -1076,3 +1076,60 @@ sphere against the rebel's 0.15 m head and the rebel's chest capsule
 covers his backpack. The Rebels land about twice the Empire's headshot
 share and the Empire about 4 points more accuracy with the same AI. Evening
 them out is a gunplay decision for play-testing.
+
+## 13. Tactical gunplay, T1 and T2 (2026-11-04)
+
+`docs/design/tactical-brainstorm.md` (milestones T1 "crisp blasters" and T2
+"lethal and fair", with the decisions of its section 8) changed the rifle
+both bots and players fire, so the bots changed with it. Where the build
+now differs from sections 5 and 7:
+
+- **The weapon (`battle_sim::weapon`, `tuning`).** Shots bunch toward the
+  cone's centre; base spread hip 0.45 / ADS 0.02 degrees, first shot x0.8
+  after 0.25 s; bloom recovers between shots (0.12 s, 3 deg/s); moving
+  costs nothing below a quarter of run speed, then up to 3.0 (hip) / 1.2
+  (ADS) degrees at run speed. Riflemen have 160 HP. Each faction's rifle
+  is a class block over the shared numbers (`SimTuning::classes`, applied
+  after the original unit numbers): the E-11 60 damage, head x2, falloff
+  from 40 m to x0.8 at 80 m, light bloom and recoil; the A280 75 damage,
+  head x2.5 (a one-shot headshot), heavier bloom and recoil.
+- **Hitboxes (`soldier::hitbox`).** Every head is a 0.16 m sphere; torso
+  vertices more than 0.18 m behind their joint are gear (the rebel's pack)
+  and left out; the trunk stands upright and is at most 0.22 m thick. From
+  the front the rebel is now 9% bigger than the trooper (was 26%).
+- **Stopping to shoot (5.5, 5.6).** `counter_strafe` is now a chance per
+  fight (0.55, 0.8, 0.95, 1.0) of stopping before every burst at any range,
+  not only beyond 12 m: the trigger holds until the bot is under a quarter
+  of run speed, or for `stop_wait` (0.08, 0.2, 0.3, 0.4 s) at most. Hard
+  and elite bots tap the opposite key (`counter_tap`), the others let go.
+  A stop also stops a bot walking to its objective; the path follower is
+  told (`Follower::hold`) and neither stuck watch counts it.
+- **Bursts and head aim by rifle (`BotRifleTuning`, the class block's
+  `bots`).** Burst lengths within 12 m, 12 to 25 m and beyond 25 m: E-11
+  6-10, 4-8, 4-6; A280 6-10, 3-4, 1-2 (taps). A280 bots aim at the head in
+  half their aimed-down-sights engagements within 60 m (on top of the
+  level's `head_chance` at slow targets) and pause 20% less between
+  bursts: with the E-11's pauses the A280 bots fired a fifth fewer shots
+  and lost three matches in four.
+- **The lab.** `metrics` counts shots fired stopped (under a quarter of
+  run speed) by range band; `battle-lab summary` prints a run as tables;
+  `battle-lab gunplay` (`battle_sim::gunplay`) fires bursts at a torso
+  circle and prints the hit chance by shot number.
+
+Measured on Mos Eisley, 40 minutes cap (`out/t12/`, seeds 1 to 20 on
+normal, 1 to 5 on easy and elite):
+
+| | before | after |
+|---|---|---|
+| normal: Empire / Rebel wins | 40% / 60% | 45% / 55% (seeds 21 to 40: 65% / 35%) |
+| normal: median match | 6.9 min | 4.5 min |
+| normal: kills per minute | 32.7 | 55.5 |
+| normal: accuracy Empire / Rebels | 20.1% / 15.8% | 19.0% / 14.8% |
+| normal: headshot share Empire / Rebels | 6.8% / 14.6% | 8.0% / 13.2% |
+| normal: first hit to death (median) | 5.05 / 4.88 s | 1.20 / 0.98 s |
+| shots fired stopped, easy / normal / elite | 29% / 33% / 32% | 61% / 85% / 100% |
+| accuracy, easy / normal / elite (Empire) | 15.6% / 20.1% / 28.5% | 13.6% / 19.0% / 26.8% |
+
+The bot tuning was tested over 40 seeds on normal (55% Empire wins).
+Elite Rebels lose four matches in five (5 seeds): elite Empire bots land
+the E-11's 3-hit kills more often than elite A280 bots land headshots.

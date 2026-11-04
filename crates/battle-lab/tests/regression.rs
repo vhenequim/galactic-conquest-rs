@@ -9,7 +9,11 @@
 //! not all of the design's first guesses: Mos Eisley's posts are close, so
 //! the first contact comes about 9 s in (the design guessed 15 to 90 s),
 //! and with bots that fight for the posts instead of hiding a normal match
-//! takes about 6 minutes (4.5 to 9 over 20 seeds). The behaviour bands
+//! took about 6 minutes (4.5 to 9 over 20 seeds). With the lethal T1/T2
+//! gunplay (160 HP riflemen, `docs/design/tactical-brainstorm.md`) it takes
+//! about 4.5 (3 to 5.5); the 4 minute floor of the median holds over the
+//! six seeds below (4.95), and the match length is meant to grow back
+//! through revives and spawn waves, not tickets. The behaviour bands
 //! guard the review's findings: bots spent 60% of their time in the
 //! take-cover goal, fired 9% of their shots into the wall in front of
 //! them, and one trapped bot failed over 12,000 path searches in a match.
@@ -63,8 +67,10 @@ fn arena_8v8_matches_finish_with_kills() {
         assert!(m.max_path_failures_one <= 50, "seed {}: {} path failures", r.seed, m.max_path_failures_one);
     }
     // The arena's two posts are each team's only spawn, 40 m apart and in
-    // sight of each other: most matches end on tickets before either falls.
-    assert!(reports.iter().any(|r| r.metrics.captures + r.metrics.neutralizations > 0), "no post ever changed");
+    // sight of each other. Before the lethal T2 rifles an early rush took
+    // one in about one match of five; with 160 HP riflemen a push into the
+    // enemy's spawn dies first (none in 10 seeds at 120 tickets), so post
+    // changes are guarded by the tat2 tests (every team captures).
 }
 
 fn tat2() -> Option<Lab> {

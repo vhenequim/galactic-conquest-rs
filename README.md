@@ -156,9 +156,12 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   half a second at close range, react in 0.6 s, aim loosely and rarely
   flank; elite bots notice in a fifth of a second, react in 0.2 s, lead
   moving targets, pull their recoil down and flank whenever their squad
-  can. Within 15 m an easy bot hits about 20% of its shots, a normal one
-  about 30%, a hard one 40% and an elite one 55%. All numbers are in `crates/battle-ai/src/profile.rs` and
-  can be overridden in `crates/battle-ai/assets/difficulty.ron`.
+  can. Bots stop (counter-strafe) before they shoot, as you must: easy
+  ones fire about 60% of their shots stopped, normal ones 85%, elite ones
+  all. Within 15 m an easy bot hits about 20% of its shots, a normal one
+  about 30% and an elite one about 50%. All numbers are in
+  `crates/battle-ai/src/profile.rs` and can be overridden in
+  `crates/battle-ai/assets/difficulty.ron`.
 - Controls:
 
   | Input | Action |
@@ -214,7 +217,11 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   every friend within 40 m and the names of those within 25 m you can see;
   health, ammo and the crosshair (its gap is the true cone of fire; red
   over an enemy, blue over a friend, with the name after a quarter second);
-  hit markers, damage direction arcs and a red vignette when hurt. The end
+  hit markers, damage direction arcs and a red vignette when hurt; a hit
+  jolts your view (under a degree, gone in 0.15 s), and bolts passing
+  within 1.5 m of your head suppress you: darker screen edges, a slight
+  sway of the view (real: the crosshair still shows where bolts go) and
+  muffled sound, fading a second after the last one. The end
   screen shows the winner and why, both teams' ticket curves and the
   scoreboard (kills, deaths, captures, accuracy; your row reads `You`),
   without the rifle over it.
@@ -243,11 +250,22 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
 - Soldiers are both teams' riflemen (`imp_inf_rifleman`,
   `all_inf_rifleman`) with the original third-person rigs, animated by the
   original clips (walking, running, crouching, aiming, firing, reloading,
-  hit reactions, death), hit through capsules fitted to their skeleton
-  (head x2, torso x1, limbs x0.75). Rate of fire, clip, reload, damage,
-  health, run and strafe speed, jump and eye heights come from each
-  class's original data; sprint, ADS, spread, recoil and the 600 m/s bolts
-  are modern choices from the tuning file. To keep 56 soldiers fast, rigs
+  hit reactions, death), hit through capsules fitted to their skeleton:
+  every head is the same 0.16 m sphere (helmet or not), gear on the back
+  (the rebel's pack) is not body, and the trunk is at most 0.22 m thick.
+  Rate of fire, clip, reload, run and strafe speed, jump and eye heights
+  come from each class's original data; sprint, ADS, spread, recoil and the
+  600 m/s bolts are modern choices from the tuning file.
+- Gunplay (`docs/design/tactical-brainstorm.md`, T1 and T2): the first
+  shot goes where you aim, bloom recovers between shots, and moving costs
+  accuracy hard from a quarter of run speed up (stop, or tap the opposite
+  key, then shoot); recoil is a fixed pattern you learn to pull down.
+  Kills are fast: riflemen have 160 HP (the original 400 x 0.4) and
+  regenerate from 6 s after the last hit. The factions' rifles differ
+  like CS2's M4 and AK: the E-11 (60 damage, 6 shots/s, steady) kills in 3
+  body hits or a headshot and one more, losing a little damage beyond
+  40 m; the A280 (75 damage, 5 shots/s, kicks harder) kills in 3 body hits
+  or one headshot at any range. To keep 56 soldiers fast, rigs
   beyond 40 m cast no shadow, rigs outside the view are not posed, and
   distant rigs are animated less often (drawing only).
 - The first-person arms and E-11 are the game's own models, animated by the
@@ -260,7 +278,11 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   sensitivity in cm/360 and DPI, field of view (vertical, 59 = 90 horizontal
   at 16:9), speeds, acceleration and friction, jump, slide, mantle, the
   rifle's rate, spread, recoil pattern, reload and ADS times, bolt speed and
-  look, damage by zone, HUD timings, volume, the first-person sight. Save the
+  look, damage by zone, health, the hit flinch and suppression, HUD
+  timings, volume, the first-person sight, and (`classes`) each faction's
+  rifle: its health, damage, falloff, bloom and recoil over the shared
+  values, and how bots fire it. The class blocks win over the original
+  data. Save the
   file while the game runs and it reloads into the match; a broken file
   keeps the last good tuning and shows the error at the top of the screen.
   Values left out keep their defaults. The bots' difficulty numbers live in
@@ -302,6 +324,8 @@ cargo run --release -p battle -- --script crates/battle/scripts/conquest.txt --m
 cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
+cargo run --release -p battle -- --bots off --script crates/battle/scripts/t12_scorch.txt --mute
+cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/t12_suppression.txt --mute
 ```
 
 `s2_spectate.txt` and `s2_player.txt` (screenshots in `out/s2/`) show real
@@ -309,7 +333,11 @@ play: bots in the streets, a firefight, cover, a capture, the end of the
 match, and you shooting rebels. A spectated seed plays exactly the match
 `battle-lab` plays for that seed, so `battle-lab trace --seed 3` (kills,
 captures and the bots in cover, with times and positions) is how to find
-moments to film.
+moments to film. `t12_scorch.txt` fires 10-shot bursts at a wall 20 m away
+(standing aimed, standing from the hip, strafing) and photographs the
+scorch patterns; `t12_suppression.txt` stands in a firefight to show the
+hit flinch and suppression (screenshots in `out/t12/`). God mode keeps
+the player alive even through a one-shot headshot.
 
 The headless match simulator, `battle-lab`, plays the same matches without
 rendering, every soldier a bot, deterministic for a seed, to measure the
@@ -326,6 +354,8 @@ cargo run --release -p battle-lab -- duel --difficulty hard --target strafe
 cargo run --release -p battle-lab -- walk --walkers 56 --minutes 10      # navigation soak
 cargo run --release -p battle-lab -- nav-image --out out/nav/tat2.png
 cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2g_con.ron
+cargo run --release -p battle-lab -- summary out/lab/run.json             # Markdown tables
+cargo run --release -p battle-lab -- gunplay --ranges 20,40 --shots 10    # hit chance by shot number
 ```
 
 `run` prints one line per match (winner, reason, duration, tickets, kills,
@@ -335,8 +365,14 @@ the objective, side peeks that saw a target, shots into a wall within 2 m,
 the most path failures of one bot) and writes `out/lab/run.json` with
 everything (ticket curves, the post timeline, accuracy by range band,
 reaction times, time to kill from the first hit since full health, first
-contact, stuck and path-failure positions, view snaps) plus CSV files
-beside it.
+contact, stuck and path-failure positions, view snaps, and how many shots
+were fired standing still, by range) plus CSV files beside it. `summary`
+prints a run's wins, match length, kills per minute and per team the
+accuracy by range, headshot share, time from the first hit to death and
+shots fired stopped. `gunplay` fires bursts with each team's rifle at a
+torso-sized target at each range (standing, crouched, aimed, from the
+hip, strafing, after letting go of the keys, after a counter-strafe) and
+prints the hit chance by shot number.
 
 ## Using gctool
 

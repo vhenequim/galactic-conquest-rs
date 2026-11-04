@@ -1,0 +1,43 @@
+# T1 gunplay check on Mos Eisley: three 10-shot E-11 bursts at the long
+# wall west of the town (x -139.7), 20 m away, each leaving its own
+# scorch pattern, then a close look at each pattern. The crosshair (screen
+# centre) in each close-up is where the burst was aimed.
+# Run from the repository root (needs the install; no bots):
+#   cargo run --release -p battle -- --bots off --mute --script crates/battle/scripts/t12_scorch.txt
+# Screenshots go to out/t12/ (copy them aside to compare two builds).
+
+0.00  god     on
+0.10  spawn   cp1
+
+# 1. Standing, aimed down sights: aim at z -18, 1.8 m up the wall.
+1.00  tp      -119.73 0.1 -18 90 0
+1.60  ads     on
+2.20  fire    on
+3.75  fire    off
+4.00  ads     off
+
+# 2. Standing, from the hip: z -9.
+4.20  tp      -119.73 0.1 -9 90 0
+5.00  fire    on
+6.55  fire    off
+
+# 3. Strafing left (toward +Z) from the hip, firing from the start of
+# the strafe: the pattern runs from about z -2 to z 9.
+7.00  tp      -119.73 0.1 -3 90 0
+7.60  move    0 -1
+7.60  fire    on
+9.15  fire    off
+9.20  move    0 0
+
+# Close-ups: 4 m from the wall for the standing patterns, 10 m for the
+# strafing one (the crosshair is the aim point of 1 and 2).
+9.60  tp      -135.7 0.1 -18 90 0
+10.20 shot    out/t12/scorch_standing_ads.png
+10.40 tp      -135.7 0.1 -9 90 0
+11.00 shot    out/t12/scorch_standing_hip.png
+11.20 tp      -129.7 0.1 3.5 90 0
+11.80 shot    out/t12/scorch_strafing_hip.png
+# The whole wall from the firing line.
+12.00 tp      -119.73 0.1 -4 90 0
+12.60 shot    out/t12/scorch_overview.png
+12.80 quit
