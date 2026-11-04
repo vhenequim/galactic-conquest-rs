@@ -14,6 +14,12 @@ Decided 2026-11-02: first-person only; a fully modern shooter (aim down sights,
 recoil patterns, sprint, slide) themed by the original data; the first slice is
 one map with infantry only.
 
+Decided 2026-11-04: the game's focus moves from the Galactic Civil War
+(Empire against Rebels) to the Clone Wars (Republic against the CIS). You
+play a clone trooper on Mos Eisley (`tat2c_con`) against B1 and B2 droids;
+the GCW stays as a second era behind a flag. See "Clone Wars" below and
+`docs/design/clone-wars.md`.
+
 | Milestone | What you get | Estimate | Status |
 | --- | --- | --- | --- |
 | M0 Importers | Read textures, models and Lua scripts from your install; `gctool` CLI | 1 day | Done 2026-11-02 |
@@ -22,6 +28,7 @@ one map with infantry only.
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Playable 2026-11-04; tuning in play-tests |
 | S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; bots that react to fire; downed and revive; lean; careful bot movement (T1, T2, R1, T3 to T5; T6 to T8 alongside S3) | 7 to 10 weeks | T1 and T2 built 2026-11-04; R1 designed |
+| CW Clone Wars | Republic clones against CIS droids by default: B1 and B2 droids, asymmetric rifles, revive against repair, droid doctrine; GCW behind `--era gcw` (CW1a, CW1b, CW2a, CW2b, interleaved with S2.5) | 6 to 7 weeks | Decided 2026-11-04; spec written |
 | S3 Playable battle | Starts from the medic (T6): rifleman and engineer-medic, then sniper, rocketeer and officer; animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
@@ -227,14 +234,20 @@ in its section 8: Insurgency-like lethality, a CS-strong moving penalty,
 equal hitboxes, the factions' rifles like CS2's M4 and AK, headshots that
 kill outright, revives by anyone (slow) and medics (fast), spawn waves,
 and longer matches from those systems, never from more tickets. Each step
-is playable on its own and measured in the lab before the next.
+is playable on its own and measured in the lab before the next. Since
+the same day's switch to the Clone Wars, the faction rifles are the DC-15A
+and the E-5, and the CW steps sit between the T steps below.
 
 | Step | Contents | Status |
 | --- | --- | --- |
 | T1 Crisp blasters | Centre-weighted cone, reliable first shot, bloom that recovers between shots, stop to shoot, sight kick that matches the recoil, bot bursts and pauses | Built 2026-11-04 |
 | T2 Lethal and fair | 160 HP riflemen, each faction's rifle in tuning, equal hitboxes, hit flinch, suppression on the player, A280 head aim | Built 2026-11-04 |
 | R1 Reactive bots | Bots move to cover at the first hit instead of standing to trade shots, allies react to a friend being hit or killed, faster callouts, peeks, investigate and push, visible callouts and flinches (`docs/design/reactive-bots.md`) | Designed 2026-11-04 |
-| T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death | |
+| CW1a Droid models | In parallel with R1, in its own worktree: droid skeletons and animation banks, the hitbox fit, the B1 loaded as an extra class, the three Clone Wars class blocks, hits-to-kill tests | Decided 2026-11-04 |
+| CW1b Republic against CIS | After R1 is committed: one class per soldier, 24 clones against 30 droids, droid deaths and wrecks, Clone Wars becomes the default era, lab runs from both post sets | |
+| T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death; per era: clones downed, droids destroyed, spawn waves 12 s and 15 s | |
+| CW2a Numbers and support | The headcount the lab picks, clone engineer-medic (2 s revive) and B1 engineer repair beam, no droid regeneration, the player bonus, balance | |
+| CW2b Droid doctrine | Line advance, volleys with a visible tell, B2 moving cover, fire discipline, clone flanking and target priority | |
 | T4 Lean and stance | Q/E lean, eye and head in sync, bots lean-peek | |
 | T5 Careful movement | Smoothed paths, cover and wall hugging, formations, watch sectors, stamina | |
 | T6 Medic | Engineer as medic with the dispenser, cover-revive routine, regeneration capped at 50% | With S3 |
@@ -318,6 +331,38 @@ Left:
   is a decision for play-testing.
 - Play-testing by hand: does shot 2 still feel random, does strafing aimed
   feel right, do fights feel decisive but fair?
+
+## Clone Wars (decided 2026-11-04)
+
+You asked to focus on the Clone Wars instead of the Rebellion. The spec is
+`docs/design/clone-wars.md`. Your answers:
+
+- Mos Eisley stays, with the original Clone Wars mission `tat2c_con`.
+- You always play the Republic: a clone trooper with the DC-15A.
+- The CIS fields B1 battle droids as riflemen, with one B2 super battle
+  droid in each squad from the start.
+- Full asymmetry: the DC-15A is precise and one-taps clone and B1 heads;
+  the E-5 sprays and hits hard. Clones go down and are revived; droids are
+  destroyed and engineers repair them. Clones fight in tight fireteams;
+  droids come in greater numbers and advance in lines.
+- The GCW stays behind `--era gcw`; the Clone Wars are the default in the
+  battle, the lab and the galaxy map (already Clone Wars first).
+
+Order, against the work in flight:
+
+| Step | When | Estimate |
+| --- | --- | --- |
+| CW1a Droid models | Now, beside R1 and the sounds branch, in its own worktree | about 1 week |
+| CW1b Republic against CIS | After R1 is committed and blessed on `tat2g_con`; switches the default era | about 2 weeks |
+| T3 Downed and revive | With the era rule and spawn waves | as planned |
+| CW2a Numbers and support | After T3 | about 1.5 weeks |
+| CW2b Droid doctrine | After CW2a | about 2 weeks |
+| T4 to T8, S3 | After CW2b; bounding moves into T7 | as planned |
+
+Waiting for your answer (section 13 of the spec): whether hitboxes follow
+each model, whether the B2 takes 4 hits, whether B1 deaths cost half a
+ticket (default: 1 each), whether the B2 keeps the moving penalty (default:
+yes), and how extra droids scale when you play.
 
 ## S3 Playable battle
 

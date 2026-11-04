@@ -359,6 +359,15 @@ Each milestone is playable on its own and checked in the lab before the next one
 - **Revive: anyone slowly, medics fast.** Anyone: 5 s, back up at 25% health. Medic (the engineer): 2 s, full health.
 - **Prone comes last (T8),** after lean and revive. Bots use it rarely.
 
+**Changed 2026-11-04 (later the same day): the factions are now the Republic against the CIS.** You asked to focus the game on the Clone Wars instead of the Rebellion. The spec is `docs/design/clone-wars.md`; the GCW stays as a second era behind `--era gcw`, with everything above unchanged for it. For the Clone Wars default, it supersedes these GCW-specific items:
+
+- **The E-11 and A280 working numbers** (lethality bullet above, and section 2.5's Empire/Rebel counter-balance): replaced by the DC-15A (precise, one-taps clone and B1 heads, no falloff), the E-5 (sprays, hits hard, 2 torso hits on a clone up close) and the B2's wrist blaster. See `clone-wars.md` section 3.
+- **"Hitboxes: equalize"**: it was written for two human models and cannot hold for a B1 and a B2. The proposal is hitboxes fitted to each model at the same ratio, with fairness measured in outcomes; it waits for your answer (`clone-wars.md` sections 1.3 and 5).
+- **"The Rebels' one-tap also costs the Empire tickets"**: the one-tap is now the Republic's DC-15A, and droids are never downed, so every droid death costs a ticket (1 each by default).
+- **"Who is the medic"**: still the engineer, now the clone engineer, and its 2 s revive comes in CW2a, alongside the B1 engineer's repair beam, ahead of the rest of T6.
+
+Still in force for both eras: 2 to 3 torso hits (the B2 at 4 is a proposal waiting for your answer), headshots kill outright, the strong moving penalty (the B2 included), spawn waves every 10 to 15 s, 150 tickets and length from the systems, revive by anyone slowly and medics fast (clones only, since droids are never downed), prone last.
+
 1. **How lethal?**
    - (a) **4 body hits, 0.5 to 0.6 s** (recommended: the Battlefield/CS middle ground, with room to react).
    - (b) 3 body hits.

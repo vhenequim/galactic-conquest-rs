@@ -1,0 +1,864 @@
+# Clone Wars: Republic clones against CIS droids
+
+> **Status (2026-11-04):** final spec, not built. Nothing in the code has
+> changed. It moves the game from the Galactic Civil War (Empire against
+> Rebels) to the Clone Wars (Republic against the CIS). Values marked
+> **(ours)** are not in the original data: they are our design and must be
+> checked in `battle-lab` and in play-tests. Section 1.3 lists every place
+> this spec bends one of your earlier decisions; each one is also a question
+> in section 13 and is not final until you answer it. The research behind
+> the spec is in `out/cw/origdata/` (the original data), `out/cw/codemap/`
+> (code impact) and `out/cw/asym/` (asymmetry research). Those are scratch
+> folders and are not committed.
+
+This spec adds to `docs/design/tactical-brainstorm.md` (T1 to T8) and
+`docs/design/reactive-bots.md` (R1). It does not repeat them. Where it
+changes one of their rules, it says so.
+
+---
+
+## 1. Decisions
+
+### 1.1 Decided 2026-11-04 (your answers)
+
+- **Map:** Mos Eisley stays. We use the original Clone Wars Conquest mission
+  `tat2c_con` (sides `rep` and `cis`) instead of `tat2g_con`.
+- **Player side:** you always play the Republic: a clone trooper with the
+  DC-15A, the way you always played the Empire before.
+- **CIS roster:** B1 battle droids as riflemen, and some B2 super battle
+  droids mixed into squads from the start.
+- **Full asymmetry:**
+  - The rifles differ. The DC-15A is precise and rewards headshots. The E-5
+    sprays and hits hard.
+  - The revive rules differ. Clones go down and medics revive them. Droids
+    do not go down; engineers repair them.
+  - The tactics differ. Clones keep tight squads that bound and flank.
+    Droids advance in greater numbers and are weaker one by one.
+- **Eras:** the Galactic Civil War stays as a second era behind a flag. The
+  Clone Wars become the default everywhere: battle, lab and galaxy map.
+
+### 1.2 Earlier decisions still in force (`tactical-brainstorm.md`, section 8)
+
+- Insurgency-like lethality: 2 to 3 torso hits.
+- Headshots kill outright (no downed state, no revive).
+- A strong, CS-style moving penalty (hip 3.0, aimed 1.2, none below 25% of
+  run speed). **It applies to every class, the B2 included.**
+- Spawn waves every 10 to 15 s.
+- Longer matches come from the systems, never from more tickets (150 each).
+- Anyone revives slowly (5 s, 25% health); medics revive fast (2 s, full).
+- Prone comes last (T8).
+
+### 1.3 Changes to your decisions (each one waits for your answer)
+
+| # | Your rule | What this spec proposes | Default until you answer | Question |
+|---|---|---|---|---|
+| D1 | Equal hitboxes; the rifles carry the difference | Every class's hitboxes follow its own visible model by the same ratio; fairness is measured in outcomes (section 5) | Built as proposed in CW1a (there is no "equal" shape that fits a B1, a B2 and a clone); the GCW era keeps equal hitboxes | 13.1 |
+| D2 | 2 to 3 torso hits | The B2 takes **4** DC-15A torso hits (265 HP) | 265 HP in tuning; the fallback is 190 HP (3 torso hits). One number either way | 13.2 |
+| D3 | Never more tickets | A B1 costs the CIS 0.5 tickets, a B2 1.0 | **1.0 for every death.** No half-tickets are built until you agree | 13.3 |
+| D4 | A strong moving penalty for everyone | (Not proposed.) The earlier draft let the B2 fire while walking with no penalty. This spec keeps the penalty | The B2 has the shared penalty | 13.4 |
+
+Rules that look changed but are not: "headshots kill outright" still holds
+(droids are never downed, so every droid death is final anyway); revive by
+anyone only exists on the clone side because droids are never downed, as
+you asked; the wave intervals (12 s and 15 s) sit inside your 10 to 15 s.
+
+---
+
+## 2. What the original data gives us
+
+From our own importers on the install (details in `out/cw/origdata/`).
+
+| Fact | Value | What it means for us |
+|---|---|---|
+| `tat2c_con` vs `tat2g_con` | Same world (`tat2_con` layer), same 6 posts and owners, same spawn paths. 28 units and 150 tickets a side. Adds `SetTeamAggressiveness(1|2, 0.95)` and up to 3 droidekas. | The Republic takes the Empire's side of the map (team 1). `gctool battle tat2c_con` already loads with 0 problems. |
+| The vanilla CIS rifleman | `cis_inf_rifleman` is the **B2** (`cis_inf_sbdroid`, skeleton `sbdroid`, wrist blaster 90 damage at 4/s). | Picking "the first `*_inf_rifleman`" (`battle-sim/src/setup.rs:182-188`) would give an all-B2 army. |
+| The B1 with the E-5 | `cis_inf_marine` (`cis_inf_bdroid`, skeleton `bdroid`, `cis_weap_inf_rifle`). It is in `side/cis.lvl` but `tat2c_con` never adds it. | We load it as an extra class. Its model and texture are vanilla. No mod asset is needed. |
+| Vanilla class stats | All three classes (clone, B1, B2): 400 HP, run 7 m/s, turn 5, sprint (`typed_cis_inf_*.txt`, `typed_rep_inf_ep3_rifleman.txt`). | Every health, speed and turn difference in this spec is **ours**. |
+| DC-15A and E-5 | Identical in vanilla: 5 shots/s, 75 damage, clip 50, 300 m/s, same spread and recoil. | All rifle asymmetry is ours, in the class blocks. |
+| Wrist blaster | No weapon model and no `FirePointName` (the E-5 fires from `hp_fire`). | The B2 needs a fire point of our own (section 3.3). |
+| Droid damage | Every ordnance has `PersonScale` = `DroidScale` = 1. | Damage against droids is ours to set. |
+| Droid repair | The fusion cutter has `TargetDroid 0`, `DroidHealth 0`, lock range 4 m. | "Engineers repair droids" is new. We reuse the 4 m range. |
+| Voices | Clones: 197 chatter lines, with callouts for B1 (`_VOUnitNum82`), B2 (`_83`), droideka (`_81`), droid sniper (`_84`). B1: 171 lines. B2: no chatter, only 16 command lines. | Clones chatter; droids are terse. This identity is already in the data. |
+| Head offsets | The original shifts droid heads per class with `CollisionHeadOffset`: B1 (0, -0.11, +0.05), B2 (0, -0.2, 0). | These correct the original's bone-based head collision. Our heads are fitted to vertices, so we **do not** apply them (section 5.3). |
+| Animation banks | `bdroid` has 11 clips (no death, no hit reaction, no crouch); `sbdroid` 27; `sbdroidfp` 3. First-person arms `cis_1st_bdroid` and `cis_1st_sbdroid` exist. | Missing roles fall back to human clips (section 8.3). |
+| Sound | `sound/tat.lvl;tat2cw`, `rep_`/`cis_unit_vo_*` streams, `cw_music`. | The sounds branch reads the bank name from the mission. |
+
+---
+
+## 3. Faction sheets
+
+All values use the T1/T2 model: a shared `weapon` block in
+`crates/battle/assets/tuning.ron`, with per-class blocks applied after the
+original unit numbers (`apply_unit` in `crates/battle-sim/src/classes.rs`,
+spread in `WeaponState::spread()` in `crates/battle-sim/src/weapon.rs`).
+Only what differs from the shared block is listed. The shared block keeps
+T1's values: hip base 0.45°, aimed base 0.02°, hip move 3.0, aimed move 1.2,
+move threshold 0.25 of the class's own run speed, crouch 0.75, bloom
+recovery 0.12 s then 3°/s.
+
+**New plumbing** (all in `battle-sim`, section 11):
+
+- **`taken`**, on the **target's** class: a multiplier per zone. Zone
+  multipliers today come only from the shooter's class (`sim.rs:902` calls
+  `damage(&classes[shooter_class].damage, …)`). Only the B2 uses `taken`.
+  An `explosive` entry is reserved for S3's grenades and is not set now.
+- **`movement`**, a patch on `ClassTuning` (`battle-sim/src/tuning.rs:636`
+  has none today, and `apply_unit` sets run 7 from the ODF): run speed,
+  whether the class may sprint and slide, and the player's turn limit.
+  Bot turn rates live in `battle-ai/src/profile.rs` (an R1 file), so the
+  B2's slow turn arrives with the droid overlay in CW2b; until then the B2
+  turns like a clone.
+- **`name`** on the class block (the kill feed name; `weapon_name` in
+  `classes.rs:79-87` falls back to "E-11" today). `weapon_short`
+  (`battle/src/screens.rs:115`) takes the first word, so it already gives
+  "DC-15A", "E-5" and "B2".
+- **`fire_point`** for classes without a weapon model (the B2).
+
+**The 5% margin rule** (gate C3): no damage sum may sit within 5% of a
+target's health, so one tuning tweak cannot flip a hit count. It is tested
+for every shooter and target pair, at 0 m and beyond the falloff end, over
+these sequences: torso hits only, head hits only, and torso hits with one
+head or one limb hit. (A search over every mix of up to five zones found no
+4-hit B2 health that clears all of them, so sequences with two or more
+head or limb hits are not covered.) Between the falloff start and end the
+count changes with range by design; the tables give that range.
+
+### 3.1 Clone trooper rifleman, DC-15A (`rep_inf_ep3_rifleman`), the player's class
+
+The marksman's rifle. It takes the A280's T2 role: taps, and a one-shot
+headshot on a clone or a B1 at any range.
+
+| Field | Value | Note |
+|---|---|---|
+| Model / skeleton | `rep_inf_ep3trooper` / human | First person: arms `rep_1st_trooper` (`fpm/rep/reptroop.lvl`), rifle `rep_1st_weap_inf_rifle`. Both already load. |
+| Health | 160 | decided in T2 (ours; vanilla 400) |
+| Run / sprint | 7.0 / 9.1 m/s | vanilla run; stamina comes with T5 |
+| Rate, clip, reload | 5/s, 50, 1.5 s | original |
+| `damage.base` | 75 | original |
+| `head` / `torso` / `limb` | 2.5 / 1.0 / 0.75 | (ours) head 187.5: one tap on a clone or a B1, not on a B2 |
+| `falloff` | none | (ours) precision at range is its identity |
+| `bloom_per_shot` / `bloom_max` | 0.32 / 1.8 | (ours) between the E-11 (0.22) and the A280 (0.40) |
+| `first_shot_scale` | 0.8 | shared |
+| Recoil `vertical` / `vertical_late` / `climb_shots` | 0.55 / 0.25 / 5 | (ours) |
+| Recoil `horizontal` / `horizontal_bias` | 0.20 / 0.0 | (ours) |
+| Bots: bursts close / mid / long | (3, 5) / (2, 3) / (1, 2) | (ours) taps |
+| Bots: `head_chance_bonus` | (0.3, 1.0, 1.0, 1.0), `head_range` 80 m | the A280's T2 values; **never against a B2** (section 7.1) |
+| Bots: `pause_scale` | (0.8, 0.6, 0.5, 0.3) | the A280's |
+| Sight point | per first-person weapon | `battle/src/tuning.rs:259-280` is tuned on the E-11 scope; key it by weapon |
+| Kill feed name | "DC-15A blaster rifle" | |
+| Call sign | `CT-` plus 4 digits from the seed | e.g. CT-5597 |
+
+### 3.2 B1 battle droid rifleman, E-5 (`cis_inf_marine`)
+
+The spray gun. Hard-hitting bolts, a loose cone, no first-shot bonus and a
+small headshot reward. The droid that carries it is fragile and slow to
+react.
+
+| Field | Value | Note |
+|---|---|---|
+| Model / skeleton | `cis_inf_bdroid` / `bdroid` | needs the loader fix (section 5.2) |
+| Health | 120 (ours) | vanilla 400 |
+| Run / sprint | 6.3 / 8.2 m/s (ours) | 0.9 of a clone; **no stamina ever** (Galactic Contention's droid rule) |
+| Turn rate (bots) | 0.7 of a clone's (ours) | CW2b, in the droid overlay |
+| Rate, clip, reload | 5/s, 50, 1.5 s | original |
+| `damage.base` | 85 (ours) | "hits hard": 2 torso hits kill a clone (170) |
+| `head` / `torso` / `limb` | 1.35 / 1.0 / 0.75 (ours) | head 114.75: head plus any hit, never a one-tap |
+| `falloff` | start 30 m, end 60 m, min 0.75 (ours) | 2 torso hits kill to about 37 m, 3 beyond |
+| `hip_base` / `ads_base` | 0.9° / 0.12° (ours) | twice the clone's hip cone, six times its aimed cone |
+| `first_shot_scale` | 1.0 (ours) | no first-shot bonus |
+| `bloom_per_shot` / `bloom_max` | 0.45 / 2.2 (ours) | |
+| Recoil `vertical` / `vertical_late` / `climb_shots` | 0.45 / 0.25 / 6 (ours) | |
+| Recoil `horizontal` / `horizontal_bias` / `jitter` | 0.35 / 0.0 / 0.10 (ours) | more sideways wander |
+| Bots: bursts close / mid / long | (8, 12) / (6, 10) / (4, 8) (ours) | sprays |
+| Bots: `head_chance_bonus` | (0, 0, 0, 0); the droid overlay sets `head_chance` 0 | droids aim at centre mass |
+| Bots: `pause_scale` | (0.6, 0.5, 0.4, 0.3) (ours) | short pauses: it keeps spraying |
+| Kill feed name | "E-5 blaster rifle" | |
+| Call sign | `B1-` plus 3 digits | |
+
+The B1's aim numbers (cone, bloom, bursts) are a starting point. They are
+the second lever in the tuning order (section 12.2), after the headcount.
+
+### 3.3 B2 super battle droid, wrist blaster (`cis_inf_rifleman`)
+
+Walking cover. Slow, hard to kill, and it never ducks. Never controlled by
+the player.
+
+| Field | Value | Note |
+|---|---|---|
+| Model / skeleton | `cis_inf_sbdroid` / `sbdroid` | loader fix needed; the gun is part of the arm mesh |
+| Health | **265 (ours, D2)**; fallback 190 | 4 DC-15A torso hits; the fallback gives 3 |
+| Move | walk 4.2 m/s, no sprint, no slide (ours) | the `movement` patch; bots never crouch it (a behaviour rule; the clips exist) |
+| Turn rate (bots) | 90°/s, **180°/s within 5 m** (ours) | flanking pays, but a clone cannot circle it at arm's length (gate C16) |
+| Rate, clip | 4/s, 50 | original |
+| `damage.base` | 90 | original: 2 torso hits kill a clone (180) |
+| `head` / `torso` / `limb` | 1.0 / 1.0 / 0.65 (ours) | it does not aim; no head reward. Torso plus limb is 148.5, not a kill |
+| `falloff` | start 30 m, end 60 m, min 0.8 (ours) | 2 torso hits kill to about 47 m, 3 beyond |
+| `hip_base` = `ads_base` | 1.2° (ours) | it has no sights |
+| `hip_move` / `ads_move` | shared (3.0 / 1.2) | your moving-penalty rule holds (D4) |
+| `bloom_per_shot` / `bloom_max` | 0.30 / 1.8 (ours) | |
+| `taken` (target side) | head 0.5 (fallback 190 HP: head 0.7) (ours) | a DC-15A headshot does 93.75, not 187.5 |
+| `fire_point` | wrist end of `bone_r_forearm` on the `sbdroid` rig, 0.12 m along the forearm axis, from the aim pose `sbdroid_rifle_standalert_idle_emote` | measured in CW1a; a screenshot check in CW1b shows bolts leaving the wrist |
+| Secondary (later, S3) | trishot 3 x 90, wrist rocket 100 + 250 splash | original data |
+| Kill feed name | "B2 wrist blaster" | |
+| Call sign | `B2-` plus 3 digits | |
+
+### 3.4 Hits to kill, both ways (exact; unit tests, gate C3)
+
+Every hit lands; time = (hits − 1) ÷ rate. These are exact. The duel hit
+rates that turn them into real times to kill are **measured in CW1b**
+(`battle-lab duel`, gate C5), not assumed.
+
+| Shooter → target | Torso hits | On paper | Heads | Mixes |
+|---|---|---|---|---|
+| DC-15A → B1 (120) | 2 (150) | 0.20 s | 1 (187.5) | torso + limb 131: kills; 2 limbs 112.5: does not |
+| DC-15A → B2 (265, head x0.5) | 4 (300) | 0.60 s | 3 (281) | 3 torso + limb 281: kills; 2 torso + head 244: does not |
+| DC-15A → B2, fallback (190, head x0.7) | 3 (225) | 0.40 s | 2 (262) | head + torso 206: kills |
+| E-5 → clone (160), within 30 m | 2 (170) | 0.20 s | 2 (229.5) | head + any hit kills; torso + limb 148.75: does not |
+| E-5 → clone, beyond 60 m (x0.75) | 3 (191) | 0.40 s | 2 (172) | head + torso 149.8: does not |
+| B2 → clone, within 30 m | 2 (180) | 0.25 s | 2 | torso + limb 148.5: does not |
+| B2 → clone, beyond 60 m (x0.8) | 3 (216) | 0.50 s | 3 | |
+
+For reference, GCW today: the E-11 kills in 3 torso hits (0.33 s), the
+A280 in 3 (0.40 s). Clone Wars duels are faster against B1s and slower
+against B2s.
+
+### 3.5 How the AK/M4 idea maps now
+
+- **The DC-15A takes the A280's role** (the AK's one-tap): precise, taps at
+  range, one headshot kills a clone or a B1. It loses close sprays to the
+  E-5.
+- **The E-5 is a new role:** the hard-hitting, hard-to-control spray gun
+  (PlanetSide's NC: "slow, kicks hard, hits hard"). It has a small headshot
+  reward and loses at range (falloff and cone).
+- **The E-11's "steady body kill" role is retired** from the Clone Wars. It
+  lives on in the GCW era unchanged.
+- **The difference you can read:** "tap the head" against "spray the body,
+  close in". The B2's card says "head x0.5, 4 hits to the chest".
+
+---
+
+## 4. Numbers asymmetry
+
+### 4.1 Headcount and squads
+
+| | CW1 | CW2 |
+|---|---|---|
+| Republic | 24 clones | 24 in 6 fireteams of 4 (from CW2a: one per fireteam is the clone engineer-medic) |
+| CIS | 30: 24 B1, 6 B2 | 30 in 6 squads of 5: 1 B2 + 4 B1 (from CW2a: one B1 is the engineer) |
+| Ratio CIS : Rep | 1.25 (starting value) | **swept, chosen by gate C1** |
+
+- **CW1 ships 24 against 30**, not the mission's 28 against 28: the B1's
+  low health and wide cone assume more droids. Unit counts per side are
+  already overrides (`MatchOverrides.units`, `battle-sim/src/setup.rs`), so
+  the era file just sets them.
+- **The headcount ratio is a swept setting**, not a derived one: CW1b runs
+  CIS 24 / 28 / 30 / 34 against 24 Republic (1.0, 1.17, 1.25, 1.42) and C1
+  picks the default. The ratio is capped at 1.6: above that, mass beats
+  positioning (Company of Heroes 3's lesson).
+- **The B2 rule:** exactly one B2 in every CIS squad of 4 or 5, never more;
+  smaller squads are all B1. At most 8 B2s alive per team. A B2's respawn
+  timer starts when it is destroyed. The cap is built in CW1b with per-side
+  squad sizes (today `lib.rs` splits a team with `chunks(SQUAD_SIZE)`,
+  `SQUAD_SIZE` 4, so a random split can put several B2s in one squad).
+- **Why more droids can be fair (illustration only):** with aimed fire,
+  Lanchester's square law says strength grows with numbers squared times
+  per-unit effectiveness (hit rate x rate ÷ hits needed). A droid that is
+  less effective per unit needs more numbers, between the linear (alleys)
+  and the square (plazas) ratio. This leaves out the B2s, the engineer,
+  waves and tickets, so it only explains the direction. The number comes
+  from C1.
+- **When you play:** you are better than a bot, so the Republic wins more
+  with you in it. The fix is **extra CIS droids when a human plays**, one
+  value per difficulty, **calibrated from the probe runs of gate C2**, not
+  fixed in advance. Bot skill already rises with difficulty, so the bonus
+  only corrects for you, not for the level. Extra droids fill the CIS
+  squads by the same rule as everyone else: a new squad of 4 or more gets
+  its B2, a smaller one is all B1.
+
+### 4.2 Tickets per death (150 each, unchanged)
+
+| Event | Republic loses | CIS loses |
+|---|---|---|
+| Clone downed (after T3) | 0 | |
+| Clone real death (headshot, bleed-out, give-up, finished off; before T3: any death) | 1 | |
+| B1 destroyed (rifleman or engineer) | | **1** (proposed 0.5, D3) |
+| B2 destroyed | | 1 |
+| Droideka (later) | | 1 |
+
+- **Default: every death costs 1 ticket.** Weights are an era setting, but
+  half-tickets (stored as 300 a side, shown rounded up; tickets are `u32`
+  today, `conquest.rs:83`) are built only if you agree to D3.
+- **How clones really die.** B1s aim at centre mass and an E-5 headshot
+  needs a second hit, so clones are rarely killed outright. After T3 most
+  clone tickets come from downed clones that bleed out or are finished.
+  Droids follow T3's finishing rule: they shoot a downed clone only when no
+  standing enemy is visible to them. Gate C7 reports the Republic's ticket
+  loss by cause (headshot, finished, bleed-out, give-up).
+
+### 4.3 Spawn waves (built with T3)
+
+Spawn waves are decided but not built: `conquest.respawn_wait` is still 5 s
+(`battle-sim/src/tuning.rs:427`).
+
+| | Republic | CIS |
+|---|---|---|
+| Wave interval | 12 s (ours) | 15 s (ours) |
+| Who comes back | every dead clone, joining its fireteam at the fireteam's post | every dead droid. A droid first refills its own squad if that squad has a living member; a squad with no living member re-forms whole (a "drop") with its B2 |
+| Waiting for a revive | worth it (T3) | not possible |
+
+No droid ever waits more than one wave. The lab measures the
+**alive-on-field ratio** (time-averaged alive CIS ÷ alive Republic) and
+reports it (C8).
+
+---
+
+## 5. Fairness with droid models
+
+### 5.1 The new rule (D1, waiting for your answer)
+
+1. **What you see is what you hit.** Every class's hitboxes follow its
+   visible model, with the same small inflation for all. No hidden padding
+   (the backpack lesson from T2).
+2. **Weak points must be readable.** The B1's long head is a one-tap for the
+   DC-15A. The B2's sunk head counts x0.5. Both are on the class card.
+3. **Fairness is measured in outcomes:** the hits-to-kill table (3.4), the
+   duel targets and the win bands (section 12). A thin B1 is hard to hit per
+   shot; its 120 HP and slow reactions are the price of that. A B2 is about
+   as big as a clone from the front (measured below), not an easy target:
+   it pays for its health with speed (4.2 m/s, no sprint), a slow turn and
+   never taking cover.
+
+### 5.2 Measured today (`out/cw/origdata/droidrig_out.txt`)
+
+Areas in m², from 1 cm ray grids, each droid on its own skeleton, alert-idle
+pose, with today's hitbox rules (`crates/soldier/src/hitbox.rs`).
+
+| | Clone | B1 | B2 |
+|---|---|---|---|
+| Head hitbox, front / side | 0.068 / 0.066 | 0.042 / **0.009** | 0.059 / 0.027 |
+| Body hitboxes, front / side | 0.79 / 0.91 | 0.72 / 0.67 | **1.26** / 0.87 |
+| Visible mesh, front / side | 0.67 / 0.75 | **0.33** / 0.36 | 0.63 / 0.58 |
+| Visible head, front / side | 0.077 / 0.081 | 0.031 / 0.027 | 0.023-0.037 / 0.028 |
+| Hitboxes ÷ visible, front | 1.29 | **2.28** | **2.08** |
+| Height in idle | 1.74 m | 2.02 m | 1.91 m |
+
+In the run clip the B1's head hitbox shows only 0.005 m² from the side.
+
+What is wrong:
+
+- **The loader ignores `SkeletonName`.** `crates/soldier/src/load.rs:180-206`
+  binds every model to `human_0`/`human_1`. On the human rig the B1's head
+  sits 9 cm low, the B2's arms are short, and **the B2's head hitbox lands
+  at pelvis height**. No B2 vertex is skinned to `bone_head`, so `fallback()`
+  in `hitbox.rs` centres it halfway to a child joint at the origin.
+- **The B1's chest swallows its head.** Fifteen backpack vertices sit
+  0.15 to 0.18 m behind the ribcage joint, inside `TORSO_BACK_DEPTH` 0.18,
+  and stretch the chest capsule (r 0.216) up to about 2.13 m.
+- **The B1 head is a 32 cm ball** (`HEAD_RADIUS` 0.16) around a head that is
+  12 cm wide and 34 cm long. Its neck (r 0.134) and feet (r 0.13) are also
+  far fatter than the mesh.
+- **The B2's inflation is mostly in the limbs:** 0.98 of its 1.32 m² front
+  area, with upper arms at r 0.166. Its "head" is a ribcage dome.
+
+### 5.3 The fix: a per-class hitbox fit
+
+The patch values are **the output of a fit, not fixed numbers.** A `hitbox`
+block in each class's tuning records the result, and an install test
+re-runs the fit and checks it.
+
+- **What the fit sets, per class:** the skeleton (`human`, `bdroid`,
+  `sbdroid`), the head shape (sphere or capsule along the head's long axis)
+  and its radius, each limb and neck radius, `back_depth`, the chest-top
+  cap and `trunk_max_radius`.
+- **How:** for each zone, choose the shape that covers the vertices skinned
+  to that zone's bones, then scale every radius so the zone's area matches
+  the visible mesh by the target ratio, over three poses (idle, run, crouch
+  where the class crouches). No original `CollisionHeadOffset` is applied:
+  those correct bone-based collision, and our heads are fitted to vertices,
+  so applying them would correct twice.
+- **Where it runs:** a `soldier` tool in CW1a writes the values to
+  `tuning.ron`; the install tests read them back and check the gates.
+
+Gates (C21), as `soldier` install tests on each Clone Wars class in its
+idle, run and crouch poses (crouch only for the clone until a droid crouch
+clip passes its screenshot check):
+
+- Hitboxes ÷ visible mesh, front and side: **1.15 to 1.35**.
+- Head hitbox ÷ visible head, front and side: **0.8 to 1.2**.
+- Of the rays that hit the visible head, at least 90% hit the head zone.
+- The B2 head hitbox centre is within 5 cm of the visible head's centre.
+
+These gates apply to the Clone Wars classes only. The GCW classes keep T2's
+equal hitboxes, and the `tat2g_con` baseline does not move; their ratios
+are reported.
+
+Expected after the fit: front areas close to 1.25 x the visible mesh, so
+about 0.84 (clone), 0.41 (B1) and 0.79 (B2). The B1 is half a clone's
+target; the B2 is about a clone's.
+
+### 5.4 Silhouettes
+
+The three shapes already differ a lot: the clone 1.74 m and human, the B1
+2.02 m and stick-thin, the B2 1.91 m and top-heavy. The test is TF2's: render
+every unit flat black on grey at 15, 40 and 80 m (clone, clone engineer, B1,
+B1 engineer, B2). Five testers must name each correctly at least 90% of the
+time. The B1 engineer passes by its orange paint (`OverrideTexture
+cis_inf_battledroid_orange`); if the test fails, it gets a visible tool pack.
+
+---
+
+## 6. Revive and repair (CW2a)
+
+How each side plugs into T3 (downed and revive). Both sides get their
+support class in the same milestone, CW2a, so the factions are balanced
+with both in place.
+
+| | Clones | Droids |
+|---|---|---|
+| At 0 health | **Downed** (T3 rules: 25 s bleed-out, 100 HP downed body). A headshot kills outright. | **Destroyed.** No downed state. A wreck in pieces. |
+| Second chance | Anyone revives in 5 s to 25% (T3); the clone engineer in 2 s to full (CW2a) | None |
+| Healing while alive | Regeneration capped at 50% (CW2a) | No regeneration (CW2a). Repair beam (below). |
+| Tickets | Only a real death | Every destruction (4.2) |
+| The counter | Finish the downed clone, shoot the medic | Shoot the orange engineer, focus the B2 before it is repaired, flank it |
+
+**The clone medic** (`rep_inf_ep3_engineer`, from CW2a): the 2 s full
+revive, one per fireteam. It carries the DC-15A until S3 gives it the
+dispenser; T6 keeps the dispenser and the cover-revive routine.
+
+**The repair beam** (B1 engineer, `cis_inf_engineer`, from CW2a):
+
+- Range 4 m (the fusion cutter's original lock range). Line of sight needed.
+- **75 HP/s (ours):** a B1 from 1 HP to full in 1.6 s, a B2 in 3.5 s.
+- The engineer cannot fire while repairing. Taking a hit interrupts it.
+  It never repairs itself.
+- The beam is visible and makes a sound, so you can see who to shoot.
+- Until S3 gives it the shotgun and dispenser, the B1 engineer carries the E-5.
+- Code: a new `Repair` action beside T3's `Revive`, in the same interaction
+  system. The ODF has a `DroidHealth` field; we set our own value in tuning.
+
+**T3 changes for the era:** the downed rule is a side setting
+(`on_zero_health: Downed | Destroyed`), never hard-coded. The bots' Revive
+goal only exists on the Downed side. The Repair goal only exists on the side
+that has engineers with a repair beam.
+
+---
+
+## 7. Faction AI on top of R1
+
+Everything here sits on top of R1's reactive bots and is a per-side overlay
+in `battle-ai/assets/difficulty.ron` (a `sides: { "cis": (…) }` block over
+`BotProfile`). **Rules for every trait:** it changes timing or choices, never
+what a bot knows (the omniscience audit, R1 gate G19, stays at median 0).
+Every droid strength has a counter the player can see (the Dawn of War
+Necron lesson).
+
+### 7.1 Clone doctrine
+
+- **Fireteams of 4**, built by the existing bot squads (`squad.rs`: the
+  leader is the first living bot). You are not in a bot fireteam and bots
+  do not follow you; leading a fireteam comes with player squad orders in
+  S3 (question 13.8).
+- **Full R1 behaviour:** contact drill, cover at the first hit, callouts,
+  peeks, pushes.
+- **Aim by target class (CW1b):** clone bots aim at the head only at
+  targets whose head is worth more than the torso. Today the A280 rule aims
+  at the head whenever `head_chance_bonus` fires, whatever the target
+  (`battle-ai/src/brain.rs:2379-2380`); against a B2 (head x0.5) it would
+  waste shots. On a B2 they aim at centre mass.
+- **Flanking (CW2b):** 1 flanker per fireteam, at most 3 per team. A flank
+  starts when a droid line stays put for 4 s, or when a B2 is sighted.
+- **Target priority (CW2b, all visible):** a repairing B1 engineer, then a
+  B2 within 20 m, then the nearest B1.
+- **Bounding:** folded into T7 (one pair covers while the other moves 6 to
+  10 m, then corners and streets).
+- **Callouts:** the original `rep1_inf_chatter_*` categories, including the
+  per-target lines for B1 and B2.
+
+### 7.2 Droid doctrine (CW2b; normal, scaled by R1's ladder)
+
+| Trait | Rule | Its price |
+|---|---|---|
+| No fear | Suppression adds no aim error and never pins. No dive, no slide. Startle 0.05 to 0.1 s. | `react_chance` to *move* is 0.3: they mostly stand and shoot back, so they stay exposed. Target: droid exposed seconds after a hit 1.5 to 2 times a clone's (C12). |
+| Advance in lines | In contact, a B1 squad walks as a line abreast (3 m apart, no sprint within 40 m), then halts and volleys for 1.5 to 2 s every 6 to 10 m. | With the moving penalty, walking shots mostly miss. The halt is the clones' window. |
+| Volleys | Each droid fires only at the contact it perceives itself. A droid that is ready to fire waits up to 0.3 s for its squadmates, so the squad opens together; the volley never makes a droid fire earlier than it would alone. A tell of **at least 0.4 s** comes first: a servo whine when positional sound exists, and always a visual one (the line raises rifles together and the photoreceptors glow). The first 0.5 s of a volley uses the hip cone, aimed or not. | You see and hear the volley coming, and its first shots are loose. Gate C15. R1's gate G9 (how alerts spread) is unchanged: volleys change firing time, not alerts. |
+| Fire discipline | Hold fire beyond 50 m. Volley at 15 to 45 m. **Being hit, or a squadmate destroyed, lifts the hold at any range** for that squad for 10 s. | Long range belongs to the DC-15A, but droids answer a sniper (gate C14). |
+| Narrow programming | Contacts outside ±60° of the squad's advance take 1.5 times longer to notice. B1 turn rate 0.7. | Flanking pays. It changes speed, never knowledge. |
+| B2 as moving cover | The B2 leads toward the threat at 3.5 m/s, firing (with the moving penalty, mostly to suppress). B1s hold "shadow slots" 2 to 3 m behind it, away from the threat. When the B2 dies, the B1s fall back to cover. B2 turn 90°/s, 180°/s within 5 m. | Slow turn, no cover. Killing the B2 visibly breaks the formation. |
+| Cover by order | B1s take cover only on a squad order or after losing 2 in 5 s ("regroup on the B2"). B2s never take cover. | Predictable, so skill can exploit it. |
+| Aim | `head_chance` 0 (centre mass). | |
+| Finishing | A droid shoots a downed clone only when no standing enemy is visible to it (T3's rule). | |
+| No flinch | R1's hit flinch is off for droids (CW1b). | |
+| Cheaper brains | No lean, no revive planning, decisions per squad. | Keeps the AI budget with more bots. |
+
+**Not dumb, not unbeatable:** droids win by numbers, volleys and the B2.
+Clone bots must not pass 3:1 kills to deaths in any 5-minute window (C13);
+a probe at long range cannot farm a squad (C14); a volley never deletes you
+before you can react (C15).
+
+Later (S3, with the officer classes): a squad leader whose death stops
+volleys and shadow slots for 5 s (the lore's central control), and player
+squad orders in the Republic Commando style.
+
+---
+
+## 8. Identity cues
+
+### 8.1 Look and sound
+
+- **Bolts (Clone Wars era only):** colour by the shooter's ordnance, from
+  the data: Republic `com_sfx_laser_blue`, CIS red (`LaserGlowColor 253 43
+  43`). `laser_color` is already parsed in `battle-scene/src/units.rs:479`.
+  Shape too: DC-15A long and thin, E-5 short and fat, B2 doubled. Since you
+  are always Republic, a red bolt past you is always enemy fire. **The GCW
+  era keeps today's team look** (`battle/src/combat.rs` `look_of`), so its
+  tests and baseline do not drift.
+- **HUD and minimap colours stay relative to you** (`minimap.rs`: friendly
+  blue, enemy red), in both eras.
+- **Hits by material:** droids spark with a metallic tink; clones show an
+  armour puff and a grunt.
+- **Sound (the sounds branch):** bank `tat2cw`; fire sounds keyed by weapon
+  (`rep_weap_inf_rifle_fire`, `cis_weap_inf_rifle_fire`,
+  `cis_weap_inf_wrist_blaster_fire`); voices by side; droid foley
+  `cis_inf_droid` (clanking, servos); music `cw_music`.
+- **Voice:** clones chatter (197 lines). B1s speak little (171 lines, "Roger,
+  roger" at most once per 8 s per squad). B2s say nothing but the 16
+  command lines.
+
+### 8.2 Names
+
+- CT-5597, B1-214, B2-031 in the kill feed.
+- "Republic" and "Separatists" on the score: the era's `display` name wins
+  over `side_name` (`battle/src/game.rs:235` returns "CIS").
+- The start text "the human plays for the Empire" (`battle/src/lib.rs:440`)
+  comes from the era's player side.
+
+### 8.3 Deaths, wrecks and animation roles (CW1b)
+
+A body that lies whole is a clone (maybe downed). A wreck in pieces is a
+droid. Both are seen, so information stays fair. This must hold from CW1b,
+before T3, so that downed clones are never confused with droids.
+
+- **Droid deaths:** the five `bdroid_chunk` pieces and the
+  `cis_inf_droid_exp` effect, a head pop on a B1 headshot, an arm on 40% of
+  limb kills. The B2 breaks into its own pieces, or the same chunks scaled
+  if it has none (a screenshot check decides).
+- **Animation roles:** CW1a lists, per droid bank, which roles come from
+  the droid's own clips and which fall back to human clips on the droid rig
+  (expected for the B1: death, hit reaction, crouch, and any of reload,
+  jump and land that the 11 clips lack). Each fallback role gets a
+  screenshot check in CW1b; a role that looks wrong is dropped (for
+  example, droids never crouch) rather than shipped broken.
+- **Spectating** follows droids too: first person uses `cis_1st_bdroid`
+  and `cis_1st_sbdroid` (both in the data).
+
+---
+
+## 9. Eras: Clone Wars by default, GCW behind a flag
+
+One era file per era: `crates/battle/assets/eras/cw.ron` (the default) and
+`gcw.ron`. `battle`, `battle-lab` and `gctool battle` take `--era cw|gcw`;
+`--mission` still wins. Sketch:
+
+```ron
+// crates/battle/assets/eras/cw.ron
+(
+    name: "Clone Wars",
+    mission: "tat2c_con",
+    player_side: "rep",
+    player_bonus: (easy: 0, normal: 0, hard: 0, elite: 0), // set from gate C2
+    sides: {
+        "rep": (
+            display: "Republic",
+            units: 24,
+            roster: [("rep_inf_ep3_rifleman", 1.0)],      // CW2a adds the engineer, 1 per fireteam
+            squad: (size: 4, style: Fireteam),
+            on_zero_health: Downed,
+            wave_seconds: 12.0,
+            ticket_weight: {},                            // 1.0 for every class
+        ),
+        "cis": (
+            display: "Separatists",
+            units: 30,                                    // swept by C1
+            roster: [("cis_inf_marine", 0.8), ("cis_inf_rifleman", 0.2)],
+            extra_classes: ["cis_inf_marine"],          // not in tat2c_con's AddUnitClass
+            squad: (size: 5, style: DroidLine, per_squad: { "cis_inf_rifleman": 1 }),
+            on_zero_health: Destroyed,
+            wave_seconds: 15.0,
+            ticket_weight: {},                            // D3: B1 0.5 only if you agree
+            bolts: Ordnance,                              // GCW: Team
+        ),
+    },
+)
+```
+
+`gcw.ron` describes today's game: `tat2g_con`, player `imp`, one rifleman
+class a side, 28 a side, `Fireteam` squads of 4, `Downed` on both sides,
+equal weights, bolts by team, equal hitboxes. The GCW must keep passing its
+own tests and baseline (C23).
+
+**What stays data-driven:** the mission, the player's side, rosters and
+shares, unit counts, squad size and style, the downed rule, wave intervals,
+ticket weights, class blocks (weapon, health, movement, hitbox fit, `taken`,
+fire point, bot fire), names and call signs, bolt colours, the bots'
+per-side overlay, and the sight point per first-person weapon. Class blocks
+are keyed by class name and the two eras' names never collide, so both
+eras' blocks live in one `tuning.ron`.
+
+**What is code:** the era loader, one class per soldier (today one class per
+team: `[_; 2]` arrays and `class: slot`), one rig per class in the app and
+lab, the droid skeleton loader, the hitbox fit, `taken`, the movement patch,
+the repair beam, volleys, shadow slots and line advance.
+
+**GCW defaults to change when the default era switches (CW1b):**
+
+- `battle/src/main.rs:19`, `battle-lab/src/main.rs:25`,
+  `gctool/src/cmd/battle.rs:51` (`tat2g_con` defaults, become the era's
+  mission);
+- `HUMAN_SIDE` (`battle-sim/src/setup.rs:168`) and `PLAYER_SIDE`
+  (`battle/src/level.rs:26`), both `"imp"`, become the era's player side;
+  the `"imp_inf_rifleman"` fallback in `level.rs:126`;
+- the start text at `battle/src/lib.rs:440`;
+- the tests in `battle/src/screens.rs`, `battle/tests/lab_parity.rs` and
+  `battle-lab/tests/regression.rs` (hard-codes `tat2g_con`): split per
+  era, so each era has its own regression run;
+- the install tests that load `tat2g_con` (`battle-scene`, `battle-sim`,
+  `battle-nav`) keep it and gain a `tat2c_con` twin.
+
+---
+
+## 10. Galactic Conquest
+
+- **The galaxy map is already Clone Wars first.** `gc-map/src/ui.rs:107-108`
+  starts with scenario `rep` and custom era `cw`; `gc-core/src/setup.rs:69`
+  defaults to `cw`; `gc-map/src/main.rs:87` uses `rep` for screenshots;
+  `gc-cli/src/main.rs:265, 353` likewise. No change needed.
+- **The hand-off to `battle` does not exist yet.** When it is built (S3), it
+  passes the era and the GC team codes as side keys. A Tatooine battle in the
+  Republic campaign starts `tat2c_con` with you as the Republic.
+- **Other campaigns:** the CIS campaign and the GCW campaigns keep
+  auto-resolve until you decide otherwise (question 13.7).
+
+---
+
+## 11. Milestones
+
+The order: **CW1a** now, in parallel with R1; **CW1b** after R1 is
+committed; then **T3**; then **CW2a** and **CW2b**; then T4 to T8 and S3.
+
+### 11.1 Who owns which files
+
+| Area | R1 (until committed) | Sounds branch (`gc-sounds`, branch `sounds`) | CW1a |
+|---|---|---|---|
+| `battle-ai` | `brain.rs`, `lib.rs`, `perception/mod.rs`, `profile.rs`, `squad.rs`, `tactics.rs`, `assets/difficulty.ron`, the testkit and tests | | none |
+| `battle-sim` | `events.rs`, `sim.rs`, `view.rs`, `agents.rs` | | `tuning.rs`, `classes.rs`, `setup.rs` (new types only, `TeamSetup` keeps its shape), `assets` blocks, new tests |
+| `battle-lab` | `react.rs`, `report.rs`, `metrics.rs`, `lib.rs`, `main.rs`, `probe.rs` (several have uncommitted R1 changes) | | none |
+| `battle` | `hud.rs`, `soldiers.rs`, `audio.rs`, `aidebug.rs` | likely `audio.rs` | `assets/tuning.ron` (new class blocks only) |
+| `battle-scene` | (the arena is used by R1's A1 to A8 tests with teams `imp`/`all`) | likely mission loading (the bank name comes from the mission) | `load.rs` `LoadOptions.extra_classes`, ordnance colours, a new CW arena **beside** the GCW one (additions only) |
+| `swbf-assets` | | `src/sound.rs`, `src/sound/` (new, uncommitted) | none |
+| `soldier` | | | `load.rs`, `hitbox.rs`, the fit tool, install tests |
+
+The sounds branch has no commits yet and sits on `8739aa0`, behind master,
+so "no shared files" cannot be checked from here. **Confirm this table with
+the branch's owner** before CW1a touches `battle-scene` mission loading.
+Tell them: bank name from the mission, fire sounds by weapon, voices by
+side.
+
+### 11.2 CW1 "Republic against CIS on Mos Eisley" (about 3 weeks)
+
+You play a clone with the DC-15A against B1s and B2s, with the right models,
+animations, hitboxes, deaths, bolts, names and view model, 24 against 30.
+
+**CW1a, now (about 1 week).** It runs in its own worktree and branch
+(`cw1a`, from `d0b8e05`), with `CARGO_TARGET_DIR` set to the probe target
+dir (`out/cw/target`), and touches only the CW1a column above.
+
+| Crate | Work | Size |
+|---|---|---|
+| `soldier` | Read `SkeletonName`; layer the class's banks (`bdroid` 11 clips, `sbdroid` 27, `sbdroidfp` 3) over `human_0`/`human_1` (`load.rs:180-206, 324`). The hitbox fit (5.3) and its install tests (C21). The animation role list (8.3). The B2 fire point (3.3). | L |
+| `battle-scene` | `extra_classes` in `LoadOptions` (`load.rs:190-202`) so `cis_inf_marine` loads. Expose each class's ordnance colour. A CW arena added beside the GCW one (the GCW arena and its `imp`/`all` teams stay as they are). Install tests for `tat2c_con`. | M |
+| `battle-sim` (no R1 file) | `name`, `movement`, `fire_point` and `taken` on the class block (the `taken` type and its tests only; wiring it into the damage call waits for CW1b); the three CW class blocks; era and roster types in `setup.rs` as new types; hits-to-kill and 5% margin tests (C3). | M |
+
+**CW1b, right after R1 is committed and its baseline blessed on
+`tat2g_con` (about 2 weeks):**
+
+| Crate | Work | Size |
+|---|---|---|
+| `battle-sim` | One class per soldier from the roster (`sim.rs:245-290`); wire `taken` at the damage call (`sim.rs:902`); the movement patch; call signs; a side swap so either faction can start from either post set. | M |
+| `battle-ai` | Per-side squad size and the one-B2-per-squad rule; aim by target class (centre mass on a B2); R1's flinch off for droids. | S |
+| `battle` | `--era`; `class_assets` map (`level.rs`); one rig per class (`game.rs`, `soldiers.rs`); bolt colours from the ordnance in the CW era only; droid deaths, chunks and `cis_inf_droid_exp`; fallback animation roles with screenshot checks; the B2 fire point; sight point per first-person weapon; names and start text from the era; spectating droids; rewrite the scripts in `scripts/` (keep GCW copies). | M to L |
+| `battle-lab`, `gctool`, `battle-ai/duel.rs` | `--era`; rigs from the roster; team numbers in probes, rename the `"all"` report bucket; pick duel classes by team; the Republic probe shooter for C2, C14 and C15. | S to M |
+| Defaults | Switch the default era to `cw` (every place in section 9); split the regression tests per era. | S |
+| Lab | Runs from both opening post sets; the headcount sweep (4.1); duel hit rates per pair (C5); bless `baselines/tat2c_con.ron`, keep `tat2g_con.ron`. | M |
+
+### 11.3 T3 "Downed and revive", with the era rule
+
+As planned, plus: the downed rule from the era (clones downed, droids
+destroyed), spawn waves with per-side intervals (12 s and 15 s, the CIS
+refill rule of 4.3), tickets only on a real death, droids finishing downed
+clones only when no standing enemy is visible.
+
+### 11.4 CW2a "Numbers, support classes and balance" (about 1.5 weeks)
+
+| Area | Work | Size |
+|---|---|---|
+| Numbers | The headcount C1 chose; the B2 alive cap; the player bonus calibrated by C2; ticket weights only if you agree to D3 | S |
+| Support | Clone engineer with the 2 s full revive, one per fireteam; B1 engineer with the repair beam, one per squad; no droid regeneration; clone regeneration capped at 50% | M |
+| Lab | C1, C2, C7 to C10; bless `tat2c_con.ron` again | M |
+
+### 11.5 CW2b "Droid doctrine" (about 2 weeks)
+
+| Area | Work | Size |
+|---|---|---|
+| Droid AI | The side overlay in `difficulty.ron`; line advance, halts and volleys with their tell; shadow slots behind the B2; fire discipline and its lift; narrow notice; cover by order; B2 turn rates; cheaper brains | L |
+| Clone AI | Flanker cap 1 per fireteam and 3 per team; target priority | S |
+| Feedback | Droid sparks, volley whine (when the sounds branch has landed) | S |
+| Lab | C11 to C16; squad scenario tests; bless `tat2c_con.ron` again | M |
+
+### 11.6 After
+
+T4 lean (clones only; droids never lean), T5 careful movement (clones;
+droids have their formations), T6 medic (the dispenser and cover-revive
+routine; the clone engineer already revives from CW2a), T7 corners,
+crossings and bounding (clones), T8 prone (clones only).
+
+**Docs along the way:** `README.md`; `docs/design/s2-bots.md` section 13;
+`docs/design/reactive-bots.md` (its gates say "Mos Eisley" without naming
+`tat2g_con` or `tat2c_con`: R1 is gated on `tat2g_con`, and C22 re-runs
+them on `tat2c_con`).
+
+---
+
+## 12. Lab gates and play-test
+
+### 12.1 Gates
+
+Normal difficulty, Mos Eisley `tat2c_con`, 40-minute cap, unless noted.
+
+**Lab noise and budget.**
+
+- A win rate over 40 seeds has a standard error of about ±7.9 points.
+  Daily runs (40 seeds) use a **35 to 65%** guard (about ±1.9 standard
+  errors, so a true 50% fails about 6% of the time).
+- The 45 to 55% bands are checked with 400 seeds (±2.5 points), **on normal
+  only**, overnight. CW1b measures the wall time of one match (54 bots,
+  120 Hz in `battle-sim/src/conquest.rs:424`, 9 to 12 minute matches after
+  T3); if 400 seeds do not fit in one night (8 hours), use 200 seeds and
+  treat the band as a guard.
+- Hard, elite and easy are reported, not gated. Head-aiming rifles scale
+  with skill, so the same ladder on both sides is not expected to stay
+  even. Per-team difficulty (`AiSettings.difficulty: [Difficulty; 2]`)
+  is a lever if a level needs it.
+- Duels and squad scenarios (C9 to C11) are short: 1,000 trials each
+  (about ±1.5 points).
+- **Map side is separated from faction.** In the GCW, team 1 wins 60% on
+  normal, 85% on hard and 95% on elite, and the Republic inherits team 1's
+  side. Every win-rate gate runs both factions from both opening post sets
+  (from CW1b) and reports each; the gate uses their mean.
+
+| # | Gate | Target | From |
+|---|---|---|---|
+| C1 | All-bot Republic win rate | normal: 45 to 55% (400 seeds), guard 35 to 65% (40 seeds); other levels reported | CW2a (CW1b reports it and runs the headcount sweep) |
+| C2 | Republic probe shooter in your slot, player bonus on | normal: 45 to 55%; each level's bonus is set from these runs | CW2a |
+| C3 | Hits to kill (3.4) and the 5% margin rule | exact, in unit tests | CW1a |
+| C4 | Median first hit to death, clone killed / droid killed | report, then hold within ±20% of the CW2a baseline | CW1b |
+| C5 | Duel hit rate per pair (clone→B1, clone→B2, B1→clone, B2→clone) | measured with `battle-lab duel` in CW1b; then held within ±2 points | CW1b, held from CW2a |
+| C6 | Clone bot headshot share on B1s | at least 1.6 times the B1's on clones | CW2a |
+| C7 | Ticket loss per minute, each side; Republic loss by cause | within 10% between sides; causes reported | CW2a |
+| C8 | Alive-on-field ratio | report | CW2a |
+| C9 | Duel, 30 m, open ground: clone beats a lone B1 | 60 to 70% (1,000 trials) | CW2a |
+| C10 | Clone against a lone B2: head-on / from the flank | 30 to 40% / 65% or more (1,000 trials) | CW2a |
+| C11 | 4 clones against 5 droids (4 B1 + 1 B2), plaza and alley | 45 to 55% each, within 15 points (1,000 trials) | CW2b |
+| C12 | Droid exposed seconds after a hit | 1.5 to 2 times a clone's | CW2b |
+| C13 | Clone bots' kills to deaths, any 5-minute window | at most 3:1 | CW2b |
+| C14 | Long-range farming: probe shooter at 60 to 80 m against a droid squad | the squad returns fire within 3 s of its first hit (median); the probe's kills to deaths over 2 minutes at most 3:1 | CW2b |
+| C15 | Volleys: probe standing in the open at 30 m against 5 B1s | the tell shows at least 0.4 s before the first shot; median time from the first volley hit to the probe's death at least 0.6 s | CW2b |
+| C16 | Circle-strafing: probe circling a lone B2 at 3 m, 7 m/s | the probe wins at most 75% | CW2b |
+| C17 | Revives, repair HP, B2 median lifetime per match | report | T3, CW2a |
+| C18 | Median match length | report; trend toward 9 to 12 min after T3 and CW2; never by tickets | all |
+| C19 | AI cost per tick, p99 | ≤ 4.5 ms with 54 bots; ≤ 5 ms at the largest elite headcount with the bonus | CW2b |
+| C20 | Omniscience audit; determinism | as R1 (G19, G20) | all |
+| C21 | Hitbox fit (5.3) | in the `soldier` install tests, Clone Wars classes | CW1a |
+| C22 | R1 gates G1 to G22 on clones | still pass on `tat2c_con` | CW1b |
+| C23 | GCW era | its tests and `tat2g_con.ron` baseline still pass | all |
+
+### 12.2 Tuning order
+
+The settings are coupled, so they are tuned one at a time, in this order,
+each with its own blessed run before the next:
+
+1. Headcount ratio (the sweep, C1).
+2. The B1 aim overlay (cone, bloom, bursts; C5, C9).
+3. Ticket weights (only if D3 is agreed) and wave intervals (C7, C8).
+4. The player bonus per level (C2).
+
+### 12.3 Play-test checklist
+
+- Does a clone feel like the same crisp rifle you liked in T2, now tuned for
+  taps? Does a B1 head pop on one shot?
+- Do B1s feel dangerous in a group and weak alone? Do you ever feel farmed
+  by a droid you could not see? Can you farm them from far away?
+- Is the B2 a squad problem, not a sponge? Does flanking it feel worth it?
+- Can you tell clone, B1, B1 engineer and B2 apart at a glance, at 15, 40
+  and 80 m?
+- Do red bolts always read as enemy fire? Do you see a volley coming?
+- Does the droid line advance read as droids, not as dumb bots?
+- Does killing the engineer or the B2 feel like a turning point?
+- Does the match feel longer and closer than the GCW one, without tickets
+  dragging it out?
+- Does the GCW era still play as it did with `--era gcw`?
+
+---
+
+## 13. Open questions (defaults in bold)
+
+1. **(D1) Hitboxes follow each model** at the same ratio, with fairness
+   measured in outcomes? Or keep the literal old rule: clone-shaped
+   hitboxes on every body (you would hit air around a B1)?
+2. **(D2) The B2 takes 4 DC-15A torso hits** (265 HP)? Or keep your 2 to 3
+   rule for it too (190 HP, 3 torso hits)?
+3. **(D3) Every death costs 1 ticket.** Or B1 deaths cost half a ticket,
+   to pay for their numbers (which means more droid lives per match)?
+4. **(D4) The B2 has the same moving penalty as everyone.** Or may it fire
+   while walking without one, as moving cover?
+5. **Extra droids when you play, one value per difficulty, set from the
+   probe runs?** Or keep the headcount fixed and let bot skill alone set
+   the difficulty?
+6. **Droids immune to suppression**, paid for by staying exposed and slow
+   notice? Or only resistant (half the aim error)?
+7. **The CIS and GCW campaigns in Galactic Conquest auto-resolve their
+   battles** for now, since you always play the Republic? Or should you
+   play the Empire's side there, as in the GCW era?
+8. **Player squad orders (Republic Commando style) come with S3**, not with
+   CW2?
+
+---
+
+## Review notes
+
+A critic reviewed the draft. Every required change was applied, with these
+choices and limits:
+
+- **Kill-threshold margins (item 14), applied in a narrower form.** A
+  search over every mix of up to five head, torso and limb hits found no
+  B2 health that needs 4 torso hits and clears 5% on every mix. The rule
+  (section 3) covers torso-only, head-only, and torso with one head or limb
+  hit, at 0 m and beyond the falloff end. To pass it, the B2's `taken` head
+  went from 0.6 to 0.5 and its health from 300 to 265, the E-5 head from
+  1.5 to 1.35, and the B2's own head bonus from 1.25 to 1.0 with limb 0.65.
+- **B2 moving penalty (item 1):** instead of asking you to approve an
+  exemption, the spec keeps your rule and asks whether you want one.
+- **Explosives (item 2):** removed as a B2 counter rather than adding a
+  clone thermal detonator now; grenades stay in S3. `taken.explosive` is
+  reserved.
+- **CW1 numbers (item 7):** 24 against 30 from the start, rather than
+  interim B1 values.
+- **Lab noise (item 11):** a 35 to 65% guard at 40 seeds rather than 100
+  seeds a day; 400-seed runs on normal only, with a 200-seed fallback if
+  the measured budget does not fit a night.
+- **Animation roles (item 15):** the B1 bank has no crouch clip. Droids
+  stop crouching if the human fallback fails its screenshot check, rather
+  than gating a crouch hitbox on a clip that does not exist.
+- **Hitbox gates for the GCW (item 19):** they apply to the Clone Wars
+  classes only, so the `tat2g_con` baseline does not move.
+- **CW2b clone work (item 23):** flanking and target priority stay in CW2b
+  with the droid doctrine (they are its counters); bounding moved to T7.
