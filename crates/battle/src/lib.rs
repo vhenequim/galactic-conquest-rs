@@ -14,11 +14,14 @@
 //! * The HUD: [`hud`] (crosshair, hit markers, health, ammo, F3), [`screens`]
 //!   (tickets, posts, kill feed, markers, spawn and end screens),
 //!   [`minimap`], [`aidebug`] (F4).
+//! * Sound: [`audio`] plays the game's own sounds from the install (the
+//!   table `assets/sounds.ron`), positional, with music, ambience, the
+//!   announcer and the bot callout hook ([`audio::Callout`]).
 //! * The map: [`level`] loads it with its collision world; [`scenery`],
 //!   [`terrain`] and [`atmosphere`] draw it; [`arena`] is the synthetic
 //!   map. [`rig`] draws soldier rigs.
 //! * Pure and unit tested without a GPU: [`tuning`], [`script`],
-//!   [`audio`]'s synthesis, and the math in [`camera`], [`combat`],
+//!   [`audio`]'s synthesis, falloff and sound table, and the math in [`camera`], [`combat`],
 //!   [`minimap`] and [`viewmodel`]. The simulation's modules ([`collide`],
 //!   [`movement`], [`weapon`], [`hitbox`], [`ballistics`]) live in
 //!   `battle-sim` and are re-exported here.
@@ -111,6 +114,9 @@ pub struct BattlePlugin {
     /// Simulation steps per second.
     pub tick_hz: f64,
     pub muted: bool,
+    /// The install's `_lvl_pc` folder the map came from: the game's
+    /// sounds load from it (`None`: synthesized sounds only).
+    pub sound_dir: Option<PathBuf>,
     /// A script drives the player.
     pub script: Option<Script>,
     pub debug_overlay: bool,
@@ -124,6 +130,7 @@ impl Default for BattlePlugin {
             tuning_error: None,
             tick_hz: 120.0,
             muted: false,
+            sound_dir: None,
             script: None,
             debug_overlay: false,
         }
@@ -174,7 +181,7 @@ impl Plugin for BattlePlugin {
             .add_message::<MatchRestarted>()
             .add_message::<combat::Impact>()
             .add_message::<combat::MuzzleFlashAt>()
-            .add_plugins(audio::SoundPlugin { muted: self.muted })
+            .add_plugins(audio::SoundPlugin { muted: self.muted, lvl_dir: self.sound_dir.clone(), table: None })
             .configure_sets(FixedUpdate, (SimSet::Input, SimSet::Step, SimSet::After).chain())
             .add_systems(
                 Startup,
@@ -400,6 +407,12 @@ pub fn run(opts: Options) -> AppExit {
         }
     });
     let is_map = loaded.is_some();
+    // The game's sounds come from the same install as the map.
+    let sound_dir = is_map
+        .then(|| {
+            opts.lvl_dir.clone().or_else(|| swbf_assets::install::find().map(|r| swbf_assets::install::lvl_dir(&r)))
+        })
+        .flatten();
     let data = std::sync::Arc::new(loaded.unwrap_or_else(arena::data));
     // The match plays the file's numbers with each class's own on top.
     let sim_tuning = tuning.sim();
@@ -502,6 +515,7 @@ pub fn run(opts: Options) -> AppExit {
         tuning_error,
         tick_hz: opts.tick_hz,
         muted: opts.muted,
+        sound_dir,
         script,
         debug_overlay: opts.debug_overlay,
     });

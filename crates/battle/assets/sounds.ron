@@ -1,0 +1,120 @@
+#![enable(implicit_some)]
+// Which of the game's own sounds the battle plays: sound property names
+// (the names ODF and mission scripts use), read at start-up from the
+// install's sound files of the mission's era: sound/tat.lvl sub-level
+// tat2gcw for tat2g_con (Galactic Civil War), tat2cw for tat2c_con (Clone
+// Wars). Nothing here is game audio; a sound the install lacks falls back
+// to the synthesized one.
+//
+// `units` is keyed by a side (`imp`, `all`, `rep`, `cis`, the first part
+// of a class name) or by a soldier class (`cis_inf_rifleman`), whose
+// fields win over its side's. Every soldier on the field picks its own
+// entry, so the Clone Wars set plays as soon as the battle fields clones
+// and droids. `{v}` in a name is the entry's `voice` prefix, `{world}`
+// the map's sound file (`tat`).
+(
+    units: {
+        // Galactic Civil War: the Empire's E-11 (dark, bassy) and the Rebels' A280 (bright).
+        "imp": (
+            fire: "imp_weap_inf_rifle_fire",
+            hurt: "imp_inf_com_chatter_wound",
+            death: "imp_inf_com_chatter_death",
+            foley: "imp_inf_trooper",
+            voice: "imp",
+        ),
+        "all": (
+            fire: "all_weap_inf_rifle_fire",
+            hurt: "all_inf_com_chatter_wound",
+            death: "all_inf_com_chatter_death",
+            foley: "all_inf_soldier",
+            voice: "all",
+        ),
+        // Clone Wars: the clone's DC-15A ...
+        "rep": (
+            fire: "rep_weap_inf_rifle_fire",
+            hurt: "rep_inf_com_chatter_wound",
+            death: "rep_inf_com_chatter_death",
+            foley: "rep_inf_trooper",
+            voice: "rep",
+        ),
+        // ... and the B1 battle droid's E-5. Droids die with the droid
+        // breaking sound and walk with the droid foley (metal clank).
+        "cis": (
+            fire: "cis_weap_inf_rifle_fire",
+            hurt: "cis_inf_com_chatter_wound",
+            death: "droid_death",
+            foley: "cis_inf_droid",
+            voice: "cis",
+        ),
+        // The B2 super battle droid (the stock CIS "rifleman"): its wrist
+        // blaster is the E-5's very sample in the game, so it plays lower
+        // and louder to tell the two apart; heavier super-droid footsteps.
+        "cis_inf_rifleman": (
+            fire: "cis_weap_inf_wrist_blaster_fire",
+            fire_pitch: 0.8,
+            fire_gain: 1.2,
+            foley: "cis_inf_sbdroid",
+        ),
+    },
+    // Both teams firing the same sample (a mirror match, a mod): the
+    // enemy's plays at this pitch so friend and foe stay apart.
+    same_fire_enemy_pitch: 0.88,
+    effects: (
+        impact: "imp_weap_ord_exp",           // every bolt's CollisionSound, 21 variants
+        whiz: "com_weap_inf_ord_hum_sm",      // the bolt's OrdnanceSound, played at a near miss
+        reload: "com_weap_inf_reload_med",
+        dry_fire: "com_weap_inf_ammo_empty",
+        captured: "com_blg_commandpost_capture",
+        lost: "com_blg_commandpost_lost",
+        neutralized: "com_blg_commandpost_goodie",
+        alarm: "com_weap_inf_timebomb_timer",
+    ),
+    // The game plays one impact for every material. Its 21 variants fall
+    // in families of near ids that measure alike (dull and low: sand;
+    // bright and cracking: stone; a guess, nobody listened): these play
+    // on the ground and on walls. An empty list uses all 21.
+    impact_ground: ["50e063d9", "51e0656c", "52e066ff"],
+    impact_wall: ["5b08b05c", "5c08b1ef", "5a08aec9", "5708aa10", "5808aba3", "6508c01a", "6608c1ad"],
+    // The player's side's officer (the mission's own lines).
+    announcer: (
+        captured: "{v}_off_com_report_captured_commandpost",
+        lost: "{v}_off_com_report_lost_commandpost",
+        enemy_captured: "{v}_off_com_report_enemyCaptured_commandpost",
+        us_bleeding: "{v}_off_com_report_us_overwhelmed",
+        enemy_bleeding: "{v}_off_com_report_enemy_losing",
+        defeat_near: "{v}_off_defeat_im",
+        victory_near: "{v}_off_victory_im",
+    ),
+    // Bot callouts (audio::Callout): the soldier's own voice set. The
+    // first entry of a list sets the line's falloff.
+    callouts: {
+        "contact": ["{v}1_inf_pc_com_hostile", "{v}1_inf_chatter_AcquiredTarget"],
+        "taking_fire": ["{v}1_inf_pc_com_backup"],
+        "moving": ["{v}1_inf_pc_com_clear_area"],
+        "man_down": ["{v}1_inf_chatter_NearbyFriendlySlaughter"],
+        "reloading": ["{v}1_inf_pc_com_ammo"],
+        "grenade": ["{v}1_inf_chatter_Grenade"],
+        "need_medic": ["{v}1_inf_pc_com_bacta"],
+        "enemy_down": ["{v}1_inf_chatter_NearbyEnemySlaughter", "{v}1_inf_chatter_HeadshotKill"],
+        "acknowledge": ["{v}_response_follow"],
+    },
+    // Per voice: the droids answer "Roger roger" when they move out.
+    voice_callouts: {
+        "cis": {
+            "moving": ["cis_response_follow", "cis1_inf_pc_com_clear_area"],
+        },
+    },
+    // Music by the player's side, as the mission sets it.
+    music: (
+        start: "{v}_{world}_amb_start",
+        middle: "{v}_{world}_amb_middle",
+        end: "{v}_{world}_amb_end",
+        victory: "{v}_{world}_amb_victory",
+        defeat: "{v}_{world}_amb_defeat",
+        // Tickets share at which the middle and end music begin (the game's).
+        middle_below: 0.8,
+        end_below: 0.2,
+    ),
+    // The map's ambient loops (four-channel streams, the rear pair folded in).
+    ambience: ["tat_amb_desert"],
+)

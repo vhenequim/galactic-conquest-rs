@@ -1,7 +1,7 @@
 //! The match's shots and hits as the app shows them: every bolt in flight
 //! drawn from [`battle_sim::Match::bolts`] as a streak between its last two
 //! steps, and the match's events turned into effect messages ([`Impact`],
-//! [`MuzzleFlashAt`]) and sounds.
+//! [`MuzzleFlashAt`]). Their sounds: [`crate::audio::route`].
 //!
 //! Bolts really leave the shooter's eye (the simulation's rule); their
 //! streaks start at the muzzle the viewer sees, the human's first-person
@@ -16,12 +16,10 @@ use battle_sim::{BoltId, TeamId};
 use bevy::prelude::*;
 
 use crate::TuningRes;
-use crate::audio::{Sound, SoundKind};
 use crate::camera::{CameraView, WorldCamera, view_rotation, viewmodel_fov, world_fov};
 use crate::effects::EffectAssets;
 use crate::fpview::ViewmodelMuzzle;
 use crate::game::{MatchRes, MatchRestarted, SimEvent};
-use crate::posts::viewer_team;
 use crate::soldiers::SoldierMuzzles;
 use crate::viewmodel::{carry_over, muzzle_in_view};
 
@@ -89,8 +87,8 @@ pub fn streak(
     (head, length.min(flown + 0.05).max(0.05))
 }
 
-/// Turns the match's events into effect messages and sounds, and keeps
-/// where each new bolt's streak starts.
+/// Turns the match's events into effect messages, and keeps where each
+/// new bolt's streak starts.
 #[allow(clippy::too_many_arguments)]
 pub fn route_events(
     mut events: MessageReader<SimEvent>,
@@ -102,15 +100,12 @@ pub fn route_events(
     mut bolts: ResMut<BoltViews>,
     mut impacts: MessageWriter<Impact>,
     mut flashes: MessageWriter<MuzzleFlashAt>,
-    mut sounds: MessageWriter<Sound>,
-    camera: Query<&Transform, With<WorldCamera>>,
     real: Query<&crate::fpview::FpRig>,
 ) {
     let m = &game.0;
     let t = &tuning.0;
     let me = m.human();
     let first_person = view.is_human(m);
-    let ear = camera.single().map(|c| c.translation).ok();
     let team_of = |id| m.soldier(id).map_or(TeamId::ONE, |s| s.team);
     for SimEvent(e) in events.read() {
         match e {
@@ -129,16 +124,6 @@ pub fn route_events(
                 bolts.offsets.insert(*bolt, muzzle - *origin);
                 let look = look_of(s.team);
                 flashes.write(MuzzleFlashAt { at: muzzle + *dir * 0.3, look });
-                if Some(*soldier) == me {
-                    sounds.write(Sound::new(SoundKind::Blaster));
-                } else if let Some(ear) = ear {
-                    let d = ear.distance(*origin);
-                    if d < 150.0 {
-                        let kind =
-                            if s.team == viewer_team(m) { SoundKind::FriendBlaster } else { SoundKind::EnemyBlaster };
-                        sounds.write(Sound { kind, volume: (8.0 / d.max(8.0)).max(0.12) });
-                    }
-                }
             }
             MatchEvent::Impact { shooter, point, normal, on_target, .. } => {
                 impacts.write(Impact {
@@ -147,26 +132,6 @@ pub fn route_events(
                     on_target: *on_target,
                     look: look_of(team_of(*shooter)),
                 });
-            }
-            MatchEvent::Reload { soldier } if Some(*soldier) == me => {
-                sounds.write(Sound::new(SoundKind::Reload));
-            }
-            MatchEvent::DryFire { soldier } if Some(*soldier) == me => {
-                sounds.write(Sound::new(SoundKind::DryFire));
-            }
-            MatchEvent::NearMiss { soldier, .. } if Some(*soldier) == me => {
-                sounds.write(Sound { kind: SoundKind::Whiz, volume: 0.8 });
-            }
-            MatchEvent::PostCaptured { team, .. } => {
-                let kind = if *team == viewer_team(m) { SoundKind::Captured } else { SoundKind::Lost };
-                sounds.write(Sound { kind, volume: 0.7 });
-            }
-            MatchEvent::PostNeutralized { from, .. } => {
-                let kind = if *from == viewer_team(m) { SoundKind::Lost } else { SoundKind::Neutralized };
-                sounds.write(Sound { kind, volume: 0.6 });
-            }
-            MatchEvent::DefeatTimer { seconds_left: Some(_), .. } => {
-                sounds.write(Sound { kind: SoundKind::Alarm, volume: 0.6 });
             }
             _ => {}
         }

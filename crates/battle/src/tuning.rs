@@ -243,16 +243,65 @@ impl Default for HudTuning {
     }
 }
 
-/// Sound.
+/// Sound: the mix and how sounds fade with distance. The game's own
+/// sounds bring their own gain and falloff (`MinDistance`, `MaxDistance`,
+/// `RollOff` of each sound property); these numbers scale them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioTuning {
+    /// Master volume.
     pub volume: f32,
+    /// Weapons, impacts, footsteps and the HUD's ticks.
+    pub sfx: f32,
+    /// Battle and end music.
+    pub music: f32,
+    /// Pain, death and callout voices, and the announcer.
+    pub voice: f32,
+    /// The map's ambient loop.
+    pub ambience: f32,
+    /// Multiplies every sound's `MinDistance` and `MaxDistance`.
+    pub distance_scale: f32,
+    /// Multiplies every sound's `RollOff` exponent (below 1: far sounds
+    /// carry further).
+    pub roll_off_scale: f32,
+    /// Beyond this distance (metres) a shot or impact plays its distant
+    /// version: duller (low-passed).
+    pub distant_from: f32,
+    /// Cut-off of the distant and occluded versions, Hz.
+    pub dull_cutoff: f32,
+    /// Volume factor of a sound with a wall between it and the listener
+    /// (one ray through the map's collision); it also plays dull.
+    pub occluded_gain: f32,
+    /// Most occlusion rays cast per frame; sounds past that are not tested.
+    pub occlusion_rays: u32,
+    /// Bots' footsteps are heard within this distance, metres.
+    pub footstep_range: f32,
+    /// Chance another soldier's wound line plays on a hit (the game's own
+    /// is 0.85, for one soldier; 56 make a chorus).
+    pub pain_chance: f32,
+    /// A team's tickets at or below this share of the start: the
+    /// announcer's "defeat / victory imminent" (the mission's 0.1).
+    pub low_tickets: f32,
 }
 
 impl Default for AudioTuning {
     fn default() -> Self {
-        AudioTuning { volume: 0.5 }
+        AudioTuning {
+            volume: 0.5,
+            sfx: 1.0,
+            music: 0.35,
+            voice: 1.0,
+            ambience: 0.8,
+            distance_scale: 1.0,
+            roll_off_scale: 0.8,
+            distant_from: 60.0,
+            dull_cutoff: 1500.0,
+            occluded_gain: 0.5,
+            occlusion_rays: 24,
+            footstep_range: 35.0,
+            pain_chance: 0.4,
+            low_tickets: 0.1,
+        }
     }
 }
 
@@ -426,7 +475,20 @@ impl Tuning {
         c(&mut h.crosshair_length, 0.0, 200.0);
         c(&mut h.hit_marker_time, 0.0, 10.0);
         c(&mut h.damage_indicator_time, 0.0, 10.0);
-        c(&mut self.audio.volume, 0.0, 4.0);
+        let a = &mut self.audio;
+        c(&mut a.volume, 0.0, 4.0);
+        for v in [&mut a.sfx, &mut a.music, &mut a.voice, &mut a.ambience] {
+            c(v, 0.0, 4.0);
+        }
+        c(&mut a.distance_scale, 0.05, 20.0);
+        c(&mut a.roll_off_scale, 0.0, 10.0);
+        c(&mut a.distant_from, 0.0, 10_000.0);
+        c(&mut a.dull_cutoff, 100.0, 20_000.0);
+        c(&mut a.occluded_gain, 0.0, 1.0);
+        a.occlusion_rays = a.occlusion_rays.min(1000);
+        c(&mut a.footstep_range, 0.0, 1000.0);
+        c(&mut a.pain_chance, 0.0, 1.0);
+        c(&mut a.low_tickets, 0.0, 1.0);
         let v = &mut self.viewmodel;
         for x in v.sight.iter_mut().chain(v.hip_offset.iter_mut()) {
             c(x, -2.0, 2.0);

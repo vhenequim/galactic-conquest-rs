@@ -148,7 +148,22 @@
         damage_indicator_time: 1.6,
     ),
     audio: (
-        volume: 0.5,
+        // The game's own sounds read from the install (assets/sounds.ron says
+        // which); each brings its gain and falloff, which these scale.
+        volume: 0.5,               // master
+        sfx: 1.0,                  // weapons, impacts, footsteps, hit ticks
+        music: 0.35,               // battle and end music, kept low
+        voice: 1.0,                // pain, death, callouts, announcer
+        ambience: 0.8,             // the map's ambient loop
+        distance_scale: 1.0,       // x every sound's MinDistance / MaxDistance (rifles: 5 / 400 m)
+        roll_off_scale: 0.8,       // x every RollOff exponent: under 1 a far fight still carries on a 300 m map
+        distant_from: 60.0,        // metres: shots and impacts beyond play their duller, distant version
+        dull_cutoff: 1500.0,       // Hz, low pass of the distant and occluded versions
+        occluded_gain: 0.5,        // a wall between the sound and the ear (one ray): quieter, and dull
+        occlusion_rays: 24,        // most rays per frame
+        footstep_range: 35.0,      // metres: other soldiers' footsteps
+        pain_chance: 0.4,          // another soldier's wound line on a hit (the game: 0.85)
+        low_tickets: 0.1,          // tickets share for "defeat / victory imminent" (the mission's)
     ),
     viewmodel: (
         sight: (0.0, 0.172, -0.14), // rifle-space point the eye looks over when aimed: the top of the scope's eyepiece
