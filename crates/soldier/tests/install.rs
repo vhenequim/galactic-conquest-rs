@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use soldier::hitbox::{SOLDIER_PARTS, TRUNK_MAX_RADIUS};
 use soldier::math::{Vec3, Xform, length, mat4_point, sub};
 use soldier::{Animator, SoldierAsset, SoldierMotion, ViewmodelAnimator, ViewmodelMotion, Zone};
 
@@ -100,11 +101,27 @@ fn capsules_contain_their_vertices() {
         let a = need!(class);
         let sk = &a.rig.skeleton;
         assert_eq!(a.hitboxes.capsules.len(), 15);
+        let trunk = |name: &str| SOLDIER_PARTS.iter().any(|p| p.trunk && p.name == name);
         for c in &a.hitboxes.capsules {
-            assert!(c.coverage >= 0.95, "{class} {}: {}", c.name, c.coverage);
+            // Heads are a standard sphere, not fitted to their vertices; the
+            // trunk is clamped thinner than loose clothes and armour.
+            if trunk(&c.name) {
+                assert!(c.coverage >= 0.6 && c.radius <= TRUNK_MAX_RADIUS, "{class} {}: {}", c.name, c.coverage);
+            } else if c.zone != Zone::Head {
+                assert!(c.coverage >= 0.95, "{class} {}: {}", c.name, c.coverage);
+            }
             assert!(c.radius > 0.02 && c.radius < 0.4, "{class} {}: r {}", c.name, c.radius);
         }
+        let standard = |joint: &str| {
+            SOLDIER_PARTS
+                .iter()
+                .any(|p| (p.trunk || p.zone == Zone::Head) && p.joints.iter().any(|j| j.eq_ignore_ascii_case(joint)))
+        };
         for (j, joint) in sk.joints.iter().enumerate() {
+            // A helmet reaches outside the standard head, clothes outside the trunk.
+            if standard(&joint.name) {
+                continue;
+            }
             if let Some(cov) = a.hitboxes.joint_coverage(sk, &a.model, j) {
                 assert!(cov >= 0.95, "{class} {}: {cov}", joint.name);
             }
@@ -118,6 +135,70 @@ fn capsules_contain_their_vertices() {
         let hj = model[sk.find("bone_head").unwrap()].translation;
         let nj = model[sk.find("bone_neck").unwrap()].translation;
         assert!(length(sub(centre, hj)) < 0.12 && centre[1] > nj[1] + 0.05, "{class}: {centre:?} {hj:?}");
+    }
+}
+
+/// Square metres of each zone a grid of rays (1 cm apart) hits, from in
+/// front, from the side and from behind, on the idle standing pose.
+fn hit_areas(a: &SoldierAsset) -> [[f32; 3]; 3] {
+    let mut anim = Animator::default();
+    for _ in 0..30 {
+        anim.update(&a.rig, 1.0 / 60.0, &SoldierMotion::default());
+    }
+    let posed = a.hitboxes.pose(anim.model_pose(), &Xform::IDENTITY);
+    let mut out = [[0.0; 3]; 3];
+    for (k, dir) in [[0.0f32, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+        for i in -80..80 {
+            for j in 0..230 {
+                let (u, y) = (i as f32 * 0.01, j as f32 * 0.01);
+                let origin = if dir[2] != 0.0 { [u, y, -dir[2] * 5.0] } else { [5.0, y, u] };
+                if let Some(h) = posed.raycast(origin, dir, 20.0) {
+                    let z = match h.zone {
+                        Zone::Head => 0,
+                        Zone::Torso => 1,
+                        Zone::Limb => 2,
+                    };
+                    out[k][z] += 1e-4;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn both_factions_have_the_same_head_and_no_pack_in_the_chest() {
+    let imp = need!("imp_inf_rifleman");
+    let all = need!("all_inf_rifleman");
+    for a in [imp, all] {
+        let head = a.hitboxes.find("head").unwrap();
+        assert_eq!((head.radius, head.a), (soldier::hitbox::HEAD_RADIUS, head.b));
+    }
+    let (i, r) = (hit_areas(imp), hit_areas(all));
+    // The heads take the same hits from the front and the side (the
+    // stormtrooper's helmet was a 0.21 m sphere against the rebel's 0.15
+    // m head: 0.135 against 0.083 m2 from the front). From behind the
+    // trooper's collar covers more of his.
+    for (view, tolerance) in [(0, 0.15), (1, 0.15), (2, 0.45)] {
+        let (hi, hr) = (i[view][0], r[view][0]);
+        assert!((hi - hr).abs() <= tolerance * hi.max(hr), "view {view}: head {hi:.3} vs {hr:.3} m2");
+    }
+    // The rebel's pack no longer counts as chest, and the trunk is no
+    // thicker than 0.22 m on either: from behind his torso was 0.63 m2
+    // against the trooper's 0.36. (Loose clothes still make his limbs a
+    // little bigger: about 0.72 against 0.65 m2 from the front.)
+    for view in 0..3 {
+        let (ti, tr) = (i[view][1], r[view][1]);
+        assert!(tr <= 1.2 * ti, "view {view}: torso {ti:.3} vs {tr:.3} m2");
+    }
+    let total = |a: &[[f32; 3]; 3], v: usize| a[v].iter().sum::<f32>();
+    for view in 0..3 {
+        assert!(
+            total(&r, view) <= 1.15 * total(&i, view),
+            "view {view}: {:.3} vs {:.3} m2",
+            total(&i, view),
+            total(&r, view)
+        );
     }
 }
 

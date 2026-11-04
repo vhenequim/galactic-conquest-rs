@@ -145,7 +145,8 @@ fn bolts_never_tunnel_through_the_wall_at_any_tick_rate() {
             )
             .count();
         assert!(walls + 1 >= shots, "{hz} Hz: {walls} wall impacts for {shots} shots");
-        assert_eq!(m.soldier(target).unwrap().health, 400.0);
+        let t = m.soldier(target).unwrap();
+        assert_eq!((t.health, t.max_health), (160.0, 160.0));
     }
 }
 
@@ -308,7 +309,7 @@ fn health_regenerates_after_six_quiet_seconds() {
         m.step(&mut agents);
     }
     let hurt = m.soldier(target).unwrap().health;
-    assert!(hurt < 400.0, "{hurt}");
+    assert!(hurt < 160.0, "{hurt}");
     for _ in 0..(5 * 120) {
         m.step(&mut agents);
     }
@@ -316,7 +317,7 @@ fn health_regenerates_after_six_quiet_seconds() {
     for _ in 0..(3 * 120) {
         m.step(&mut agents);
     }
-    assert_eq!(m.soldier(target).unwrap().health, 400.0);
+    assert_eq!(m.soldier(target).unwrap().health, 160.0, "back to the rifleman's full 160 HP");
 }
 
 #[test]

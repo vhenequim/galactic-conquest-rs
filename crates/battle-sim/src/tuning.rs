@@ -7,6 +7,17 @@
 //! The base numbers come from the original data: `imp_inf_rifleman` (run
 //! 7.0 m/s, strafe 5.25, jump 1.78 m, eye 1.8/1.3 m, 400 HP) and
 //! `imp_weap_inf_rifle` (6 shots/s, clip 50, reload 1.5 s, 60 damage).
+//!
+//! Gunplay follows `docs/design/tactical-brainstorm.md` (T1 and T2): a
+//! reliable first shot, bloom that recovers between shots, a strong
+//! CS-style penalty for shooting on the move (none below a quarter of run
+//! speed), and lethal rifles (160 HP riflemen). The two factions' rifles
+//! differ on purpose ([`ClassTuning`], keyed by class in
+//! [`SimTuning::classes`] and applied over the original unit numbers): the
+//! E-11 is steady and kills fastest on the body, the A280 kicks harder and
+//! kills with one headshot.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -170,7 +181,7 @@ impl Default for WeaponTuning {
             spread: SpreadTuning::default(),
             recoil: RecoilTuning::default(),
             kick_back: 0.035,
-            kick_up_deg: 2.2,
+            kick_up_deg: 1.0,
             kick_return: 18.0,
         }
     }
@@ -183,9 +194,13 @@ impl Default for WeaponTuning {
 pub struct SpreadTuning {
     pub hip_base: f32,
     pub ads_base: f32,
-    /// Added at run speed (scales with speed).
+    /// Added at run speed: nothing up to `move_threshold` of run speed,
+    /// then linear to the full value at run speed (and on to 1.5x faster).
     pub hip_move: f32,
     pub ads_move: f32,
+    /// Fraction of run speed below which moving costs no accuracy (stop,
+    /// or counter-strafe, and shoot).
+    pub move_threshold: f32,
     /// Added while airborne.
     pub hip_air: f32,
     pub ads_air: f32,
@@ -209,20 +224,21 @@ pub struct SpreadTuning {
 impl Default for SpreadTuning {
     fn default() -> Self {
         SpreadTuning {
-            hip_base: 0.9,
-            ads_base: 0.05,
-            hip_move: 1.2,
-            ads_move: 0.35,
-            hip_air: 3.0,
-            ads_air: 1.5,
-            crouch_scale: 0.8,
-            bloom_per_shot: 0.35,
-            bloom_max: 2.5,
+            hip_base: 0.45,
+            ads_base: 0.02,
+            hip_move: 3.0,
+            ads_move: 1.2,
+            move_threshold: 0.25,
+            hip_air: 5.0,
+            ads_air: 3.0,
+            crouch_scale: 0.75,
+            bloom_per_shot: 0.22,
+            bloom_max: 1.6,
             ads_bloom_scale: 0.4,
-            bloom_recover_delay: 0.2,
-            bloom_recover_rate: 5.0,
-            first_shot_time: 0.3,
-            first_shot_scale: 0.3,
+            bloom_recover_delay: 0.12,
+            bloom_recover_rate: 3.0,
+            first_shot_time: 0.25,
+            first_shot_scale: 0.8,
         }
     }
 }
@@ -259,16 +275,16 @@ pub struct RecoilTuning {
 impl Default for RecoilTuning {
     fn default() -> Self {
         RecoilTuning {
-            vertical: 0.55,
-            vertical_late: 0.25,
-            climb_shots: 8,
-            horizontal: 0.28,
+            vertical: 0.38,
+            vertical_late: 0.18,
+            climb_shots: 6,
+            horizontal: 0.18,
             horizontal_period: 14.0,
-            horizontal_bias: 0.04,
+            horizontal_bias: 0.02,
             jitter: 0.06,
             seed: 11,
             ads_scale: 0.8,
-            crouch_scale: 0.85,
+            crouch_scale: 0.8,
             recovery_delay: 0.2,
             recovery_speed: 6.0,
             reset_time: 0.35,
@@ -347,6 +363,9 @@ pub struct Falloff {
 #[serde(default)]
 pub struct PlayerTuning {
     pub health: f32,
+    /// The original data's health of a class is scaled by this (the
+    /// original rifleman's 400 HP: 160). A class block's `health` wins.
+    pub unit_health_scale: f32,
     /// Seconds without damage before health regenerates (0 rate: never).
     pub regen_delay: f32,
     pub regen_rate: f32,
@@ -356,7 +375,7 @@ pub struct PlayerTuning {
 
 impl Default for PlayerTuning {
     fn default() -> Self {
-        PlayerTuning { health: 400.0, regen_delay: 6.0, regen_rate: 40.0, respawn_time: 2.0 }
+        PlayerTuning { health: 160.0, unit_health_scale: 0.4, regen_delay: 6.0, regen_rate: 40.0, respawn_time: 2.0 }
     }
 }
 
@@ -423,10 +442,9 @@ impl Default for SeparationTuning {
     }
 }
 
-/// Everything a match needs, apart from per-class numbers
-/// ([`crate::classes::ClassSpec`] starts from these and applies the
-/// class's original stats).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// Everything a match needs ([`crate::classes::ClassSpec`] starts from
+/// these, applies the class's original stats and then its class block).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SimTuning {
     pub movement: MoveTuning,
@@ -437,4 +455,180 @@ pub struct SimTuning {
     pub soldier: PlayerTuning,
     pub conquest: ConquestTuning,
     pub separation: SeparationTuning,
+    /// Per-class blocks (the factions' rifles), by lowercase class name,
+    /// applied over the original unit numbers.
+    pub classes: BTreeMap<String, ClassTuning>,
+}
+
+impl Default for SimTuning {
+    fn default() -> Self {
+        SimTuning {
+            movement: MoveTuning::default(),
+            weapon: WeaponTuning::default(),
+            bolt: BoltTuning::default(),
+            damage: DamageTuning::default(),
+            soldier: PlayerTuning::default(),
+            conquest: ConquestTuning::default(),
+            separation: SeparationTuning::default(),
+            classes: default_classes(),
+        }
+    }
+}
+
+/// The two factions' rifles (`docs/design/tactical-brainstorm.md`, 2.3 to
+/// 2.5 and the decisions of section 8).
+pub fn default_classes() -> BTreeMap<String, ClassTuning> {
+    let e11 = ClassTuning {
+        health: Some(160.0),
+        damage: DamagePatch {
+            base: Some(60.0),
+            head: Some(2.0),
+            torso: Some(1.0),
+            limb: Some(0.75),
+            falloff: Some(Some(Falloff { start: 40.0, end: 80.0, min_scale: 0.8 })),
+        },
+        spread: SpreadPatch { bloom_per_shot: Some(0.22), bloom_max: Some(1.6), ..Default::default() },
+        recoil: RecoilPatch {
+            vertical: Some(0.38),
+            vertical_late: Some(0.18),
+            climb_shots: Some(6),
+            horizontal: Some(0.18),
+            horizontal_bias: Some(0.02),
+            ..Default::default()
+        },
+        bots: BotRifleTuning::default(),
+    };
+    let a280 = ClassTuning {
+        health: Some(160.0),
+        damage: DamagePatch {
+            base: Some(75.0),
+            head: Some(2.5),
+            torso: Some(1.0),
+            limb: Some(0.75),
+            falloff: Some(None),
+        },
+        spread: SpreadPatch { bloom_per_shot: Some(0.40), bloom_max: Some(2.0), ..Default::default() },
+        recoil: RecoilPatch {
+            vertical: Some(0.70),
+            vertical_late: Some(0.30),
+            climb_shots: Some(5),
+            horizontal: Some(0.30),
+            horizontal_bias: Some(-0.05),
+            ..Default::default()
+        },
+        bots: BotRifleTuning {
+            close_burst: [6, 10],
+            mid_burst: [3, 4],
+            long_burst: [1, 2],
+            head_chance_bonus: 0.5,
+            head_range: 60.0,
+            pause_scale: 0.8,
+        },
+    };
+    BTreeMap::from([("imp_inf_rifleman".to_string(), e11), ("all_inf_rifleman".to_string(), a280)])
+}
+
+/// Optional values over a struct: each `Some` replaces the struct's field.
+macro_rules! patch {
+    ($(#[$meta:meta])* $name:ident for $target:ty { $($field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct $name {
+            $(pub $field: Option<$ty>,)*
+        }
+
+        impl $name {
+            /// Writes every value set here into `to`.
+            pub fn apply(&self, to: &mut $target) {
+                $(if let Some(v) = &self.$field {
+                    to.$field = v.clone();
+                })*
+            }
+
+            /// Every value set here, replaced by `from`'s (to write back
+            /// clamped values).
+            pub fn refresh(&mut self, from: &$target) {
+                $(if self.$field.is_some() {
+                    self.$field = Some(from.$field.clone());
+                })*
+            }
+        }
+    };
+}
+
+patch! {
+    /// Spread values a class sets over the shared [`SpreadTuning`].
+    SpreadPatch for SpreadTuning {
+        hip_base: f32, ads_base: f32, hip_move: f32, ads_move: f32, move_threshold: f32, hip_air: f32,
+        ads_air: f32, crouch_scale: f32, bloom_per_shot: f32, bloom_max: f32, ads_bloom_scale: f32,
+        bloom_recover_delay: f32, bloom_recover_rate: f32, first_shot_time: f32, first_shot_scale: f32,
+    }
+}
+
+patch! {
+    /// Recoil values a class sets over the shared [`RecoilTuning`].
+    RecoilPatch for RecoilTuning {
+        vertical: f32, vertical_late: f32, climb_shots: u32, horizontal: f32, horizontal_period: f32,
+        horizontal_bias: f32, jitter: f32, seed: u64, ads_scale: f32, crouch_scale: f32, recovery_delay: f32,
+        recovery_speed: f32, reset_time: f32,
+    }
+}
+
+patch! {
+    /// Damage values a class sets over the shared [`DamageTuning`]
+    /// (`falloff: Some(None)` turns a shared falloff off).
+    DamagePatch for DamageTuning {
+        base: f32, head: f32, torso: f32, limb: f32, falloff: Option<Falloff>,
+    }
+}
+
+/// How bots fire one class's rifle: burst lengths by range, how much more
+/// often they aim at the head than their level's `head_chance`, and how
+/// long they pause between bursts. Bots read only their own class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotRifleTuning {
+    /// Shots per burst (fewest, most) within 12 m, from 12 to 25 m, and
+    /// beyond 25 m.
+    pub close_burst: [u32; 2],
+    pub mid_burst: [u32; 2],
+    pub long_burst: [u32; 2],
+    /// Chance per engagement of aiming at the head when the bot aims down
+    /// sights, at any target (on top of its level's `head_chance` at slow
+    /// targets; a hip spray at a head mostly misses).
+    pub head_chance_bonus: f32,
+    /// Bots aim at the head only within this range, metres.
+    pub head_range: f32,
+    /// Scales the pause between bursts that waits for bloom to recover
+    /// (the A280's taps follow each other sooner: with the E-11's pauses
+    /// its bots fired a fifth fewer shots and lost three matches in four).
+    pub pause_scale: f32,
+}
+
+impl Default for BotRifleTuning {
+    /// The E-11's: sprays up close, bursts of 4 to 6 at range.
+    fn default() -> Self {
+        BotRifleTuning {
+            close_burst: [6, 10],
+            mid_burst: [4, 8],
+            long_burst: [4, 6],
+            head_chance_bonus: 0.0,
+            head_range: 30.0,
+            pause_scale: 1.0,
+        }
+    }
+}
+
+/// One class's own numbers over the shared ones: health, damage, spread,
+/// recoil and how bots handle its rifle. Applied after the original unit
+/// numbers, so they win over them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClassTuning {
+    pub health: Option<f32>,
+    pub damage: DamagePatch,
+    pub spread: SpreadPatch,
+    pub recoil: RecoilPatch,
+    pub bots: BotRifleTuning,
 }

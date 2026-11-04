@@ -220,6 +220,7 @@ pub fn draw_hud(
     game: Res<MatchRes>,
     view: Res<CameraView>,
     forced: Res<ForcedEnd>,
+    suppression: Res<crate::feedback::Suppression>,
     cursor: Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -342,6 +343,11 @@ pub fn draw_hud(
             .collect();
         painter.add(egui::Shape::line(points.clone(), Stroke::new(9.0, fade(shadow, life))));
         painter.add(egui::Shape::line(points, Stroke::new(6.0, fade(Color32::from_rgb(230, 40, 30), life))));
+    }
+    // Suppression darkens the edges (no hidden spread: the view's sway is real).
+    let sup = suppression.level * t.feedback.suppression_vignette;
+    if sup > 0.0 && !dead {
+        painter.add(vignette(screen, Color32::from_rgba_unmultiplied(0, 0, 0, (sup * 255.0) as u8)));
     }
     if hud.hurt > 0.0 {
         painter.add(vignette(screen, Color32::from_rgba_unmultiplied(200, 0, 0, (hud.hurt * 110.0) as u8)));

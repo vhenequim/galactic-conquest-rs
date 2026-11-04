@@ -70,6 +70,8 @@ pub struct Feel {
     /// Strongest landing (downward speed).
     pub landed: Option<f32>,
     pub shots: u32,
+    /// Hits the human took (each flinches the view).
+    pub hits: u32,
     /// Mouse turn this frame, degrees (for viewmodel sway).
     pub look: Vec2,
 }

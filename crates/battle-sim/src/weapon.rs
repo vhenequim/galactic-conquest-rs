@@ -7,7 +7,11 @@
 //!   length and bolts can be advanced by their age.
 //! * Spread is a cone half-angle in degrees: base (with a first-shot
 //!   bonus), bloom per shot that recovers after a delay, and penalties for
-//!   moving and being airborne, blended from hip to ADS values.
+//!   moving and being airborne, blended from hip to ADS values. Moving
+//!   costs nothing below `move_threshold` of run speed (stop, or
+//!   counter-strafe, and the first shot goes where the sight is). Shots
+//!   bunch toward the cone's centre ([`sample_cone`]): the crosshair shows
+//!   the cone's edge, an honest worst case.
 //! * Recoil is a fixed pattern per shot index ([`recoil_kick`]), applied to
 //!   the camera through [`Aim`]: the player pulls against it, and only the
 //!   part they did not compensate returns once firing stops.
@@ -126,7 +130,7 @@ impl WeaponState {
         let first = self.since_shot >= s.first_shot_time;
         let base = lerp(s.hip_base, s.ads_base) * if first { s.first_shot_scale } else { 1.0 };
         let bloom = if first { 0.0 } else { self.bloom * lerp(1.0, s.ads_bloom_scale) };
-        let moving = lerp(s.hip_move, s.ads_move) * input.speed_frac.clamp(0.0, 1.5);
+        let moving = lerp(s.hip_move, s.ads_move) * move_factor(input.speed_frac, s.move_threshold);
         let air = if input.airborne { lerp(s.hip_air, s.ads_air) } else { 0.0 };
         let crouch = if input.crouched && !input.airborne { s.crouch_scale } else { 1.0 };
         (base + bloom + moving + air) * crouch
@@ -217,7 +221,7 @@ impl WeaponState {
                 // The cone as it was when this shot left.
                 self.since_shot -= age;
                 let cone = self.spread(input, t);
-                let spread = self.sample_cone(cone);
+                let spread = sample_cone(cone, &mut self.rng);
                 let kick = recoil_kick(&t.recoil, self.pattern_index) * self.recoil_scale(input, &t.recoil);
                 ev.shots.push(Shot { age, spread, kick, index: self.pattern_index });
                 self.clip -= 1;
@@ -249,14 +253,24 @@ impl WeaponState {
         let crouch = if input.crouched && !input.airborne { r.crouch_scale } else { 1.0 };
         ads * crouch
     }
+}
 
-    /// A point uniformly spread over the disc of radius `cone` degrees.
-    fn sample_cone(&mut self, cone: f32) -> Vec2 {
-        let u = unit(splitmix(&mut self.rng));
-        let v = unit(splitmix(&mut self.rng));
-        let (s, c) = (v * TAU).sin_cos();
-        Vec2::new(c, s) * (cone * u.sqrt())
-    }
+/// How much of the moving penalty applies at `speed_frac` of run speed:
+/// none up to `threshold`, then linear to 1 at run speed (and on, up to
+/// 1.5 at sprint speeds and beyond).
+pub fn move_factor(speed_frac: f32, threshold: f32) -> f32 {
+    let t = threshold.clamp(0.0, 0.95);
+    ((speed_frac - t) / (1.0 - t)).clamp(0.0, 1.5)
+}
+
+/// A point in the disc of radius `cone` degrees, bunched toward the centre
+/// (CS-style): the distance from the centre is uniform, so half the shots
+/// land within half the radius (a uniform disc puts half beyond 71%).
+pub fn sample_cone(cone: f32, rng: &mut u64) -> Vec2 {
+    let u = unit(splitmix(rng));
+    let v = unit(splitmix(rng));
+    let (s, c) = (v * TAU).sin_cos();
+    Vec2::new(c, s) * (cone * u)
 }
 
 /// The recoil pattern's kick for shot `index`, degrees (x right, y up),
@@ -415,8 +429,9 @@ mod tests {
         let other = RecoilTuning { seed: 12, ..r.clone() };
         assert_ne!(a[3], recoil_kick(&other, 3), "the seed changes the jitter");
         // It climbs harder first, then settles.
-        let early: f32 = a[..8].iter().map(|k| k.y).sum::<f32>() / 8.0;
-        let late: f32 = a[8..].iter().map(|k| k.y).sum::<f32>() / 42.0;
+        let n = r.climb_shots as usize;
+        let early: f32 = a[..n].iter().map(|k| k.y).sum::<f32>() / n as f32;
+        let late: f32 = a[n..].iter().map(|k| k.y).sum::<f32>() / (50 - n) as f32;
         assert!((early - r.vertical).abs() < r.jitter && (late - r.vertical_late).abs() < r.jitter);
         // Two sprays from two rifles kick the same.
         let t = tuning();
@@ -441,26 +456,36 @@ mod tests {
         let still = WeaponInput::default();
         let first = w.spread(&still, &t);
         assert!((first - s.hip_base * s.first_shot_scale).abs() < 1e-6, "first-shot accuracy");
-        let mut shots = 0;
+        // Bloom recovers a little between shots (the delay is shorter than
+        // the shot interval) and still builds in a spray, up to its cap.
+        let interval = 1.0 / t.rounds_per_second;
+        let net = s.bloom_per_shot - s.bloom_recover_rate * (interval - s.bloom_recover_delay);
+        assert!(net > 0.0 && net < s.bloom_per_shot, "{net}");
+        let mut blooms = Vec::new();
         let mut cones = Vec::new();
-        while shots < 5 {
-            let n = w.tick(&hold(), &t, dt).shots.len();
-            if n > 0 {
+        while blooms.len() < 5 {
+            if !w.tick(&hold(), &t, dt).shots.is_empty() {
+                blooms.push(w.bloom);
                 cones.push(w.spread(&still, &t));
             }
-            shots += n;
         }
-        assert!((w.bloom - 5.0 * s.bloom_per_shot).abs() < 1e-5);
-        for pair in cones.windows(2) {
-            assert!((pair[1] - pair[0] - s.bloom_per_shot).abs() < 1e-4, "{cones:?}");
+        assert!((blooms[0] - s.bloom_per_shot).abs() < 1e-6);
+        for (b, c) in blooms.windows(2).zip(cones.windows(2)) {
+            assert!((b[1] - b[0] - net).abs() < s.bloom_recover_rate * dt * 1.01 + 1e-5, "{blooms:?}");
+            assert!((c[1] - c[0] - (b[1] - b[0])).abs() < 1e-5, "the hip cone grows by the bloom");
         }
+        let mut spray = w.clone();
+        for _ in 0..600 {
+            spray.tick(&hold(), &t, dt);
+        }
+        assert_eq!(spray.bloom, s.bloom_max);
         // Recovery: nothing during the delay, then a steady rate.
         let peak = w.bloom;
         while w.since_shot + dt <= s.bloom_recover_delay {
             w.tick(&still, &t, dt);
         }
         assert!((w.bloom - peak).abs() < 1e-6);
-        for _ in 0..24 {
+        for _ in 0..8 {
             w.tick(&still, &t, dt);
         }
         let want = peak - s.bloom_recover_rate * (w.since_shot - s.bloom_recover_delay);
@@ -477,6 +502,50 @@ mod tests {
         assert!((moving - base - s.hip_move).abs() < 1e-5 && (air - base - s.hip_air).abs() < 1e-5);
         w.ads = 1.0;
         assert!((w.spread(&still, &t) - s.ads_base).abs() < 1e-6);
+    }
+
+    #[test]
+    fn moving_costs_nothing_below_the_threshold_then_ramps_to_run_speed() {
+        let t = tuning();
+        let s = &t.spread;
+        assert_eq!(s.move_threshold, 0.25);
+        let mut w = WeaponState::new(&t, 3);
+        w.since_shot = 0.0;
+        let at = |w: &WeaponState, f: f32| w.spread(&WeaponInput { speed_frac: f, ..Default::default() }, &t);
+        let still = at(&w, 0.0);
+        // A walk, an ADS shuffle or the last of a counter-strafe: free.
+        for f in [0.1, 0.2, 0.249] {
+            assert_eq!(at(&w, f), still, "{f}");
+        }
+        // Then linear: half the penalty halfway to run speed, all of it at run speed.
+        let half = 0.25 + 0.75 * 0.5;
+        assert!((at(&w, half) - still - 0.5 * s.hip_move).abs() < 1e-5);
+        assert!((at(&w, 1.0) - still - s.hip_move).abs() < 1e-5);
+        // Strafing (75% of run speed) costs two thirds of it from the hip.
+        assert!((at(&w, 0.75) - still - s.hip_move * 2.0 / 3.0).abs() < 1e-5);
+        w.ads = 1.0;
+        assert!((at(&w, 1.0) - at(&w, 0.0) - s.ads_move).abs() < 1e-5);
+        assert_eq!(move_factor(5.0, 0.25), 1.5, "capped beyond sprint speed");
+        assert_eq!(move_factor(0.3, 0.0), 0.3, "a zero threshold is the old linear penalty");
+    }
+
+    #[test]
+    fn cone_samples_bunch_toward_the_centre() {
+        let mut rng = 42u64;
+        let n = 20_000;
+        let r: Vec<f32> = (0..n).map(|_| sample_cone(1.0, &mut rng).length()).collect();
+        assert!(r.iter().all(|&x| (0.0..=1.0).contains(&x)));
+        // The radius is uniform: half within 0.5 (a uniform disc: 25%),
+        // a quarter within 0.25 (6%).
+        let within = |q: f32| r.iter().filter(|&&x| x <= q).count() as f32 / n as f32;
+        assert!((within(0.5) - 0.5).abs() < 0.02, "{}", within(0.5));
+        assert!((within(0.25) - 0.25).abs() < 0.02, "{}", within(0.25));
+        let mean = r.iter().sum::<f32>() / n as f32;
+        assert!((mean - 0.5).abs() < 0.01, "{mean}");
+        // Every direction alike.
+        let mut rng = 7u64;
+        let right = (0..n).filter(|_| sample_cone(1.0, &mut rng).x > 0.0).count() as f32 / n as f32;
+        assert!((right - 0.5).abs() < 0.02, "{right}");
     }
 
     #[test]

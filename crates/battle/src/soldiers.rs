@@ -470,7 +470,8 @@ mod tests {
     }
 
     /// The rebel rig walking: every capsule still wraps the skinned
-    /// vertices it was fitted to. Skips without the install.
+    /// vertices it was fitted to (the pack on his back is not body, and
+    /// the head is the standard sphere). Skips without the install.
     #[test]
     fn rebel_hitboxes_wrap_the_animated_mesh() {
         let Some(root) = swbf_assets::install::find() else {
@@ -489,12 +490,21 @@ mod tests {
         let skin = asset.rig.skeleton.skinning_matrices(anim.model_pose());
         let skinned = asset.model.skin_positions(&skin);
         let place = |p: [f32; 3]| feet + Quat::from_rotation_y(heading) * Vec3::from(p);
+        let sk = &asset.rig.skeleton;
+        let forward = soldier::hitbox::body_forward(sk);
         for (cap, b) in asset.hitboxes.capsules.iter().zip(&boxes) {
+            if cap.zone == soldier::Zone::Head {
+                continue;
+            }
+            let joint_at = sk.joints[cap.joint].bind_model.translation;
+            let gear = |bind: [f32; 3]| {
+                cap.zone == soldier::Zone::Torso && soldier::hitbox::is_back_gear(bind, joint_at, forward)
+            };
             let mut inside = 0;
             let mut total = 0;
             for (part, verts) in asset.model.parts.iter().zip(&skinned) {
-                for (j, v) in part.joints.iter().zip(verts) {
-                    if cap.fitted_to.contains(&usize::from(j[0])) {
+                for ((j, v), bind) in part.joints.iter().zip(verts).zip(&part.mesh.positions) {
+                    if cap.fitted_to.contains(&usize::from(j[0])) && !gear(*bind) {
                         total += 1;
                         let p = place(*v);
                         let ab = b.b - b.a;
@@ -504,8 +514,11 @@ mod tests {
                 }
             }
             if total > 0 {
+                // The trunk is clamped thinner than loose clothes.
+                let trunk = soldier::hitbox::SOLDIER_PARTS.iter().any(|p| p.trunk && p.name == cap.name);
                 let share = inside as f32 / total as f32;
-                assert!(share > 0.85, "{}: {share:.2} of {total} vertices inside", cap.name);
+                let want = if trunk { 0.7 } else { 0.85 };
+                assert!(share > want, "{}: {share:.2} of {total} vertices inside", cap.name);
             }
         }
     }

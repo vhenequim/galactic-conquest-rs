@@ -31,6 +31,7 @@ pub mod camera;
 pub mod colliders;
 pub mod combat;
 pub mod effects;
+pub mod feedback;
 pub mod fpview;
 pub mod game;
 pub mod hud;
@@ -150,6 +151,7 @@ impl Plugin for BattlePlugin {
             .init_resource::<ShowScores>()
             .init_resource::<Captures>()
             .init_resource::<HudState>()
+            .init_resource::<feedback::Suppression>()
             .init_resource::<effects::FxRng>()
             .init_resource::<fpview::ViewmodelMuzzle>()
             .init_resource::<player::GodMode>()
@@ -195,6 +197,7 @@ impl Plugin for BattlePlugin {
                     game::watch_profiles,
                     game::apply_game_commands,
                     player::read_input,
+                    feedback::sway_view,
                     player::apply_vsync,
                     screens::spawn_input,
                     camera::fly_camera,

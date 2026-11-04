@@ -276,6 +276,9 @@ pub fn find_team(setup: &MatchSetup, who: &str) -> Option<TeamId> {
         .map(|t| t.team)
 }
 
+/// Health god mode adds over full for each step.
+const GOD_CUSHION: f32 = 100_000.0;
+
 /// One fixed step: the human's input, god mode, the match with the
 /// brains, the events out as messages, the human's footsteps and landings.
 #[allow(clippy::too_many_arguments)]
@@ -299,11 +302,13 @@ pub fn step_match(
     if let Some(me) = human {
         let input = intent.take_input();
         m.set_input(me, input);
+        // God mode: a cushion over full health for this step, so no
+        // single bolt kills (an A280 headshot does 187.5 to a 160 HP soldier).
         if god.0
             && let Some(s) = m.debug_soldier_mut(me)
             && s.is_alive()
         {
-            s.health = s.max_health;
+            s.health = s.max_health + GOD_CUSHION;
         }
         if let Some(s) = m.soldier(me) {
             track.recoil_prev = s.aim.recoil;
@@ -311,12 +316,18 @@ pub fn step_match(
     }
     let mut agents = AppAgents { brains: &mut brains.0, bots: flags.bots };
     for e in m.step(&mut agents) {
-        if let MatchEvent::Shot { soldier, .. } = e
-            && Some(*soldier) == human
-        {
-            feel.shots += 1;
+        match e {
+            MatchEvent::Shot { soldier, .. } if Some(*soldier) == human => feel.shots += 1,
+            MatchEvent::Damaged { target, .. } if Some(*target) == human => feel.hits += 1,
+            _ => {}
         }
         out.write(SimEvent(e.clone()));
+    }
+    if god.0
+        && let Some(s) = human.and_then(|me| m.debug_soldier_mut(me))
+        && s.is_alive()
+    {
+        s.health = s.health.min(s.max_health);
     }
     // Footsteps and landings of the human, from its controller.
     let Some(s) = human.and_then(|me| m.soldier(me)) else { return };
@@ -534,7 +545,9 @@ mod tests {
             (spawned, m.soldiers().iter().filter(|s| s.is_alive()).count())
         };
         let (events, alive) = run(true);
-        assert!(alive >= 8 && events == alive, "{events} spawn events, {alive} alive");
+        // Every soldier spawned; with 160 HP riflemen a bot may already
+        // have died (respawns take 5 s).
+        assert!(alive >= 8 && (alive..=16).contains(&events), "{events} spawn events, {alive} alive");
         assert_eq!(run(false), (1, 1), "only the human");
     }
 }

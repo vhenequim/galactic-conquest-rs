@@ -72,6 +72,15 @@ impl SoundKind {
         }
     }
 
+    /// The volume factor of this sound while suppression muffles the
+    /// world to `muffle`: the player's own rifle, hits and kills stay clear.
+    pub fn muffled(self, muffle: f32) -> f32 {
+        match self {
+            SoundKind::Blaster | SoundKind::HitTick | SoundKind::Headshot | SoundKind::Kill | SoundKind::Hurt => 1.0,
+            _ => muffle.clamp(0.0, 1.0),
+        }
+    }
+
     /// How many variations are made (picked in turn to avoid repetition).
     pub fn variants(self) -> u32 {
         match self {
@@ -277,9 +286,12 @@ fn play_sounds(
     mut sounds: MessageReader<Sound>,
     mut bank: ResMut<SoundBank>,
     tuning: Res<crate::TuningRes>,
+    suppression: Option<Res<crate::feedback::Suppression>>,
     playing: Query<&Voice>,
 ) {
     let master = tuning.0.audio.volume;
+    // Suppressed: everything but your own rifle and hit sounds is muffled.
+    let muffle = suppression.map_or(1.0, |s| s.muffle(&tuning.0.feedback));
     let mut count: Vec<(SoundKind, usize)> = SoundKind::ALL.iter().map(|&k| (k, 0)).collect();
     for v in &playing {
         if let Some(c) = count.iter_mut().find(|(k, _)| *k == v.0) {
@@ -304,7 +316,8 @@ fn play_sounds(
         let handle = handles[n as usize % handles.len()].clone();
         commands.spawn((
             AudioPlayer(handle),
-            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * s.volume.clamp(0.0, 4.0))),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(master * s.volume.clamp(0.0, 4.0) * s.kind.muffled(muffle))),
             Voice(s.kind),
         ));
     }

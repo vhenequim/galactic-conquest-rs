@@ -7,10 +7,12 @@
 //! and the shipped file hold the same values (a test checks it).
 //!
 //! The base numbers come from the original data: `imp_inf_rifleman` (run
-//! 7.0 m/s, strafe 5.25, jump 1.78 m, eye 1.8/1.3 m, 400 HP) and
+//! 7.0 m/s, strafe 5.25, jump 1.78 m, eye 1.8/1.3 m) and
 //! `imp_weap_inf_rifle` (6 shots/s, clip 50, reload 1.5 s, 60 damage).
 //! Everything else is a modern-shooter choice, explained next to the value
-//! in the shipped file.
+//! in the shipped file: the gunplay of `docs/design/tactical-brainstorm.md`
+//! (T1 and T2), lethal 160 HP riflemen, and one block per faction's rifle
+//! (`classes`) applied over the original unit numbers.
 //!
 //! Bad values never panic: [`Tuning::sanitized`] clamps every value into a
 //! range the simulation can use (no zero fire rate, no negative radius).
@@ -22,8 +24,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
 pub use battle_sim::tuning::{
-    BoltTuning, DamageTuning, Falloff, MoveTuning, PlayerTuning, RecoilTuning, SimTuning, SpreadTuning, WeaponTuning,
+    BoltTuning, BotRifleTuning, ClassTuning, DamagePatch, DamageTuning, Falloff, MoveTuning, PlayerTuning, RecoilPatch,
+    RecoilTuning, SimTuning, SpreadPatch, SpreadTuning, WeaponTuning,
 };
 
 /// Why a tuning file could not be used.
@@ -36,7 +41,7 @@ pub enum TuningError {
 }
 
 /// All tuning values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
     pub input: InputTuning,
@@ -50,6 +55,77 @@ pub struct Tuning {
     pub audio: AudioTuning,
     pub viewmodel: ViewmodelTuning,
     pub map: MapTuning,
+    /// Being hit and shot at: the view flinch and suppression.
+    pub feedback: FeedbackTuning,
+    /// Per-class blocks (the factions' rifles) over the original unit
+    /// numbers; see [`battle_sim::tuning::ClassTuning`].
+    pub classes: BTreeMap<String, ClassTuning>,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning {
+            input: InputTuning::default(),
+            camera: CameraTuning::default(),
+            movement: MoveTuning::default(),
+            weapon: WeaponTuning::default(),
+            bolt: BoltTuning::default(),
+            damage: DamageTuning::default(),
+            player: PlayerTuning::default(),
+            hud: HudTuning::default(),
+            audio: AudioTuning::default(),
+            viewmodel: ViewmodelTuning::default(),
+            map: MapTuning::default(),
+            feedback: FeedbackTuning::default(),
+            classes: battle_sim::tuning::default_classes(),
+        }
+    }
+}
+
+/// What being hit and shot at does to the player's view and ears. Near
+/// misses only add a visible, honest sway (the view really moves, so the
+/// crosshair still shows where bolts go): no hidden spread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeedbackTuning {
+    /// View flinch per hit taken, degrees (up, and a little sideways).
+    pub flinch_deg: f32,
+    /// Spring rate of its return (1/s): 40 is gone within 0.15 s.
+    pub flinch_return: f32,
+    /// Bolts passing within this of the head suppress, metres.
+    pub suppression_radius: f32,
+    /// Suppression a bolt at zero distance adds (less further out); the
+    /// level is 0 to 1.
+    pub suppression_per_miss: f32,
+    /// Seconds after the last near miss before suppression fades...
+    pub suppression_hold: f32,
+    /// ...at this rate per second.
+    pub suppression_decay: f32,
+    /// Darkening at the screen's edge at full suppression (0 to 1).
+    pub suppression_vignette: f32,
+    /// View sway at full suppression, degrees, and its frequency (Hz).
+    pub suppression_sway_deg: f32,
+    pub suppression_sway_hz: f32,
+    /// Other sounds lose this fraction of their volume at full
+    /// suppression (muffled).
+    pub suppression_muffle: f32,
+}
+
+impl Default for FeedbackTuning {
+    fn default() -> Self {
+        FeedbackTuning {
+            flinch_deg: 0.65,
+            flinch_return: 40.0,
+            suppression_radius: 1.5,
+            suppression_per_miss: 0.35,
+            suppression_hold: 0.6,
+            suppression_decay: 0.7,
+            suppression_vignette: 0.7,
+            suppression_sway_deg: 0.3,
+            suppression_sway_hz: 1.1,
+            suppression_muffle: 0.6,
+        }
+    }
 }
 
 /// Mouse, field of view and display.
@@ -120,6 +196,10 @@ pub struct CameraTuning {
     /// Camera punch per shot that springs back on its own, degrees.
     pub view_punch_deg: f32,
     pub view_punch_return: f32,
+    /// How much less the rifle model kicks up when fully aimed (0: as at
+    /// the hip, 1: not at all), so the sight moves about as much as the
+    /// bolts' real recoil.
+    pub ads_kick_cut: f32,
     /// Camera roll while sliding, degrees.
     pub slide_roll_deg: f32,
 }
@@ -138,8 +218,9 @@ impl Default for CameraTuning {
             sway_per_degree: 0.12,
             sway_max_deg: 3.0,
             sway_return: 10.0,
-            view_punch_deg: 0.3,
+            view_punch_deg: 0.12,
             view_punch_return: 22.0,
+            ads_kick_cut: 0.85,
             slide_roll_deg: 2.5,
         }
     }
@@ -233,6 +314,7 @@ impl Tuning {
             bolt: self.bolt.clone(),
             damage: self.damage.clone(),
             soldier: self.player.clone(),
+            classes: self.classes.clone(),
             ..Default::default()
         }
     }
@@ -256,9 +338,6 @@ impl Tuning {
     /// Every value clamped into a range the simulation can use. NaN
     /// becomes the range's lower end.
     pub fn sanitized(mut self) -> Tuning {
-        fn c(v: &mut f32, lo: f32, hi: f32) {
-            *v = if v.is_nan() { lo } else { v.clamp(lo, hi) };
-        }
         let i = &mut self.input;
         c(&mut i.cm_per_360, 1.0, 1000.0);
         c(&mut i.mouse_dpi, 50.0, 64000.0);
@@ -275,6 +354,7 @@ impl Tuning {
         c(&mut cam.sway_per_degree, 0.0, 2.0);
         c(&mut cam.sway_max_deg, 0.0, 30.0);
         c(&mut cam.view_punch_deg, 0.0, 10.0);
+        c(&mut cam.ads_kick_cut, 0.0, 1.0);
         c(&mut cam.slide_roll_deg, -30.0, 30.0);
         for v in [&mut cam.land_dip_return, &mut cam.sway_return, &mut cam.view_punch_return] {
             c(v, 0.1, 200.0);
@@ -321,49 +401,7 @@ impl Tuning {
         c(&mut m.mantle_exit_speed, 0.0, 50.0);
         c(&mut m.stride_length, 0.1, 10.0);
 
-        let w = &mut self.weapon;
-        c(&mut w.rounds_per_second, 0.1, 100.0);
-        w.clip = w.clip.max(1);
-        c(&mut w.reload_time, 0.0, 30.0);
-        c(&mut w.empty_reload_time, 0.0, 30.0);
-        c(&mut w.auto_reload_delay, 0.0, 10.0);
-        c(&mut w.ads_time, 0.0, 5.0);
-        c(&mut w.sprint_to_fire, 0.0, 5.0);
-        c(&mut w.kick_back, 0.0, 1.0);
-        c(&mut w.kick_up_deg, 0.0, 45.0);
-        c(&mut w.kick_return, 0.1, 200.0);
-        let s = &mut w.spread;
-        for v in [
-            &mut s.hip_base,
-            &mut s.ads_base,
-            &mut s.hip_move,
-            &mut s.ads_move,
-            &mut s.hip_air,
-            &mut s.ads_air,
-            &mut s.bloom_per_shot,
-            &mut s.bloom_max,
-        ] {
-            c(v, 0.0, 45.0);
-        }
-        c(&mut s.crouch_scale, 0.0, 4.0);
-        c(&mut s.ads_bloom_scale, 0.0, 4.0);
-        c(&mut s.bloom_recover_delay, 0.0, 10.0);
-        c(&mut s.bloom_recover_rate, 0.0, 1000.0);
-        c(&mut s.first_shot_time, 0.0, 10.0);
-        c(&mut s.first_shot_scale, 0.0, 4.0);
-        let r = &mut w.recoil;
-        c(&mut r.vertical, -20.0, 20.0);
-        c(&mut r.vertical_late, -20.0, 20.0);
-        c(&mut r.horizontal, -20.0, 20.0);
-        c(&mut r.horizontal_period, 1.0, 1000.0);
-        c(&mut r.horizontal_bias, -20.0, 20.0);
-        c(&mut r.jitter, 0.0, 20.0);
-        c(&mut r.ads_scale, 0.0, 4.0);
-        c(&mut r.crouch_scale, 0.0, 4.0);
-        c(&mut r.recovery_delay, 0.0, 10.0);
-        c(&mut r.recovery_speed, 0.0, 1000.0);
-        c(&mut r.reset_time, 0.0, 10.0);
-
+        sanitize_weapon(&mut self.weapon);
         let b = &mut self.bolt;
         c(&mut b.speed, 1.0, 100_000.0);
         c(&mut b.max_range, 1.0, 100_000.0);
@@ -376,18 +414,10 @@ impl Tuning {
             c(v, 0.0, 1.0);
         }
 
-        let d = &mut self.damage;
-        for v in [&mut d.base, &mut d.head, &mut d.torso, &mut d.limb] {
-            c(v, 0.0, 100_000.0);
-        }
-        if let Some(f) = &mut d.falloff {
-            c(&mut f.start, 0.0, 100_000.0);
-            c(&mut f.end, f.start, 100_000.0);
-            c(&mut f.min_scale, 0.0, 1.0);
-        }
-
+        sanitize_damage(&mut self.damage);
         let p = &mut self.player;
         c(&mut p.health, 1.0, 1_000_000.0);
+        c(&mut p.unit_health_scale, 0.01, 100.0);
         c(&mut p.regen_delay, 0.0, 1000.0);
         c(&mut p.regen_rate, 0.0, 1_000_000.0);
         c(&mut p.respawn_time, 0.0, 1000.0);
@@ -403,7 +433,105 @@ impl Tuning {
         }
         c(&mut v.eye_relief, 0.0, 2.0);
         c(&mut v.fov_deg, 20.0, 120.0);
+        let f = &mut self.feedback;
+        c(&mut f.flinch_deg, 0.0, 10.0);
+        c(&mut f.flinch_return, 0.1, 500.0);
+        c(&mut f.suppression_radius, 0.0, 10.0);
+        c(&mut f.suppression_per_miss, 0.0, 1.0);
+        c(&mut f.suppression_hold, 0.0, 10.0);
+        c(&mut f.suppression_decay, 0.0, 100.0);
+        c(&mut f.suppression_vignette, 0.0, 1.0);
+        c(&mut f.suppression_sway_deg, 0.0, 5.0);
+        c(&mut f.suppression_sway_hz, 0.0, 10.0);
+        c(&mut f.suppression_muffle, 0.0, 1.0);
+        // Class blocks: their values clamped as the shared ones are.
+        for b in self.classes.values_mut() {
+            if let Some(h) = &mut b.health {
+                c(h, 1.0, 1_000_000.0);
+            }
+            let mut w = self.weapon.clone();
+            b.spread.apply(&mut w.spread);
+            b.recoil.apply(&mut w.recoil);
+            sanitize_weapon(&mut w);
+            b.spread.refresh(&w.spread);
+            b.recoil.refresh(&w.recoil);
+            let mut d = self.damage.clone();
+            b.damage.apply(&mut d);
+            sanitize_damage(&mut d);
+            b.damage.refresh(&d);
+            let r = &mut b.bots;
+            for burst in [&mut r.close_burst, &mut r.mid_burst, &mut r.long_burst] {
+                burst[0] = burst[0].clamp(1, 100);
+                burst[1] = burst[1].clamp(burst[0], 100);
+            }
+            c(&mut r.head_chance_bonus, 0.0, 1.0);
+            c(&mut r.head_range, 0.0, 1000.0);
+            c(&mut r.pause_scale, 0.0, 10.0);
+        }
         self
+    }
+}
+
+/// Clamps `v` into `lo..=hi`; NaN becomes `lo`.
+fn c(v: &mut f32, lo: f32, hi: f32) {
+    *v = if v.is_nan() { lo } else { v.clamp(lo, hi) };
+}
+
+/// The rifle's values clamped into a range the simulation can use.
+fn sanitize_weapon(w: &mut WeaponTuning) {
+    c(&mut w.rounds_per_second, 0.1, 100.0);
+    w.clip = w.clip.max(1);
+    c(&mut w.reload_time, 0.0, 30.0);
+    c(&mut w.empty_reload_time, 0.0, 30.0);
+    c(&mut w.auto_reload_delay, 0.0, 10.0);
+    c(&mut w.ads_time, 0.0, 5.0);
+    c(&mut w.sprint_to_fire, 0.0, 5.0);
+    c(&mut w.kick_back, 0.0, 1.0);
+    c(&mut w.kick_up_deg, 0.0, 45.0);
+    c(&mut w.kick_return, 0.1, 200.0);
+    let s = &mut w.spread;
+    for v in [
+        &mut s.hip_base,
+        &mut s.ads_base,
+        &mut s.hip_move,
+        &mut s.ads_move,
+        &mut s.hip_air,
+        &mut s.ads_air,
+        &mut s.bloom_per_shot,
+        &mut s.bloom_max,
+    ] {
+        c(v, 0.0, 45.0);
+    }
+    c(&mut s.move_threshold, 0.0, 0.95);
+    c(&mut s.crouch_scale, 0.0, 4.0);
+    c(&mut s.ads_bloom_scale, 0.0, 4.0);
+    c(&mut s.bloom_recover_delay, 0.0, 10.0);
+    c(&mut s.bloom_recover_rate, 0.0, 1000.0);
+    c(&mut s.first_shot_time, 0.0, 10.0);
+    c(&mut s.first_shot_scale, 0.0, 4.0);
+    let r = &mut w.recoil;
+    c(&mut r.vertical, -20.0, 20.0);
+    c(&mut r.vertical_late, -20.0, 20.0);
+    c(&mut r.horizontal, -20.0, 20.0);
+    c(&mut r.horizontal_period, 1.0, 1000.0);
+    c(&mut r.horizontal_bias, -20.0, 20.0);
+    c(&mut r.jitter, 0.0, 20.0);
+    c(&mut r.ads_scale, 0.0, 4.0);
+    c(&mut r.crouch_scale, 0.0, 4.0);
+    c(&mut r.recovery_delay, 0.0, 10.0);
+    c(&mut r.recovery_speed, 0.0, 1000.0);
+    c(&mut r.reset_time, 0.0, 10.0);
+}
+
+/// Damage values clamped into a range the simulation can use.
+fn sanitize_damage(d: &mut DamageTuning) {
+    for v in [&mut d.base, &mut d.head, &mut d.torso, &mut d.limb] {
+        c(v, 0.0, 100_000.0);
+    }
+    if let Some(f) = &mut d.falloff {
+        c(&mut f.start, 0.0, 100_000.0);
+        c(&mut f.end, f.start, 100_000.0);
+        c(&mut f.min_scale, 0.0, 1.0);
     }
 }
 
@@ -446,6 +574,30 @@ mod tests {
         let loaded = Tuning::load(&path);
         let _ = std::fs::remove_file(&path);
         assert_eq!(loaded.unwrap().weapon.clip, 30);
+    }
+
+    #[test]
+    fn class_blocks_parse_partially_and_are_clamped() {
+        let t = Tuning::from_ron(
+            "#![enable(implicit_some)]\n(classes: {\"imp_inf_rifleman\": (health: 200.0, \
+             damage: (head: 3.0, falloff: None), spread: (bloom_max: 99.0), bots: (long_burst: (5, 2)))})",
+            Path::new("x"),
+        )
+        .unwrap();
+        let b = &t.classes["imp_inf_rifleman"];
+        assert_eq!(b.health, Some(200.0));
+        assert_eq!((b.damage.head, b.damage.base), (Some(3.0), None));
+        assert_eq!(b.damage.falloff, None, "None keeps the shared falloff");
+        assert_eq!(b.spread.bloom_max, Some(45.0), "clamped like the shared value");
+        assert_eq!(b.bots.long_burst, [5, 5]);
+        assert!(!t.classes.contains_key("all_inf_rifleman"), "a file's map replaces the default blocks");
+        // Some(None) turns a falloff off; implicit Some reads a bare value.
+        let t = Tuning::from_ron(
+            "#![enable(implicit_some)]\n(classes: {\"x\": (damage: (falloff: Some(None)))})",
+            Path::new("x"),
+        )
+        .unwrap();
+        assert_eq!(t.classes["x"].damage.falloff, Some(None));
     }
 
     #[test]

@@ -174,11 +174,15 @@ pub fn view_yaw_of_heading(heading: f32) -> f32 {
 
 /// The original numbers of a soldier class and its primary weapon, put
 /// into the tuning: fire rate, clip, reload time, damage per hit, health,
-/// run and strafe speed, jump height and eye heights. Everything else
-/// (sprint, ADS, recoil, spread, bolt speed...) stays the tuning file's
-/// modern choice.
+/// run and strafe speed, jump height and eye heights; then the class's own
+/// block from the tuning file (`classes`), which wins. Everything else
+/// (sprint, ADS, bolt speed...) stays the tuning file's modern choice.
 pub fn apply_unit_stats(t: &mut Tuning, unit: &UnitData) {
     battle_sim::classes::apply_unit(&mut t.movement, &mut t.weapon, &mut t.damage, &mut t.player, unit);
+    // The class's own block wins, as in the match.
+    if let Some(block) = t.classes.get(&unit.class).cloned() {
+        battle_sim::classes::apply_class(&mut t.weapon, &mut t.damage, &mut t.player, &block);
+    }
     *t = std::mem::take(t).sanitized();
 }
 
@@ -280,8 +284,15 @@ mod tests {
         apply_unit_stats(&mut t, unit);
         let w = unit.primary().unwrap();
         assert!((t.weapon.rounds_per_second - w.fire_rate).abs() < 1e-4);
-        assert_eq!(t.damage.base, w.damage_per_hit());
-        assert_eq!(t.player.health, unit.soldier.health);
+        // The class block wins over the original damage and health.
+        assert_eq!((w.damage_per_hit(), unit.soldier.health), (75.0, 400.0));
+        assert_eq!((t.damage.base, t.damage.head), (75.0, 2.5));
+        assert_eq!(t.player.health, 160.0);
+        assert_eq!(t.weapon.spread.bloom_per_shot, 0.40);
+        // Without a block: the original damage, the health scaled.
+        let mut t = Tuning { classes: Default::default(), ..Tuning::default() };
+        apply_unit_stats(&mut t, unit);
+        assert_eq!((t.damage.base, t.player.health), (75.0, 160.0));
         assert_eq!(t.movement.sprint_speed, sprint, "sprint stays the tuning's");
         assert_eq!(t.bolt.speed, Tuning::default().bolt.speed);
     }

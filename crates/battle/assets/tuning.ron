@@ -1,6 +1,10 @@
+#![enable(implicit_some)]
 // Shooter tuning. The game reloads this file when it is saved; a value left
 // out keeps its built-in default. Metres, seconds, degrees unless noted.
 // Base numbers from the original data: imp_inf_rifleman and imp_weap_inf_rifle.
+// Gunplay: docs/design/tactical-brainstorm.md, milestones T1 and T2 (a
+// reliable first shot, stop to shoot, learnable recoil, lethal rifles).
+// `classes` at the end holds each faction's rifle over these shared values.
 (
     input: (
         cm_per_360: 30.0,          // mouse travel for a full turn (game-independent)
@@ -23,8 +27,9 @@
         sway_per_degree: 0.12,     // viewmodel lag behind the mouse
         sway_max_deg: 3.0,
         sway_return: 10.0,
-        view_punch_deg: 0.3,       // per-shot camera punch that springs back by itself
+        view_punch_deg: 0.12,      // per-shot camera punch that springs back by itself
         view_punch_return: 22.0,
+        ads_kick_cut: 0.85,        // aimed, the rifle model kicks 85% less: the sight moves like the real recoil
         slide_roll_deg: 2.5,
     ),
     movement: (
@@ -74,39 +79,40 @@
         auto_reload_delay: 0.25,
         ads_time: 0.22,
         sprint_to_fire: 0.18,
-        spread: (
-            hip_base: 0.9,
-            ads_base: 0.05,        // aimed first shots go where the sight is
-            hip_move: 1.2,
-            ads_move: 0.35,
-            hip_air: 3.0,
-            ads_air: 1.5,
-            crouch_scale: 0.8,
-            bloom_per_shot: 0.35,
-            bloom_max: 2.5,
+        spread: (                  // cone half-angles; shots bunch toward the centre
+            hip_base: 0.45,        // ADS still clearly better beyond about 20 m
+            ads_base: 0.02,        // aimed first shots go where the sight is
+            hip_move: 3.0,         // CS-strong: stop (or counter-strafe) or miss
+            ads_move: 1.2,
+            move_threshold: 0.25,  // no moving penalty below a quarter of run speed
+            hip_air: 5.0,
+            ads_air: 3.0,
+            crouch_scale: 0.75,
+            bloom_per_shot: 0.22,  // the E-11's; each faction's rifle sets its own below
+            bloom_max: 1.6,
             ads_bloom_scale: 0.4,
-            bloom_recover_delay: 0.2, // longer than the shot interval: bloom builds in a spray
-            bloom_recover_rate: 5.0,
-            first_shot_time: 0.3,  // tap slower than this for first-shot accuracy
-            first_shot_scale: 0.3,
+            bloom_recover_delay: 0.12, // shorter than the shot interval: bloom recovers between shots
+            bloom_recover_rate: 3.0,
+            first_shot_time: 0.25, // tap slower than this for first-shot accuracy...
+            first_shot_scale: 0.8, // ...a small step, the base is small
         ),
         recoil: (
-            vertical: 0.55,        // the first shots climb...
-            vertical_late: 0.25,   // ...then a sustained spray settles
-            climb_shots: 8,
-            horizontal: 0.28,      // slow left-right sway
+            vertical: 0.38,        // the first shots climb (the E-11's; see classes)...
+            vertical_late: 0.18,   // ...then a sustained spray settles
+            climb_shots: 6,
+            horizontal: 0.18,      // slow left-right sway
             horizontal_period: 14.0,
-            horizontal_bias: 0.04,
+            horizontal_bias: 0.02,
             jitter: 0.06,
             seed: 11,
             ads_scale: 0.8,
-            crouch_scale: 0.85,
+            crouch_scale: 0.8,
             recovery_delay: 0.2,   // longer than the shot interval: no recovery mid-spray
             recovery_speed: 6.0,
             reset_time: 0.35,
         ),
         kick_back: 0.035,
-        kick_up_deg: 2.2,
+        kick_up_deg: 1.0,          // the rifle model's kick: close to the real recoil
         kick_return: 18.0,
     ),
     bolt: (
@@ -120,15 +126,16 @@
         enemy_speed: 150.0,
         enemy_color: (0.15, 1.0, 0.2),
     ),
-    damage: (
-        base: 60.0,                // original: 7 body or 4 head shots on 400 HP
+    damage: (                      // shared; each faction's rifle sets its own in classes
+        base: 60.0,
         head: 2.0,
         torso: 1.0,
         limb: 0.75,
-        falloff: None,             // e.g. Some((start: 60.0, end: 120.0, min_scale: 0.8))
+        falloff: None,             // e.g. (start: 40.0, end: 80.0, min_scale: 0.8)
     ),
     player: (
-        health: 400.0,             // original rifleman
+        health: 160.0,             // lethal (Insurgency-like): the original 400 x 0.4
+        unit_health_scale: 0.4,    // with map.unit_stats, every class's original health x this
         regen_delay: 6.0,
         regen_rate: 40.0,
         respawn_time: 2.0,
@@ -150,8 +157,86 @@
     ),
     map: (
         // On a real map the class's original numbers replace the ones above:
-        // rate, clip, reload, damage, health, run/strafe speed, jump, eye heights.
-        // Sprint, ADS, spread, recoil, bolt speed and the rest stay modern choices.
+        // rate, clip, reload, damage, health (x unit_health_scale), run/strafe
+        // speed, jump, eye heights. Sprint, ADS, spread, recoil, bolt speed and
+        // the rest stay modern choices, and the classes below win over all of it.
         unit_stats: true,
     ),
+    feedback: (
+        flinch_deg: 0.65,          // the view jolts up when you are hit...
+        flinch_return: 40.0,       // ...and is back within 0.15 s
+        suppression_radius: 1.5,   // bolts passing this close to your head suppress you
+        suppression_per_miss: 0.35, // level 0 to 1; less for wider misses
+        suppression_hold: 0.6,
+        suppression_decay: 0.7,    // per second, after the hold
+        suppression_vignette: 0.7, // dark screen edges at full suppression
+        suppression_sway_deg: 0.3, // the view really sways (what you see is where you shoot)
+        suppression_sway_hz: 1.1,
+        suppression_muffle: 0.6,   // other sounds this much quieter at full suppression
+    ),
+    // Each faction's rifle over the shared numbers above (only what differs),
+    // applied after the original unit numbers so they always win. The CS2
+    // AK/M4 counter-balance: the E-11 lands more bolts and kills fastest on
+    // the body; the A280 kicks harder and one headshot kills.
+    // `falloff: Some(None)` turns a shared falloff off. `bots` is how bots fire it.
+    classes: {
+        "imp_inf_rifleman": (      // E-11, the M4: steady
+            health: 160.0,
+            damage: (
+                base: 60.0,        // 3 body hits (0.33 s); head x2 = 120, so head plus any hit
+                head: 2.0,
+                torso: 1.0,
+                limb: 0.75,        // 4 limb hits
+                falloff: (start: 40.0, end: 80.0, min_scale: 0.8), // 4 body hits beyond about 62 m
+            ),
+            spread: (
+                bloom_per_shot: 0.22,
+                bloom_max: 1.6,
+            ),
+            recoil: (
+                vertical: 0.38,
+                vertical_late: 0.18,
+                climb_shots: 6,
+                horizontal: 0.18,
+                horizontal_bias: 0.02,
+            ),
+            bots: (
+                close_burst: (6, 10), // shots per burst within 12 m
+                mid_burst: (4, 8),    // 12 to 25 m
+                long_burst: (4, 6),   // beyond 25 m
+                head_chance_bonus: 0.0, // chance of aiming at the head when aimed down sights (on top of the level's)
+                head_range: 30.0,
+                pause_scale: 1.0,     // x the pause between bursts that lets bloom recover
+            ),
+        ),
+        "all_inf_rifleman": (      // A280, the AK: hard-hitting
+            health: 160.0,
+            damage: (
+                base: 75.0,        // 3 body hits (0.40 s)
+                head: 2.5,         // 187.5: one headshot kills, at any range
+                torso: 1.0,
+                limb: 0.75,        // 3 limb hits
+                falloff: Some(None),
+            ),
+            spread: (
+                bloom_per_shot: 0.40,
+                bloom_max: 2.0,
+            ),
+            recoil: (
+                vertical: 0.70,
+                vertical_late: 0.30,
+                climb_shots: 5,
+                horizontal: 0.30,
+                horizontal_bias: -0.05,
+            ),
+            bots: (
+                close_burst: (6, 10),
+                mid_burst: (3, 4),
+                long_burst: (1, 2),   // taps
+                head_chance_bonus: 0.5, // when aiming down sights, at any target within head_range
+                head_range: 60.0,
+                pause_scale: 0.8,     // taps follow each other sooner (lab: 55/45 wins over 40 seeds)
+            ),
+        ),
+    },
 )

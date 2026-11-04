@@ -3,7 +3,8 @@
 //! Soldier models have no collision of their own, so hit detection uses
 //! one capsule per body part, each attached to a joint and fitted (in that
 //! joint's bind frame) to the bind-pose vertices skinned to the part's
-//! joints: the axis is the vertices' principal direction, the radius covers
+//! joints: the axis is the vertices' principal direction (the trunk's
+//! parts stand upright along the body instead), the radius covers
 //! [`FIT_COVERAGE`] of them (a few outliers such as helmet ridges and
 //! shoulder pads stay outside so the capsules do not balloon). The ends are
 //! inset by whichever fraction of the radius gives the smallest capsule, so
@@ -13,12 +14,25 @@
 //! [`HEAD_NECK_SPLIT`]. A part with too few vertices gets a capsule from
 //! its joint to its child joint.
 //!
-//! A capsule wraps whatever the model skins to its joints: the rebel
-//! soldier skins its backpack to `bone_ribcage`, so its chest capsule is a
-//! sphere of 0.35 m that also covers the pack (and reaches about 8 cm in
-//! front of the chest). Splitting such parts into several capsules was
-//! tried and dropped: fitted to surface vertices, the pieces hug the skin
-//! and leave the inside of the body uncovered.
+//! Two rules keep every model's hitboxes the same size whatever it wears,
+//! so the factions' rifles, not their models, make the difference:
+//!
+//! * Gear carried on the back is not body: a torso part's vertices more
+//!   than [`TORSO_BACK_DEPTH`] behind its joint (along the way the model
+//!   faces, from heel to toe) are left out of the fit. The rebel soldier
+//!   skins its backpack to `bone_ribcage`; fitted with it, its chest was a
+//!   0.35 m sphere that covered the pack. What is left of a torso part
+//!   can be a sparse ring of collar and strap vertices, whose principal
+//!   direction is anyone's guess, so the trunk's capsules (chest, abdomen,
+//!   pelvis) stand upright, and are at most [`TRUNK_MAX_RADIUS`] thick
+//!   (loose clothes and armour stay outside).
+//! * Every head is a sphere of [`HEAD_RADIUS`] at the fitted head's
+//!   centre: a stormtrooper helmet (fitted 0.21 m) and a bare rebel head
+//!   (0.15 m) take the same hits.
+//!
+//! Splitting a part into several capsules was tried and dropped: fitted
+//! to surface vertices, the pieces hug the skin and leave the inside of
+//! the body uncovered.
 //!
 //! [`HitboxRig::pose`] places the capsules with animated model-space joint
 //! transforms and the capsule's world placement; [`PosedHitboxes::raycast`]
@@ -35,6 +49,20 @@ pub const FIT_COVERAGE: f32 = 0.97;
 /// contains at least (a joint with few vertices, such as a shoulder pad
 /// skinned to a clavicle, could otherwise fall mostly outside).
 pub const JOINT_COVERAGE: f32 = 0.95;
+
+/// Torso vertices further than this behind their part's joint, metres,
+/// are gear on the back (packs, tanks), not body. The stormtrooper's back
+/// plate reaches 0.175 m behind its ribcage joint and stays; the rebel's
+/// pack reaches 0.35 m.
+pub const TORSO_BACK_DEPTH: f32 = 0.18;
+
+/// The trunk's capsules are at most this thick, metres (a chest is about
+/// 0.2 m from the spine to the skin): the rebel's loose jacket fitted a
+/// 0.27 m chest and pelvis against the stormtrooper's 0.21 to 0.25 m.
+pub const TRUNK_MAX_RADIUS: f32 = 0.22;
+
+/// The radius of every head hitbox, metres.
+pub const HEAD_RADIUS: f32 = 0.16;
 
 /// Which damage rule a capsule uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,31 +99,38 @@ impl ZoneMultipliers {
 }
 
 /// One body part: the joints whose vertices it is fitted to (the first is
-/// the one it moves with) and its zone.
+/// the one it moves with), its zone, and whether it is part of the trunk
+/// (chest, abdomen, pelvis: upright, at most [`TRUNK_MAX_RADIUS`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PartSpec {
     pub name: &'static str,
     pub joints: &'static [&'static str],
     pub zone: Zone,
+    pub trunk: bool,
 }
 
 /// The soldier body parts.
 pub const SOLDIER_PARTS: [PartSpec; 15] = [
-    PartSpec { name: "head", joints: &["bone_head"], zone: Zone::Head },
-    PartSpec { name: "neck", joints: &["bone_neck"], zone: Zone::Torso },
-    PartSpec { name: "chest", joints: &["bone_ribcage", "bone_l_clavicle", "bone_r_clavicle"], zone: Zone::Torso },
-    PartSpec { name: "abdomen", joints: &["bone_b_spine", "bone_a_spine"], zone: Zone::Torso },
-    PartSpec { name: "pelvis", joints: &["bone_pelvis", "bone_root"], zone: Zone::Torso },
-    PartSpec { name: "l_upperarm", joints: &["bone_l_upperarm"], zone: Zone::Limb },
-    PartSpec { name: "r_upperarm", joints: &["bone_r_upperarm"], zone: Zone::Limb },
-    PartSpec { name: "l_forearm", joints: &["bone_l_forearm", "bone_l_hand"], zone: Zone::Limb },
-    PartSpec { name: "r_forearm", joints: &["bone_r_forearm", "bone_r_hand"], zone: Zone::Limb },
-    PartSpec { name: "l_thigh", joints: &["bone_l_thigh"], zone: Zone::Limb },
-    PartSpec { name: "r_thigh", joints: &["bone_r_thigh"], zone: Zone::Limb },
-    PartSpec { name: "l_calf", joints: &["bone_l_calf"], zone: Zone::Limb },
-    PartSpec { name: "r_calf", joints: &["bone_r_calf"], zone: Zone::Limb },
-    PartSpec { name: "l_foot", joints: &["bone_l_foot", "bone_l_toe"], zone: Zone::Limb },
-    PartSpec { name: "r_foot", joints: &["bone_r_foot", "bone_r_toe"], zone: Zone::Limb },
+    PartSpec { name: "head", joints: &["bone_head"], zone: Zone::Head, trunk: false },
+    PartSpec { name: "neck", joints: &["bone_neck"], zone: Zone::Torso, trunk: false },
+    PartSpec {
+        name: "chest",
+        joints: &["bone_ribcage", "bone_l_clavicle", "bone_r_clavicle"],
+        zone: Zone::Torso,
+        trunk: true,
+    },
+    PartSpec { name: "abdomen", joints: &["bone_b_spine", "bone_a_spine"], zone: Zone::Torso, trunk: true },
+    PartSpec { name: "pelvis", joints: &["bone_pelvis", "bone_root"], zone: Zone::Torso, trunk: true },
+    PartSpec { name: "l_upperarm", joints: &["bone_l_upperarm"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "r_upperarm", joints: &["bone_r_upperarm"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "l_forearm", joints: &["bone_l_forearm", "bone_l_hand"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "r_forearm", joints: &["bone_r_forearm", "bone_r_hand"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "l_thigh", joints: &["bone_l_thigh"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "r_thigh", joints: &["bone_r_thigh"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "l_calf", joints: &["bone_l_calf"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "r_calf", joints: &["bone_r_calf"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "l_foot", joints: &["bone_l_foot", "bone_l_toe"], zone: Zone::Limb, trunk: false },
+    PartSpec { name: "r_foot", joints: &["bone_r_foot", "bone_r_toe"], zone: Zone::Limb, trunk: false },
 ];
 
 /// A capsule in the frame of its joint.
@@ -168,6 +203,7 @@ impl HitboxRig {
             })
             .collect();
         split_head_and_neck(skeleton, &mut sets);
+        drop_back_gear(skeleton, &mut sets);
         let mut capsules = Vec::new();
         for (spec, labelled) in SOLDIER_PARTS.iter().zip(sets) {
             let Some(primary) = skeleton.find(spec.joints[0]) else { continue };
@@ -176,8 +212,14 @@ impl HitboxRig {
             let mut joints: Vec<usize> = labelled.iter().map(|l| l.0).collect();
             joints.sort_unstable();
             joints.dedup();
-            let ((a, b, radius), coverage, fitted_to) = if points.len() >= 8 {
-                let (a, b, mut r) = fit_capsule(&points, FIT_COVERAGE);
+            let ((mut a, mut b, mut radius), mut coverage, fitted_to) = if points.len() >= 8 {
+                // Torso capsules stand upright along the body; limbs follow
+                // their vertices' main direction.
+                let (a, b, mut r) = if spec.trunk {
+                    fit_capsule_along(&points, to_local.rotate([0.0, 1.0, 0.0]), FIT_COVERAGE)
+                } else {
+                    fit_capsule(&points, FIT_COVERAGE)
+                };
                 // Every joint keeps at least JOINT_COVERAGE of its own
                 // vertices inside, however few it has.
                 for &j in &joints {
@@ -193,6 +235,17 @@ impl HitboxRig {
             } else {
                 (fallback(skeleton, primary), 1.0, Vec::new())
             };
+            if spec.trunk {
+                // Loose clothes and armour stay outside the trunk.
+                radius = radius.min(TRUNK_MAX_RADIUS);
+                coverage = self::coverage(&points, a, b, radius);
+            }
+            if spec.zone == Zone::Head {
+                // The standard head: a sphere at the fitted head's centre.
+                let centre = scale(add(a, b), 0.5);
+                (a, b, radius) = (centre, centre, HEAD_RADIUS);
+                coverage = self::coverage(&points, a, b, radius);
+            }
             capsules.push(Capsule {
                 name: spec.name.to_owned(),
                 joint: primary,
@@ -209,9 +262,18 @@ impl HitboxRig {
     }
 
     /// Fraction of the vertices skinned to `joint` (bind pose) inside any
-    /// capsule; `None` when it has no vertices.
+    /// capsule, gear on the back of a torso part left out; `None` when it
+    /// has no such vertices.
     pub fn joint_coverage(&self, skeleton: &Skeleton, model: &SkinnedModel, joint: usize) -> Option<f32> {
-        let points = model.vertices_of_joint(joint);
+        let mut points = model.vertices_of_joint(joint);
+        let forward = body_forward(skeleton);
+        for spec in SOLDIER_PARTS.iter().filter(|s| s.zone == Zone::Torso) {
+            let owns = spec.joints.iter().any(|n| skeleton.find(n) == Some(joint));
+            if let (true, Some(primary)) = (owns, skeleton.find(spec.joints[0])) {
+                let at = skeleton.joints[primary].bind_model.translation;
+                points.retain(|&p| !is_back_gear(p, at, forward));
+            }
+        }
         if points.is_empty() {
             return None;
         }
@@ -410,6 +472,14 @@ pub fn fit_capsule(points: &[Vec3], q: f32) -> (Vec3, Vec3, f32) {
         let v: Vec3 = std::array::from_fn(|i| (0..3).map(|j| cov[i][j] * axis[j]).sum());
         axis = normalize_or(v, axis);
     }
+    fit_capsule_along(points, axis, q)
+}
+
+/// [`fit_capsule`] with a given axis direction through the points' centre.
+pub fn fit_capsule_along(points: &[Vec3], axis: Vec3, q: f32) -> (Vec3, Vec3, f32) {
+    let n = points.len().max(1) as f32;
+    let c = scale(points.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / n);
+    let axis = normalize_or(axis, [0.0, 1.0, 0.0]);
     let proj: Vec<f32> = points.iter().map(|&p| dot(sub(p, c), axis)).collect();
     let (lo, hi) = proj.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &s| (l.min(s), h.max(s)));
     let radial = |p: Vec3| length(cross(sub(p, c), axis));
@@ -458,6 +528,39 @@ fn split_head_and_neck(skeleton: &Skeleton, sets: &mut [Vec<(usize, Vec3)>]) {
         sets[hi].iter().partition(|&&(_, p)| dot(sub(p, ph), up) >= -HEAD_NECK_SPLIT);
     sets[hi] = keep;
     sets[ni].extend(moved);
+}
+
+/// The way the model faces in its bind pose (horizontal, model space):
+/// from the heels to the toes, +Z when the feet are missing.
+pub fn body_forward(skeleton: &Skeleton) -> Vec3 {
+    let mut sum = [0.0; 3];
+    for (foot, toe) in [("bone_l_foot", "bone_l_toe"), ("bone_r_foot", "bone_r_toe")] {
+        if let (Some(f), Some(t)) = (skeleton.find(foot), skeleton.find(toe)) {
+            let d = sub(skeleton.joints[t].bind_model.translation, skeleton.joints[f].bind_model.translation);
+            sum = add(sum, [d[0], 0.0, d[2]]);
+        }
+    }
+    normalize_or(sum, [0.0, 0.0, 1.0])
+}
+
+/// True when `p` lies more than [`TORSO_BACK_DEPTH`] behind the joint at
+/// `joint` for a body facing `forward`.
+pub fn is_back_gear(p: Vec3, joint: Vec3, forward: Vec3) -> bool {
+    dot(sub(p, joint), forward) < -TORSO_BACK_DEPTH
+}
+
+/// Leave out of every torso part the vertices of gear on its back
+/// ([`is_back_gear`] behind the part's own joint).
+fn drop_back_gear(skeleton: &Skeleton, sets: &mut [Vec<(usize, Vec3)>]) {
+    let forward = body_forward(skeleton);
+    for (spec, set) in SOLDIER_PARTS.iter().zip(sets.iter_mut()) {
+        if spec.zone != Zone::Torso {
+            continue;
+        }
+        let Some(j) = skeleton.find(spec.joints[0]) else { continue };
+        let at = skeleton.joints[j].bind_model.translation;
+        set.retain(|&(_, p)| !is_back_gear(p, at, forward));
+    }
 }
 
 /// A capsule from a joint to its first child (or a small sphere), in the
@@ -544,6 +647,139 @@ mod tests {
         assert_eq!(hit.zone, Zone::Torso);
         assert!(posed.raycast([10.0, 1.2, 20.0], [0.0, 0.0, -1.0], 5.0).is_none());
         assert!(posed.raycast([0.0, 1.2, 20.0], [0.0, 0.0, -1.0], 100.0).is_none());
+    }
+
+    /// A standing skeleton facing +Z (heels behind toes) with the joints
+    /// the soldier parts need; every joint unrotated.
+    fn skeleton() -> Skeleton {
+        use crate::math::QUAT_IDENTITY;
+        let joints = [
+            ("bone_root", None, [0.0, 1.0, 0.0]),
+            ("bone_pelvis", Some(0), [0.0, 1.0, 0.0]),
+            ("bone_ribcage", Some(1), [0.0, 1.45, 0.0]),
+            ("bone_neck", Some(2), [0.0, 1.7, 0.0]),
+            ("bone_head", Some(3), [0.0, 1.82, 0.0]),
+            ("bone_l_foot", Some(0), [0.2, 0.1, -0.08]),
+            ("bone_l_toe", Some(5), [0.2, 0.03, 0.05]),
+            ("bone_r_foot", Some(0), [-0.2, 0.1, -0.08]),
+            ("bone_r_toe", Some(7), [-0.2, 0.03, 0.05]),
+        ];
+        Skeleton {
+            name: "test".into(),
+            joints: joints
+                .iter()
+                .map(|&(name, parent, at)| {
+                    let parent_at: Vec3 = parent.map_or([0.0; 3], |p: usize| joints[p].2);
+                    crate::skeleton::Joint {
+                        name: name.into(),
+                        hash: swbf_assets::anim::zero_crc(name),
+                        parent,
+                        bind: Xform::new(QUAT_IDENTITY, sub(at, parent_at)),
+                        bind_model: Xform::new(QUAT_IDENTITY, at),
+                        inverse_bind: Xform::new(QUAT_IDENTITY, scale(at, -1.0)).to_mat4(),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// A model skinning `points` (joint name, position) hard to their joints.
+    fn model(sk: &Skeleton, points: &[(&str, Vec3)]) -> SkinnedModel {
+        let mut part = crate::mesh::SkinnedPart::default();
+        for &(joint, p) in points {
+            part.mesh.positions.push(p);
+            part.joints.push([sk.find(joint).unwrap() as u16, 0, 0, 0]);
+            part.weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+        SkinnedModel { name: "test".into(), parts: vec![part], ..Default::default() }
+    }
+
+    /// Points on a sphere (a head or helmet) or on the surface of an
+    /// upright box (a torso, a pack), deterministic.
+    fn ball(centre: Vec3, r: f32, n: usize) -> Vec<Vec3> {
+        (0..n)
+            .map(|i| {
+                let y = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+                let a = i as f32 * 2.399_963;
+                let s = (1.0 - y * y).sqrt();
+                add(centre, scale([s * a.cos(), y, s * a.sin()], r))
+            })
+            .collect()
+    }
+
+    fn slab(lo: Vec3, hi: Vec3, n: usize) -> Vec<Vec3> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+                let at = |a: f32, b: f32, t: f32| a + (b - a) * t;
+                // Front and back faces, and the two sides.
+                out.push([at(lo[0], hi[0], u), at(lo[1], hi[1], v), lo[2]]);
+                out.push([at(lo[0], hi[0], u), at(lo[1], hi[1], v), hi[2]]);
+                out.push([lo[0], at(lo[1], hi[1], v), at(lo[2], hi[2], u)]);
+                out.push([hi[0], at(lo[1], hi[1], v), at(lo[2], hi[2], u)]);
+            }
+        }
+        out
+    }
+
+    /// A soldier with a chest, a head of `head` radius and, maybe, a pack.
+    fn soldier(head: f32, pack: bool) -> HitboxRig {
+        let sk = skeleton();
+        let mut points: Vec<(&str, Vec3)> = Vec::new();
+        points.extend(slab([-0.2, 1.4, -0.15], [0.2, 1.7, 0.13], 8).into_iter().map(|p| ("bone_ribcage", p)));
+        if pack {
+            points.extend(slab([-0.17, 1.35, -0.36], [0.17, 1.75, -0.2], 8).into_iter().map(|p| ("bone_ribcage", p)));
+        }
+        points.extend(ball([0.0, 1.9, 0.0], head, 200).into_iter().map(|p| ("bone_head", p)));
+        HitboxRig::fit(&sk, &model(&sk, &points), &ZoneMultipliers::default())
+    }
+
+    #[test]
+    fn the_body_faces_from_heel_to_toe() {
+        let f = body_forward(&skeleton());
+        assert!(close(f[2], 1.0) && close(f[1], 0.0), "{f:?}");
+        assert_eq!(body_forward(&Skeleton::default()), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_pack_on_the_back_is_not_chest() {
+        let bare = soldier(0.15, false);
+        let packed = soldier(0.15, true);
+        let (a, b) = (bare.find("chest").unwrap(), packed.find("chest").unwrap());
+        // The pack (20 to 36 cm behind the ribcage joint) changes nothing.
+        assert!((a.radius - b.radius).abs() < 1e-4, "{} vs {}", a.radius, b.radius);
+        assert!(length(sub(a.a, b.a)) < 1e-4 && length(sub(a.b, b.b)) < 1e-4);
+        // Fitted with the pack, the chest would sit 9 cm further back and grow.
+        let sk = skeleton();
+        let all: Vec<Vec3> = slab([-0.2, 1.4, -0.15], [0.2, 1.7, 0.13], 8)
+            .into_iter()
+            .chain(slab([-0.17, 1.35, -0.36], [0.17, 1.75, -0.2], 8))
+            .map(|p| sub(p, [0.0, 1.45, 0.0]))
+            .collect();
+        let (_, _, r) = fit_capsule_along(&all, [0.0, 1.0, 0.0], FIT_COVERAGE);
+        assert!(r > a.radius + 0.05, "{r} vs {}", a.radius);
+        assert!(sk.find("bone_ribcage").is_some());
+        // Upright along the body.
+        let axis = sub(a.b, a.a);
+        assert!(axis[0].abs() < 1e-4 && axis[2].abs() < 1e-4, "{axis:?}");
+        assert!(is_back_gear([0.0, 1.5, -0.3], [0.0, 1.45, 0.0], [0.0, 0.0, 1.0]));
+        assert!(!is_back_gear([0.0, 1.5, -0.17], [0.0, 1.45, 0.0], [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn every_head_is_the_same_sphere() {
+        let helmet = soldier(0.21, false);
+        let bare = soldier(0.13, true);
+        for rig in [&helmet, &bare] {
+            let h = rig.find("head").unwrap();
+            assert_eq!(h.radius, HEAD_RADIUS);
+            assert_eq!(h.a, h.b, "a sphere");
+            // At the fitted head's centre (the joint is 8 cm below it; a
+            // helmet's rim below the split counts as neck).
+            let world = add(h.a, [0.0, 1.82, 0.0]);
+            assert!(length(sub(world, [0.0, 1.9, 0.0])) < 0.03, "{world:?}");
+        }
     }
 
     #[test]
