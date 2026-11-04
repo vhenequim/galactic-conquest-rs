@@ -3,7 +3,7 @@ name = "swbf-assets"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Decoders for Battlefront II (2005) munged assets: textures, models, Lua scripts"
+description = "Decoders for Battlefront II (2005) munged assets: textures, models, Lua scripts, sounds"
 
 [dependencies]
 thiserror.workspace = true

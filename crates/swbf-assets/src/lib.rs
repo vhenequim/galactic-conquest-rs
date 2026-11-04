@@ -9,6 +9,7 @@ pub mod install;
 pub mod model;
 pub mod odf;
 pub mod script;
+pub mod sound;
 pub mod terrain;
 pub mod texture;
 pub mod world;

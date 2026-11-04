@@ -9,6 +9,7 @@ pub mod odf;
 pub mod rules;
 pub mod scripts;
 pub mod soldier;
+pub mod sound;
 pub mod terrain;
 pub mod textures;
 pub mod world;
