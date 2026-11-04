@@ -8,5 +8,10 @@ description = "Bot navigation on a battle map: navgrid, corridor graph, paths, p
 [dependencies]
 thiserror.workspace = true
 glam.workspace = true
+png.workspace = true
+rayon.workspace = true
 battle-scene.workspace = true
 battle-sim.workspace = true
+
+[dev-dependencies]
+swbf-assets.workspace = true
