@@ -1,0 +1,286 @@
+use std::path::Path;
+
+use battle_sim::events::MatchEvent;
+use battle_sim::setup::MatchOverrides;
+use battle_sim::{Match, MatchConfig, SceneWorld};
+
+use super::*;
+use crate::util::{in_region, lognormal};
+
+/// Only `perception` may read true enemy positions.
+#[test]
+fn only_perception_calls_sensors() {
+    let needle = concat!(".sensors", "()");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![root.clone()];
+    let mut offenders = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "perception") {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path).unwrap().contains(needle)
+            {
+                offenders.push(path.strip_prefix(&root).unwrap().display().to_string());
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "the sensors call outside perception: {offenders:?}");
+}
+
+fn arena_match(units: u16, seed: u64) -> (Match, Brains) {
+    let scene = Arc::new(battle_scene::test_arena());
+    let world = Arc::new(SceneWorld::build(&scene));
+    let o = MatchOverrides { units: units.to_string().parse().unwrap(), seed: Some(seed), ..Default::default() };
+    let setup = MatchSetup::from_scene(&scene, &o, false).unwrap();
+    let nav = Arc::new(NavMesh::build(&scene, &world, &battle_nav::NavConfig::default()));
+    let settings = AiSettings::from_setup(&setup);
+    let config = MatchConfig { hitboxes: battle_sim::setup::HitboxMode::Mannequin, ..Default::default() };
+    let m = Match::new(scene, world, Default::default(), setup, config, Vec::new());
+    let brains = Brains::new(&m.view(), nav, settings);
+    (m, brains)
+}
+
+#[test]
+fn brains_run_a_match_on_the_arena() {
+    let (mut m, mut brains) = arena_match(8, 1);
+    assert!(brains.profile_error().is_none(), "{:?}", brains.profile_error());
+    for _ in 0..(4 * 120) {
+        m.step(&mut brains);
+    }
+    assert!(m.soldiers().iter().filter(|s| s.is_alive()).count() >= 8);
+    let d = brains.debug(SoldierId(0)).unwrap();
+    assert_eq!(d.difficulty, Difficulty::Normal);
+    assert_ne!(d.goal, "idle", "{d:?}");
+}
+
+/// Bots spawn, are given posts, walk there and stand inside the enemy's
+/// capture regions (kills and captures need the simulation's bolts and
+/// capture rules).
+#[test]
+fn arena_bots_spawn_move_to_posts_and_capture_presence() {
+    let (mut m, mut brains) = arena_match(8, 2);
+    let mut spawns = 0;
+    let mut presence = [0u32; 2];
+    let mut stuck = 0;
+    let mut spotted = 0;
+    for _ in 0..(90 * 120) {
+        let events = m.step(&mut brains);
+        spawns += events.iter().filter(|e| matches!(e, MatchEvent::Spawned { .. })).count();
+        stuck += events.iter().filter(|e| matches!(e, MatchEvent::Stuck { .. })).count();
+        let c = m.conquest();
+        // Team 1 inside cp2 (team 2's), team 2 inside cp1.
+        presence[0] += u32::from(c.posts[1].present[0] > 0);
+        presence[1] += u32::from(c.posts[0].present[1] > 0);
+    }
+    for s in m.soldiers() {
+        if let Some(d) = brains.debug(s.id) {
+            spotted += d.awareness.iter().filter(|(_, a)| *a >= 1.0).count();
+        }
+    }
+    println!("spawns {spawns}, presence ticks {presence:?}, stuck events {stuck}, spotted {spotted}");
+    assert!(spawns >= 16, "everyone spawned: {spawns}");
+    assert!(presence[0] > 0 && presence[1] > 0, "both teams stood in the enemy's region: {presence:?}");
+    let orders = brains.squad_orders(TeamId::ONE);
+    assert!(orders.iter().any(|(_, o)| *o == SquadOrder::Attack(PostId(1))), "{orders:?}");
+    // Someone of team 1 is inside cp2's region at the end or got there.
+    let inside = m.soldiers().iter().filter(|s| s.is_alive() && in_region(m.scene(), 1, s.mover.feet)).count();
+    println!("inside cp2 at the end: {inside}");
+}
+
+/// The same seed plays out the same on one thread and on four.
+#[test]
+fn results_do_not_depend_on_the_thread_count() {
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        pool.install(|| {
+            let (mut m, mut brains) = arena_match(8, 5);
+            brains.set_parallel(true);
+            (0..(20 * 120))
+                .map(|_| {
+                    m.step(&mut brains);
+                    m.state_hash()
+                })
+                .collect::<Vec<u64>>()
+        })
+    };
+    let a = run(1);
+    let b = run(4);
+    assert_eq!(a.len(), b.len());
+    assert!(a == b, "diverged at tick {}", a.iter().zip(&b).position(|(x, y)| x != y).unwrap());
+    assert_eq!(a, run(1), "and repeats");
+}
+
+#[test]
+fn reaction_times_have_the_profile_mean() {
+    for d in Difficulty::ALL {
+        let p = profile::BotProfile::for_difficulty(d);
+        let mut rng = SimRng::new(11);
+        let n = 20_000;
+        let xs: Vec<f32> = (0..n).map(|_| lognormal(&mut rng, p.reaction_mean, 0.25 * p.reaction_mean)).collect();
+        let mean = xs.iter().sum::<f32>() / n as f32;
+        let sd = (xs.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n as f32).sqrt();
+        assert!((mean / p.reaction_mean - 1.0).abs() < 0.1, "{d}: mean {mean}");
+        assert!((sd / (0.25 * p.reaction_mean) - 1.0).abs() < 0.1, "{d}: sd {sd}");
+    }
+}
+
+/// AI cost on the arena (16 bots); the 55-bot number on tat2 is in the
+/// install test below.
+#[test]
+fn ai_time_per_tick_is_measured() {
+    let (mut m, mut brains) = arena_match(8, 7);
+    for _ in 0..(30 * 120) {
+        m.step(&mut brains);
+    }
+    let t = brains.timing();
+    println!(
+        "arena 16 bots: {:.3} ms per tick mean, {:.3} ms max, {} rays, {} cached",
+        t.mean_ms, t.max_ms, t.rays, t.cached
+    );
+    assert_eq!(t.ticks, 30 * 120);
+    assert!(t.mean_ms < 5.0, "{t:?}");
+}
+
+/// Needs the simulation's bolts and damage (module sim-core): a 8 v 8
+/// arena match produces kills, and bots under fire spend over 30% of
+/// their fight time in cover.
+#[test]
+#[ignore = "needs sim-core's bolts, damage and deaths; the skeleton match has no weapons"]
+fn arena_fights_have_kills_and_use_cover() {
+    let (mut m, mut brains) = arena_match(8, 3);
+    let mut kills = 0;
+    let (mut fight_ticks, mut cover_ticks) = (0u32, 0u32);
+    for _ in 0..(5 * 60 * 120) {
+        let events = m.step(&mut brains);
+        kills += events.iter().filter(|e| matches!(e, MatchEvent::Killed { .. })).count();
+        for s in m.soldiers().iter().filter(|s| s.is_alive()) {
+            if let Some(d) = brains.debug(s.id) {
+                let fighting = d.target.is_some() || d.goal == "take cover";
+                if fighting {
+                    fight_ticks += 1;
+                    cover_ticks += u32::from(d.cover.is_some_and(|c| c.distance(s.mover.feet) < 1.5));
+                }
+            }
+        }
+        if m.outcome().is_some() {
+            break;
+        }
+    }
+    assert!(kills > 0, "no kills");
+    let share = cover_ticks as f32 / fight_ticks.max(1) as f32;
+    assert!(share > 0.3, "cover share {share:.2}");
+}
+
+/// tat2g_con with 28 v 28 bots: AI time per tick, a few minutes of play.
+/// `cargo test --release -p battle-ai tat2 -- --ignored --nocapture`
+#[test]
+#[ignore = "needs the game install"]
+fn tat2_ai_time_with_55_bots() {
+    let Some(root) = swbf_assets::install::find() else {
+        eprintln!("no install");
+        return;
+    };
+    let dir = swbf_assets::install::lvl_dir(&root);
+    let options = battle_scene::LoadOptions { render: false, textures: false };
+    let scene = battle_scene::load_battle_with(&dir, "tat2g_con", &options).expect("tat2g_con");
+    let world = SceneWorld::build(&scene);
+    let nav = NavMesh::build(&scene, &world, &battle_nav::NavConfig::default());
+    let (scene, world, nav) = (Arc::new(scene), Arc::new(world), Arc::new(nav));
+    let setup = MatchSetup::from_scene(&scene, &MatchOverrides { seed: Some(1), ..Default::default() }, false).unwrap();
+    let settings = AiSettings::from_setup(&setup);
+    let config = MatchConfig { hitboxes: battle_sim::setup::HitboxMode::Mannequin, ..Default::default() };
+    let mut m = Match::new(scene.clone(), world, Default::default(), setup, config, Vec::new());
+    let mut brains = Brains::new(&m.view(), nav, settings);
+    if let Ok(v) = std::env::var("AI_PARALLEL") {
+        brains.set_parallel(v == "1");
+    }
+    let start = std::time::Instant::now();
+    let minutes: f32 = std::env::var("AI_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
+    let mut presence = vec![[0u32; 2]; scene.command_posts.len()];
+    let mut stuck = [0u32; 5];
+    for _ in 0..(minutes * 60.0 * 120.0) as u32 {
+        let events = m.step(&mut brains);
+        for e in events {
+            if let MatchEvent::Stuck { stage, .. } = e {
+                stuck[(*stage as usize).min(4)] += 1;
+            }
+        }
+        for (k, p) in m.conquest().posts.iter().enumerate() {
+            for (t, n) in presence[k].iter_mut().enumerate() {
+                *n += u32::from(p.present[t] > 0 && p.owner.is_some_and(|o| o.slot() != t));
+            }
+        }
+    }
+    let t = brains.timing();
+    let alive = m.soldiers().iter().filter(|s| s.is_alive()).count();
+    println!(
+        "tat2 {} soldiers ({alive} alive): AI {:.3} ms per tick mean, {:.3} ms max; {} rays, {} cached; wall {:.1} s for {minutes} min",
+        m.soldiers().len(),
+        t.mean_ms,
+        t.max_ms,
+        t.rays,
+        t.cached,
+        start.elapsed().as_secs_f64()
+    );
+    println!("sections: serial {:.3} ms, sight {:.3} ms, bots {:.3} ms", t.serial_ms, t.sight_ms, t.bots_ms);
+    println!("enemy presence ticks per post: {presence:?}; stuck notes by stage {stuck:?}");
+    for team in [TeamId::ONE, TeamId::TWO] {
+        println!("team {} orders: {:?}", team.0, brains.squad_orders(team).iter().map(|(_, o)| *o).collect::<Vec<_>>());
+    }
+}
+
+/// Prints what a few bots do on the arena (debugging aid).
+#[test]
+#[ignore = "debugging aid"]
+fn trace_arena() {
+    let (mut m, mut brains) = arena_match(8, 2);
+    for t in 0..(40 * 120) {
+        m.step(&mut brains);
+        if t % 240 == 0 {
+            for id in [8u16, 9, 10, 12, 13] {
+                let s = m.soldier(SoldierId(id)).unwrap();
+                if let Some(d) = brains.debug(SoldierId(id)) {
+                    println!(
+                        "t {:5.1} #{id} alive {} feet ({:6.1} {:4.1} {:6.1}) v {:4.1} goal {} action {} squad {} path {}",
+                        m.time(),
+                        s.is_alive(),
+                        s.mover.feet.x,
+                        s.mover.feet.y,
+                        s.mover.feet.z,
+                        s.mover.velocity.length(),
+                        d.goal,
+                        d.action,
+                        d.squad,
+                        d.path.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// AI cost on one thread and on the default pool (debugging aid).
+#[test]
+#[ignore = "debugging aid"]
+fn ai_time_by_threads() {
+    for (threads, parallel) in [(1, true), (2, true), (0, true), (0, false)] {
+        let mut b = rayon::ThreadPoolBuilder::new();
+        if threads > 0 {
+            b = b.num_threads(threads);
+        }
+        let pool = b.build().unwrap();
+        pool.install(|| {
+            let (mut m, mut brains) = arena_match(8, 7);
+            brains.set_parallel(parallel);
+            for _ in 0..(30 * 120) {
+                m.step(&mut brains);
+            }
+            let t = brains.timing();
+            println!("threads {threads} parallel {parallel}: {:.3} ms mean, {:.3} ms max", t.mean_ms, t.max_ms);
+        });
+    }
+}

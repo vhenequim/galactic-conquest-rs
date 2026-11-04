@@ -1,10 +1,38 @@
 //! Aim duels for `battle-lab duel`: one bot against a scripted target on
-//! the test arena (still, strafing, running) at a set range, scored by real
+//! the test arena (still, strafing, running) at a set range, scored by
 //! bolts, many trials. Gives hit rate, time to kill and reaction times per
-//! difficulty, to check the aim model against its bands. The combat AI
-//! module writes it; the skeleton reports that it has not run.
+//! difficulty, to check the aim model against its bands.
+//!
+//! The duel is a real [`Match`] with one soldier per team: the bot runs
+//! on a fresh [`Brains`] each trial (in duel mode: it stands and fights,
+//! no goals or movement); the target's inputs are scripted. Between trials
+//! both are walked back to their marks: the bot at (-24, 0, -20) looking
+//! along +X, its view a few degrees off the target (holding an angle), the
+//! target `range` metres along +X, facing the bot.
+//!
+//! When the match simulates weapons (a `Shot` event for the bot), shots,
+//! hits and kills come from its events. Otherwise the duel keeps the
+//! bot's rifle itself: a [`WeaponState`] ticked with the bot's inputs,
+//! shots leaving the eye along the view rotated by the cone offset, kicks
+//! applied to a shadow [`Aim`] that the bot's view follows, and swept
+//! [`Bolt`]s tested against the target's hitboxes.
 
-use battle_sim::Difficulty;
+use std::sync::Arc;
+
+use battle_nav::{NavConfig, NavMesh};
+use battle_sim::agents::AgentNote;
+use battle_sim::ballistics::{Bolt, BoltStep, damage};
+use battle_sim::events::MatchEvent;
+use battle_sim::hitbox::Zone;
+use battle_sim::setup::{HitboxMode, MatchOverrides};
+use battle_sim::weapon::{Aim, WeaponInput, WeaponState};
+use battle_sim::{Agents, Difficulty, Match, MatchConfig, MatchSetup, MatchView, PostId, SceneWorld, SoldierId};
+use battle_sim::{SoldierInput, TeamId};
+use glam::{Vec2, Vec3};
+
+use crate::brain::Mode;
+use crate::util::{angle_delta, angles_to, median, shot_dir, wish_in_view, wrap180};
+use crate::{AiSettings, Brains};
 
 /// How the target moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,10 +64,25 @@ pub struct DuelReport {
     pub headshots: u32,
     /// Seconds from first shot to kill, median.
     pub time_to_kill: f32,
-    /// Seconds from the target appearing to the first shot, median.
+    /// Seconds from spotting the target to the first shot, median (the
+    /// lab's `AgentNote::Reacted`).
     pub reaction: f32,
     /// Why nothing ran, when nothing did.
     pub note: Option<String>,
+    /// Seconds from the target appearing to being spotted, median.
+    pub notice: f32,
+    /// Seconds from the target appearing to the first shot, median.
+    pub first_shot: f32,
+    /// Trials that ended in a kill (the rest timed out).
+    pub kills: u32,
+    /// Shots were scored by the match's own bolts (else by the duel's).
+    pub match_bolts: bool,
+    /// Mean view offset at the shots from where the target's chest would
+    /// be on the bolt's arrival, degrees: x behind the target's motion
+    /// (positive trails it), y above.
+    pub offset_mean: Vec2,
+    /// Standard deviation of that offset, degrees.
+    pub offset_sd: Vec2,
 }
 
 impl DuelReport {
@@ -48,11 +91,393 @@ impl DuelReport {
     }
 }
 
+/// Where the bot stands.
+const BOT_MARK: Vec3 = Vec3::new(-24.0, 0.0, -20.0);
+/// Longest trial, seconds.
+const TRIAL_TIME: f32 = 10.0;
+/// Longest walk back to the marks, seconds.
+const RESET_TIME: f32 = 25.0;
+/// The running target turns at these z.
+const RUN_Z: [f32; 2] = [-30.0, -10.0];
+
+/// The duel's agents: the bot's brains (during trials) and the scripts.
+struct DuelAgents {
+    brains: Option<Brains>,
+    bot: SoldierId,
+    target: SoldierId,
+    bot_input: SoldierInput,
+    target_input: SoldierInput,
+    /// The bot's aim with recoil, when the duel keeps the rifle.
+    shadow: Option<Aim>,
+    kicks: Vec<Vec2>,
+    since_shot: f32,
+    recoil: battle_sim::tuning::RecoilTuning,
+}
+
+impl Agents for DuelAgents {
+    fn think(&mut self, view: &MatchView<'_>, inputs: &mut [SoldierInput]) {
+        match &mut self.brains {
+            Some(b) => b.think(view, inputs),
+            None => inputs[self.bot.index()] = self.bot_input,
+        }
+        inputs[self.target.index()] = self.target_input;
+        if let (Some(shadow), Some(_)) = (&mut self.shadow, &self.brains) {
+            let me = view.team(TeamId::ONE).get(self.bot);
+            let Some(me) = me else { return };
+            let input = &mut inputs[self.bot.index()];
+            shadow.look(input.look);
+            for k in self.kicks.drain(..) {
+                shadow.kick(k);
+            }
+            shadow.recover(self.since_shot, &self.recoil, view.dt());
+            let want = Vec2::new(shadow.view_yaw(), shadow.view_pitch());
+            let cur = Vec2::new(me.aim.view_yaw(), me.aim.view_pitch());
+            let d = angle_delta(want, cur);
+            input.look = Vec2::new(-d.x, d.y);
+        }
+    }
+
+    fn spawn_choice(&mut self, _view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+        Some(if soldier == self.bot { PostId(0) } else { PostId(1) })
+    }
+
+    // The brains' notes stay with the duel (the match keeps only stuck notes).
+}
+
+/// Input that walks a soldier toward `to` and turns its view to `view`,
+/// and whether it is there and settled.
+pub(crate) fn walk_to(m: &Match, id: SoldierId, to: Vec3, view: Vec2) -> (SoldierInput, bool) {
+    let s = m.soldier(id).expect("soldier");
+    let cur = Vec2::new(s.aim.view_yaw(), s.aim.view_pitch());
+    let d = angle_delta(view, cur);
+    let look = Vec2::new(-d.x, d.y);
+    let off = Vec3::new(to.x - s.mover.feet.x, 0.0, to.z - s.mover.feet.z);
+    let dist = off.length();
+    let yaw_next = cur.x + d.x;
+    let wish = if dist > 0.15 { wish_in_view(off / dist, yaw_next) * (dist / 1.5).min(1.0) } else { Vec2::ZERO };
+    let settled = dist < 0.3 && s.mover.velocity.length() < 0.3 && d.length() < 0.05;
+    (SoldierInput { wish, look, walk: dist < 1.5, ..Default::default() }, settled)
+}
+
 /// Runs a duel series.
 pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
-    DuelReport {
-        trials: 0,
-        note: Some(format!("aim duels are not built yet ({} bot)", cfg.difficulty)),
+    let scene = Arc::new(battle_scene::test_arena());
+    let world = Arc::new(SceneWorld::build(&scene));
+    let nav = Arc::new(NavMesh::build(&scene, &world, &NavConfig::default()));
+    let range = cfg.range.clamp(2.0, 54.0);
+    let target_mark = BOT_MARK + Vec3::X * range;
+    let mut report = DuelReport { trials: cfg.trials, ..Default::default() };
+    let overrides = MatchOverrides {
+        units: "1".parse().expect("units"),
+        tickets: "1000".parse().expect("tickets"),
+        seed: Some(cfg.seed),
         ..Default::default()
+    };
+    let setup = match MatchSetup::from_scene(&scene, &overrides, false) {
+        Ok(s) => s,
+        Err(e) => {
+            report.note = Some(format!("duel setup: {e}"));
+            return report;
+        }
+    };
+    let config = MatchConfig { hitboxes: HitboxMode::Mannequin, ..Default::default() };
+    let mut m = Match::new(scene, world.clone(), Default::default(), setup.clone(), config, Vec::new());
+    let dt = m.dt();
+    let (bot, target) = (SoldierId(0), SoldierId(1));
+    let class = m.classes()[0].clone();
+    let target_health = m.classes()[1].soldier.health;
+    let mut agents = DuelAgents {
+        brains: None,
+        bot,
+        target,
+        bot_input: SoldierInput::default(),
+        target_input: SoldierInput::default(),
+        shadow: None,
+        kicks: Vec::new(),
+        since_shot: f32::INFINITY,
+        recoil: class.weapon.recoil.clone(),
+    };
+    let mut rng = battle_sim::rng::SimRng::stream(cfg.seed, battle_sim::rng::tag::MATCH, 77);
+
+    // Spawn both and find out whether the match fires rifles itself.
+    let mut match_bolts = false;
+    for k in 0..240 {
+        let alive = m.soldier(bot).is_some_and(|s| s.is_alive());
+        agents.bot_input =
+            SoldierInput { fire: alive && k > 30 && k < 40, look: Vec2::new(0.0, 2.0), ..Default::default() };
+        let events = m.step(&mut agents);
+        match_bolts |= events.iter().any(|e| matches!(e, MatchEvent::Shot { soldier, .. } if *soldier == bot));
+    }
+    report.match_bolts = match_bolts;
+
+    let bot_view = |offset: Vec2| {
+        let base = angles_to(BOT_MARK + Vec3::Y * 1.8, target_mark + Vec3::Y * 1.2);
+        Vec2::new(wrap180(base.x + offset.x).rem_euclid(360.0), base.y + offset.y)
+    };
+    let target_view = angles_to(target_mark, BOT_MARK);
+    let (mut ttk, mut reactions, mut notices, mut firsts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut bolts: Vec<Bolt> = Vec::new();
+    // The shipped overrides, as the lab and the app use them.
+    let profile_path = Some(crate::profile::default_path());
+    let mut offsets: Vec<Vec2> = Vec::new();
+    for trial in 0..cfg.trials {
+        // Walk both back to their marks.
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let offset = Vec2::new(a.cos(), a.sin() * 0.5) * rng.range(2.0, 8.0);
+        agents.brains = None;
+        agents.shadow = None;
+        let mut ready = false;
+        for _ in 0..(RESET_TIME / dt) as u32 {
+            let b_alive = m.soldier(bot).is_some_and(|s| s.is_alive());
+            let t_alive = m.soldier(target).is_some_and(|s| s.is_alive());
+            let (bi, bs) = if b_alive { walk_to(&m, bot, BOT_MARK, bot_view(offset)) } else { Default::default() };
+            let (ti, ts) = if t_alive { walk_to(&m, target, target_mark, target_view) } else { Default::default() };
+            let clip_low = m.soldier(bot).is_some_and(|s| s.gun.clip < class.weapon.clip);
+            agents.bot_input = SoldierInput { reload_pressed: match_bolts && clip_low, ..bi };
+            agents.target_input = ti;
+            if bs && ts && b_alive && t_alive {
+                ready = true;
+                break;
+            }
+            m.step(&mut agents);
+        }
+        if !ready {
+            report.note = Some(format!("trial {trial}: the soldiers did not reach their marks"));
+            break;
+        }
+
+        // The trial.
+        let settings = AiSettings {
+            difficulty: [cfg.difficulty; 2],
+            seed: cfg.seed ^ (u64::from(trial) << 20),
+            profile_path: profile_path.clone(),
+        };
+        let mut brains = Brains::new(&m.view(), nav.clone(), settings);
+        brains.mode = Mode::Duel;
+        let mut gun = WeaponState::new(&class.weapon, rng.next_u64());
+        if !match_bolts {
+            let s = m.soldier(bot).expect("bot");
+            agents.shadow = Some(Aim { yaw: s.aim.view_yaw(), pitch: s.aim.view_pitch(), recoil: Vec2::ZERO });
+            agents.kicks.clear();
+            agents.since_shot = f32::INFINITY;
+            brains.guns = vec![(bot, gun.clone())];
+        }
+        agents.brains = Some(brains);
+        bolts.clear();
+        let start = m.time();
+        let mut health = target_health;
+        let mut first_shot: Option<f32> = None;
+        let mut spotted = false;
+        let mut killed = None;
+        let mut strafe_sign = if rng.chance(0.5) { 1.0 } else { -1.0 };
+        let mut next_flip = start + 0.3;
+        let mut run_dir = if rng.chance(0.5) { 1.0f32 } else { -1.0 };
+        let mut notes = Vec::new();
+        let mut shots = 0u32;
+        let mut hits = 0u32;
+        let mut heads = 0u32;
+        while m.time() - start < TRIAL_TIME {
+            let now = m.time();
+            // The target's script.
+            let ts = m.soldier(target).expect("target");
+            agents.target_input = match cfg.target {
+                DuelTarget::Still => SoldierInput { look: look_to(ts, target_view), ..Default::default() },
+                DuelTarget::Strafe => {
+                    if now >= next_flip {
+                        strafe_sign = -strafe_sign;
+                        next_flip = now + 0.6;
+                    }
+                    SoldierInput {
+                        wish: Vec2::new(strafe_sign, 0.0),
+                        look: look_to(ts, target_view),
+                        ..Default::default()
+                    }
+                }
+                DuelTarget::Run => {
+                    let z = ts.mover.feet.z;
+                    if (run_dir > 0.0 && z > RUN_Z[1]) || (run_dir < 0.0 && z < RUN_Z[0]) {
+                        run_dir = -run_dir;
+                    }
+                    let yaw = if run_dir > 0.0 { 180.0 } else { 0.0 };
+                    SoldierInput { wish: Vec2::Y, look: look_to(ts, Vec2::new(yaw, 0.0)), ..Default::default() }
+                }
+            };
+            // The duel's rifle: last tick's trigger, shots from where the view ended.
+            if !match_bolts {
+                let s = m.soldier(bot).expect("bot");
+                let winput = WeaponInput {
+                    trigger: s.input.fire,
+                    ads: s.input.ads,
+                    reload: s.input.reload_pressed,
+                    sprinting: s.mover.sprinting,
+                    blocked: false,
+                    speed_frac: s.mover.speed() / class.movement.run_speed,
+                    airborne: !s.mover.grounded,
+                    crouched: s.mover.crouched,
+                };
+                let ev = gun.tick(&winput, &class.weapon, dt);
+                for shot in &ev.shots {
+                    let dir = shot_dir(s.aim.view_yaw(), s.aim.view_pitch(), shot.spread);
+                    offsets.push(view_offset(s, m.soldier(target).expect("target"), class.bolt.speed));
+                    let mut b = Bolt::new(s.eye(), dir, class.bolt.speed, class.bolt.max_range);
+                    // Shots left during the last tick: catch up their age.
+                    let _ = b.step(shot.age, &*world, std::iter::empty::<(SoldierId, &[battle_sim::hitbox::Hitbox])>());
+                    bolts.push(b);
+                    agents.kicks.push(shot.kick);
+                    first_shot.get_or_insert(now - dt);
+                    shots += 1;
+                }
+                agents.since_shot = gun.since_shot;
+                if let Some(b) = &mut agents.brains {
+                    b.guns = vec![(bot, gun.clone())];
+                }
+                let t = m.soldier(target).expect("target");
+                let boxes = &t.hitboxes[..];
+                bolts.retain_mut(|b| match b.step(dt, &*world, [(target, boxes)]) {
+                    BoltStep::Flying => true,
+                    BoltStep::Target { zone, distance, .. } => {
+                        hits += 1;
+                        heads += u32::from(zone == Zone::Head);
+                        health -= damage(&class.damage, zone, distance);
+                        false
+                    }
+                    _ => false,
+                });
+                if health <= 0.0 {
+                    killed = Some(now);
+                    break;
+                }
+            }
+            let events = m.step(&mut agents);
+            if match_bolts {
+                for e in events {
+                    match e {
+                        MatchEvent::Shot { soldier, .. } if *soldier == bot => {
+                            shots += 1;
+                            first_shot.get_or_insert(now);
+                        }
+                        MatchEvent::Damaged { shooter, zone, killed: k, .. } if *shooter == bot => {
+                            hits += 1;
+                            heads += u32::from(*zone == Zone::Head);
+                            if *k {
+                                killed = Some(now);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if killed.is_some() {
+                    break;
+                }
+            }
+            if let Some(b) = &mut agents.brains {
+                b.drain_notes(&mut notes);
+            }
+            for n in notes.drain(..) {
+                match n {
+                    AgentNote::Spotted { .. } if !spotted => {
+                        spotted = true;
+                        notices.push(m.time() - start);
+                    }
+                    AgentNote::Reacted { seconds, .. } => reactions.push(seconds),
+                    _ => {}
+                }
+            }
+        }
+        // Bolts still flying when the trial ends are not counted.
+        if !match_bolts {
+            shots -= bolts.len() as u32;
+        }
+        report.shots += shots;
+        report.hits += hits;
+        report.headshots += heads;
+        if let Some(f) = first_shot {
+            firsts.push(f - start);
+            if let Some(k) = killed {
+                ttk.push(k - f);
+                report.kills += 1;
+            }
+        }
+    }
+    agents.brains = None;
+    if !offsets.is_empty() {
+        let n = offsets.len() as f32;
+        let mean = offsets.iter().sum::<Vec2>() / n;
+        report.offset_mean = mean;
+        report.offset_sd = (offsets.iter().map(|o| (*o - mean) * (*o - mean)).sum::<Vec2>() / n).map(f32::sqrt);
+    }
+    report.time_to_kill = median(&mut ttk);
+    report.reaction = median(&mut reactions);
+    report.notice = median(&mut notices);
+    report.first_shot = median(&mut firsts);
+    report
+}
+
+/// Where the view pointed at a shot relative to where the target's chest
+/// would be when the bolt arrived, degrees: x behind the target's motion
+/// (to the right of a still target), y up.
+fn view_offset(s: &battle_sim::Soldier, t: &battle_sim::Soldier, bolt_speed: f32) -> Vec2 {
+    let d = t.chest().distance(s.eye());
+    let future = t.chest() + t.mover.velocity * (d / bolt_speed.max(1.0));
+    let want = angles_to(s.eye(), future);
+    let off = angle_delta(Vec2::new(s.aim.view_yaw(), s.aim.view_pitch()), want);
+    // Yaw grows to the left: a positive yaw offset is left of the target.
+    let right = wish_in_view(t.mover.velocity.normalize_or_zero(), want.x).x;
+    let behind = if right.abs() > 0.3 { off.x * right.signum() } else { -off.x };
+    Vec2::new(behind, off.y)
+}
+
+/// The look input that turns a soldier's view to `view`.
+fn look_to(s: &battle_sim::Soldier, view: Vec2) -> Vec2 {
+    let d = angle_delta(view, Vec2::new(s.aim.view_yaw(), s.aim.view_pitch()));
+    Vec2::new(-d.x, d.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_duel_runs_and_scores() {
+        let r = run_duel(&DuelConfig {
+            difficulty: Difficulty::Normal,
+            range: 25.0,
+            target: DuelTarget::Still,
+            trials: 4,
+            seed: 1,
+        });
+        assert!(r.note.is_none(), "{:?}", r.note);
+        assert!(r.shots > 10 && r.hits > 0, "{r:?}");
+        assert!(r.kills >= 3, "{r:?}");
+        assert!(r.reaction > 0.05 && r.reaction < 1.5, "{r:?}");
+    }
+
+    /// The duel table (run with `cargo test --release -p battle-ai duel_table -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "slow: prints the duel table"]
+    fn duel_table() {
+        let trials = std::env::var("DUEL_TRIALS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+        for d in Difficulty::ALL {
+            for target in [DuelTarget::Still, DuelTarget::Strafe, DuelTarget::Run] {
+                let r = run_duel(&DuelConfig { difficulty: d, range: 25.0, target, trials, seed: 1 });
+                println!(
+                    "{d:>6} {target:?}: accuracy {:.1}% ({}/{}), ttk {:.2} s, reaction {:.3} s, notice {:.2} s, \
+                     first shot {:.2} s, kills {}/{}, offset {:.2}/{:.2} deg sd {:.2}/{:.2}",
+                    r.accuracy() * 100.0,
+                    r.hits,
+                    r.shots,
+                    r.time_to_kill,
+                    r.reaction,
+                    r.notice,
+                    r.first_shot,
+                    r.kills,
+                    r.trials,
+                    r.offset_mean.x,
+                    r.offset_mean.y,
+                    r.offset_sd.x,
+                    r.offset_sd.y
+                );
+            }
+        }
     }
 }

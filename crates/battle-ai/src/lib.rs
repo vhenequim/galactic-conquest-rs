@@ -8,30 +8,50 @@
 //!
 //! The design's layers: [`perception`] (the only reader of true enemy
 //! positions: sight with awareness, hearing, memory, squad callouts), an
-//! aim model (an Ornstein-Uhlenbeck error over a spring "hand", reaction
-//! times, recoil compensation, burst discipline), utility goals with
-//! hysteresis over a small action machine (go to, hold, peek, duck,
-//! turn), a fight layer that shoots on top of any action, Killzone-style
-//! position evaluation for cover, squads and a team commander. Every
-//! difficulty number is in [`profile`].
+//! aim model ([`aim`]: an Ornstein-Uhlenbeck error over a spring "hand",
+//! reaction times, recoil compensation), burst discipline and utility
+//! goals with hysteresis over a small action machine (go to, hold, peek,
+//! duck, turn) in [`brain`], Killzone-style position evaluation for cover
+//! ([`tactics`]), [`squad`]s and a team [`commander`]. Every difficulty
+//! number is in [`profile`]; [`duel`] measures the aim.
 //!
-//! Skeleton state: bots stand where they spawn and spawn at the first post
-//! their team can use. [`profile`] holds the full difficulty tables.
+//! Each tick runs squads, callouts and commanders serially, then the
+//! sight pass (rays shared between the two directions of a pair), then
+//! every bot in parallel: a bot reads the view and writes only its own
+//! state and input slot, with its own random streams, so the result does
+//! not depend on the number of threads.
 
+pub mod aim;
+pub mod brain;
+pub mod commander;
 pub mod duel;
 pub mod perception;
 pub mod profile;
+pub mod squad;
+pub mod tactics;
+#[cfg(test)]
+mod testkit;
+mod util;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use battle_nav::NavMesh;
+use battle_sim::agents::AgentNote;
 use battle_sim::rng::{SimRng, tag};
+use battle_sim::weapon::WeaponState;
 use battle_sim::{Agents, Difficulty, MatchSetup, MatchView, PostId, SoldierId, SoldierInput, TeamId};
 use glam::Vec3;
+use rayon::prelude::*;
 
-use crate::perception::Perception;
+use crate::brain::{Bot, Ctx, Mode};
+use crate::commander::{COMMANDER_PERIOD, CommanderInputs, KnownEnemy, PostInfo, SquadInfo};
+use crate::perception::{Contact, SightCache, Viewer, sight_due};
 use crate::profile::Profiles;
+use crate::squad::{MemberOrder, MemberState, SQUAD_PERIOD, SQUAD_SIZE, Squad, SquadInputs, SquadOrder};
+use crate::util::post_centre;
 
 /// How the bots of a match are set up.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,17 +95,34 @@ pub struct BotDebug {
     pub aim_error: f32,
     /// Still inside the reaction time for the current target.
     pub reacting: bool,
+    /// The squad's behaviour and this bot's order (`suppress`, `flank`...).
+    pub squad: String,
+    /// Current aim error spread, degrees.
+    pub sigma: f32,
+    /// Suppression from near misses.
+    pub suppression: f32,
 }
 
-/// One bot's state.
-#[derive(Debug, Clone)]
-struct Bot {
-    id: SoldierId,
-    team: TeamId,
-    difficulty: Difficulty,
-    perception: Perception,
-    #[allow(dead_code)]
-    rng: SimRng,
+/// AI cost, wall clock (never used for decisions).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AiTiming {
+    pub ticks: u64,
+    /// Mean milliseconds per `think`.
+    pub mean_ms: f64,
+    pub max_ms: f64,
+    /// Line-of-sight rays cast by the sight pass, and pairs answered from the cache.
+    pub rays: u64,
+    pub cached: u64,
+    /// Mean milliseconds per tick in squads and commanders, the sight pass, and the bots.
+    pub serial_ms: f64,
+    pub sight_ms: f64,
+    pub bots_ms: f64,
+}
+
+/// A team's commander state.
+#[derive(Debug, Clone, Default)]
+struct Commander {
+    next_plan: f32,
 }
 
 /// Every bot of a match.
@@ -96,6 +133,24 @@ pub struct Brains {
     bots: Vec<Option<Bot>>,
     /// Why the override file was not used, if it was not.
     profile_error: Option<String>,
+    squads: Vec<Squad>,
+    /// Per soldier slot.
+    orders: Vec<MemberOrder>,
+    commanders: [Commander; 2],
+    sight: SightCache,
+    claims: Vec<(SoldierId, Vec3)>,
+    notes: Vec<AgentNote>,
+    post_names: Vec<String>,
+    /// Spawn choices recently made: (post, match seconds).
+    spawn_cache: Vec<Option<(Option<PostId>, f32)>>,
+    now: f32,
+    pub(crate) mode: Mode,
+    /// Rifle states that replace the soldiers' own (duels without weapons).
+    pub(crate) guns: Vec<(SoldierId, WeaponState)>,
+    timing: AiTiming,
+    total_ms: f64,
+    sections: [f64; 3],
+    parallel: bool,
 }
 
 impl Brains {
@@ -108,19 +163,54 @@ impl Brains {
             },
             None => (Profiles::default(), None),
         };
-        let bots = view
-            .roster()
+        let roster: Vec<_> = view.roster().collect();
+        // Squads of four per team, bots in id order (the human is a free agent).
+        let mut squads = Vec::new();
+        let mut squad_of = vec![None; roster.len()];
+        for team in [TeamId::ONE, TeamId::TWO] {
+            let members: Vec<SoldierId> = roster
+                .iter()
+                .filter(|r| r.team == team && r.control == battle_sim::soldier::Control::Bot)
+                .map(|r| r.id)
+                .collect();
+            for chunk in members.chunks(SQUAD_SIZE) {
+                let k = squads.len();
+                for id in chunk {
+                    squad_of[id.index()] = Some(k);
+                }
+                let rng = SimRng::stream(settings.seed, tag::SQUAD, k as u64);
+                squads.push(Squad::new(team, chunk.to_vec(), rng, k as f32 * SQUAD_PERIOD / 8.0));
+            }
+        }
+        let bots = roster
+            .iter()
             .map(|r| {
-                (r.control == battle_sim::soldier::Control::Bot).then(|| Bot {
-                    id: r.id,
-                    team: r.team,
-                    difficulty: settings.difficulty[r.team.slot()],
-                    perception: Perception::default(),
-                    rng: SimRng::stream(settings.seed, tag::DECISION, u64::from(r.id.0)),
+                (r.control == battle_sim::soldier::Control::Bot).then(|| {
+                    Bot::new(r.id, r.team, settings.difficulty[r.team.slot()], squad_of[r.id.index()], settings.seed)
                 })
             })
             .collect();
-        Brains { nav, profiles, bots, profile_error }
+        Brains {
+            nav,
+            profiles,
+            bots,
+            profile_error,
+            squads,
+            orders: vec![MemberOrder::None; roster.len()],
+            commanders: [Commander { next_plan: 0.0 }, Commander { next_plan: COMMANDER_PERIOD / 2.0 }],
+            sight: SightCache::default(),
+            claims: Vec::new(),
+            notes: Vec::new(),
+            post_names: view.scene().command_posts.iter().map(|c| c.name.clone()).collect(),
+            spawn_cache: vec![None; roster.len()],
+            now: view.time(),
+            mode: Mode::Match,
+            guns: Vec::new(),
+            timing: AiTiming::default(),
+            total_ms: 0.0,
+            sections: [0.0; 3],
+            parallel: false,
+        }
     }
 
     pub fn nav(&self) -> &Arc<NavMesh> {
@@ -146,72 +236,359 @@ impl Brains {
     /// What bot `id` is doing.
     pub fn debug(&self, id: SoldierId) -> Option<BotDebug> {
         let bot = self.bots.get(id.index())?.as_ref()?;
-        Some(BotDebug { difficulty: bot.difficulty, goal: "idle".into(), action: "hold".into(), ..Default::default() })
+        let now = self.now;
+        let squad = bot.squad.map_or(String::new(), |s| {
+            let order = match &self.orders[id.index()] {
+                MemberOrder::None => "none",
+                MemberOrder::Follow(_) => "follow",
+                MemberOrder::Suppress(_) => "suppress",
+                MemberOrder::TakeCover(_) => "take cover",
+                MemberOrder::Advance(_) => "advance",
+                MemberOrder::Flank { .. } => "flank",
+                MemberOrder::Regroup(_) => "regroup",
+            };
+            format!("{} ({order})", self.squads[s].behaviour.name())
+        });
+        Some(BotDebug {
+            difficulty: bot.difficulty,
+            goal: bot.goal.label(&self.post_names),
+            action: bot.action.label(),
+            target: bot.target,
+            awareness: bot.perception.awareness.clone(),
+            contacts: bot.perception.contacts.iter().map(|c| (c.soldier, c.predicted(now), c.age(now))).collect(),
+            path: bot.path(),
+            cover: bot.cover(),
+            aim_error: bot.aim.e.length(),
+            reacting: bot.reacting(now),
+            squad,
+            sigma: bot.aim.sigma,
+            suppression: bot.perception.suppression,
+        })
+    }
+
+    /// The percepts of bot `id`.
+    pub fn perception(&self, id: SoldierId) -> Option<&perception::Perception> {
+        Some(&self.bots.get(id.index())?.as_ref()?.perception)
+    }
+
+    /// The commander's order for each squad of a team: (members, order).
+    pub fn squad_orders(&self, team: TeamId) -> Vec<(Vec<SoldierId>, SquadOrder)> {
+        self.squads.iter().filter(|s| s.team == team).map(|s| (s.members.clone(), s.order)).collect()
+    }
+
+    /// Runs the bots (and the sight rays) on the rayon pool or on the
+    /// calling thread; the results are the same either way. Off by
+    /// default: with 55 bots on tat2 the pool's wake-ups cost more than
+    /// the work it spreads (0.51 ms against 0.37 ms per tick measured).
+    pub fn set_parallel(&mut self, on: bool) {
+        self.parallel = on;
+    }
+
+    /// The AI's cost so far.
+    pub fn timing(&self) -> AiTiming {
+        let mut t = self.timing;
+        t.mean_ms = if t.ticks == 0 { 0.0 } else { self.total_ms / t.ticks as f64 };
+        t.rays = self.sight.rays;
+        t.cached = self.sight.hits;
+        let n = t.ticks.max(1) as f64;
+        t.serial_ms = self.sections[0] / n;
+        t.sight_ms = self.sections[1] / n;
+        t.bots_ms = self.sections[2] / n;
+        t
+    }
+
+    /// Delivers callouts, updates the squads that are due.
+    fn update_squads(&mut self, view: &MatchView<'_>, now: f32) {
+        for s in &mut self.squads {
+            for call in s.due_callouts(now) {
+                for m in &s.members {
+                    if *m != call.from
+                        && let Some(Some(bot)) = self.bots.get_mut(m.index())
+                        && bot.alive
+                    {
+                        bot.perception.tell(call.contact);
+                    }
+                }
+            }
+        }
+        for k in 0..self.squads.len() {
+            if now < self.squads[k].next_update {
+                continue;
+            }
+            let squad = &self.squads[k];
+            let tv = view.team(squad.team);
+            let members: Vec<MemberState> = squad
+                .members
+                .iter()
+                .map(|&id| match tv.get(id) {
+                    Some(s) => MemberState { id, alive: s.is_alive(), feet: s.mover.feet, velocity: s.mover.velocity },
+                    None => MemberState { id, alive: false, feet: Vec3::ZERO, velocity: Vec3::ZERO },
+                })
+                .collect();
+            let contacts: Vec<&[Contact]> = squad
+                .members
+                .iter()
+                .map(|&id| self.bots[id.index()].as_ref().map_or(&[][..], |b| &b.perception.contacts[..]))
+                .collect();
+            let objective = squad.order.post().map(|p| post_centre(view.scene(), p.index()));
+            let flank_chance = squad
+                .members
+                .first()
+                .and_then(|id| self.bots[id.index()].as_ref())
+                .map_or(0.0, |b| self.profiles.get(b.difficulty).flank_chance);
+            let world = view.world();
+            let clear = |a: Vec3, b: Vec3| world.clear_line(a, b);
+            let inp = SquadInputs {
+                now,
+                members: &members,
+                contacts: &contacts,
+                nav: &self.nav,
+                clear: &clear,
+                objective,
+                flank_chance,
+            };
+            let mut orders = vec![MemberOrder::None; members.len()];
+            let squad = &mut self.squads[k];
+            squad.update(&inp, &mut orders);
+            squad.next_update = now + SQUAD_PERIOD;
+            for (id, o) in squad.members.iter().zip(orders) {
+                self.orders[id.index()] = o;
+            }
+        }
+    }
+
+    /// Corridor distance from a point to a post.
+    fn corridor(
+        nav: &NavMesh,
+        view: &MatchView<'_>,
+        cache: &mut HashMap<(u32, usize), f32>,
+        p: Vec3,
+        post: usize,
+    ) -> f32 {
+        let goal = post_centre(view.scene(), post);
+        let (Some(a), Some(b)) = (nav.nearest_node(p), nav.nearest_node(goal)) else { return p.distance(goal) };
+        let route = *cache.entry((a, post)).or_insert_with(|| {
+            nav.node_route(a, b, &|_, _| 0.0).map_or(f32::INFINITY, |r| {
+                r.windows(2).map(|w| nav.node_pos(w[0]).distance(nav.node_pos(w[1]))).sum::<f32>()
+            })
+        });
+        if !route.is_finite() {
+            return p.distance(goal) * 3.0;
+        }
+        p.distance(nav.node_pos(a)) + route + nav.node_pos(b).distance(goal)
+    }
+
+    /// Commander plans for the teams that are due.
+    fn update_commanders(&mut self, view: &MatchView<'_>, now: f32) {
+        let conquest = view.conquest();
+        let scene = view.scene();
+        let posts: Vec<PostInfo> = (0..conquest.posts.len())
+            .map(|i| PostInfo { owner: conquest.posts[i].owner, centre: post_centre(scene, i) })
+            .collect();
+        for slot in 0..2 {
+            if now < self.commanders[slot].next_plan || posts.is_empty() {
+                continue;
+            }
+            self.commanders[slot].next_plan = now + COMMANDER_PERIOD;
+            let team = TeamId::from_slot(slot);
+            let tv = view.team(team);
+            let ks: Vec<usize> = (0..self.squads.len()).filter(|&k| self.squads[k].team == team).collect();
+            if ks.is_empty() {
+                continue;
+            }
+            // The team's knowledge: every bot's contacts, decayed.
+            let mut enemies: Vec<(Option<SoldierId>, KnownEnemy)> = Vec::new();
+            for bot in self.bots.iter().flatten().filter(|b| b.team == team && b.alive) {
+                for c in &bot.perception.contacts {
+                    let w = c.confidence * (1.0 - c.age(now) / 10.0).max(0.0);
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let k = KnownEnemy { pos: c.predicted(now), weight: w };
+                    match enemies.iter_mut().find(|(id, _)| id.is_some() && *id == c.soldier) {
+                        Some((_, e)) if e.weight >= w => {}
+                        Some((_, e)) => *e = k,
+                        None => enemies.push((c.soldier, k)),
+                    }
+                }
+            }
+            let enemies: Vec<KnownEnemy> = enemies.into_iter().map(|(_, e)| e).collect();
+            let home = conquest.owned_by(team).next().map(|p| post_centre(scene, p.index()));
+            let infos: Vec<SquadInfo> = ks
+                .iter()
+                .map(|&k| {
+                    let s = &self.squads[k];
+                    let pos = s
+                        .members
+                        .iter()
+                        .filter_map(|id| tv.get(*id).filter(|x| x.is_alive()).map(|x| x.mover.feet))
+                        .next()
+                        .or(home)
+                        .unwrap_or(Vec3::ZERO);
+                    SquadInfo { pos, current: s.order, since: s.assigned_at, owner_then: s.assigned_owner }
+                })
+                .collect();
+            let nav = self.nav.clone();
+            let mut cache = HashMap::new();
+            let cache = std::cell::RefCell::new(&mut cache);
+            let distance = |p: Vec3, post: usize| Brains::corridor(&nav, view, &mut cache.borrow_mut(), p, post);
+            let inp = CommanderInputs {
+                team,
+                now,
+                posts: &posts,
+                squads: &infos,
+                enemies: &enemies,
+                distance: &distance,
+                aggressiveness: view.setup().team(team).aggressiveness,
+            };
+            let plan = commander::plan(&inp);
+            for (&k, order) in ks.iter().zip(plan) {
+                let s = &mut self.squads[k];
+                if s.order != order {
+                    s.order = order;
+                    s.assigned_at = now;
+                    s.assigned_owner = order.post().and_then(|p| conquest.posts.get(p.index())).and_then(|p| p.owner);
+                }
+            }
+        }
     }
 }
 
 impl Agents for Brains {
-    fn think(&mut self, view: &MatchView<'_>, _inputs: &mut [SoldierInput]) {
-        for bot in self.bots.iter_mut().flatten() {
-            let profile = self.profiles.get(bot.difficulty);
-            bot.perception.update(bot.id, view, profile);
+    fn think(&mut self, view: &MatchView<'_>, inputs: &mut [SoldierInput]) {
+        let start = Instant::now();
+        let now = view.time();
+        self.now = now;
+        self.update_squads(view, now);
+        self.update_commanders(view, now);
+        let t1 = Instant::now();
+
+        // Sight: the bots due this tick, rays shared by pairs.
+        let viewers: Vec<Viewer> = self
+            .bots
+            .iter()
+            .flatten()
+            .filter(|b| sight_due(view, b.id))
+            .filter_map(|b| Viewer::of(b.id, view, self.profiles.get(b.difficulty)))
+            .collect();
+        self.sight.parallel = self.parallel;
+        let results = self.sight.look_all(view, &viewers);
+        let mut sight_of: Vec<Option<usize>> = vec![None; self.bots.len()];
+        for (k, v) in viewers.iter().enumerate() {
+            sight_of[v.id.index()] = Some(k);
         }
+
+        let t2 = Instant::now();
+        let post_event = brain::post_changed(view);
+        let nav = &*self.nav;
+        let profiles = &self.profiles;
+        let squads = &self.squads;
+        let orders = &self.orders;
+        let claims = &self.claims;
+        let guns = &self.guns;
+        let mode = self.mode;
+        let run = |(i, (slot, input)): (usize, (&mut Option<Bot>, &mut SoldierInput))| {
+            let Some(bot) = slot else { return };
+            let squad = bot.squad.map(|s| &squads[s]);
+            let ctx = Ctx {
+                view,
+                nav,
+                profile: profiles.get(bot.difficulty),
+                squad_order: squad.map_or(SquadOrder::None, |s| s.order),
+                order: &orders[i],
+                leader: squad.and_then(|s| s.leader),
+                claims,
+                mode,
+                gun: guns.iter().find(|(id, _)| *id == bot.id).map(|(_, g)| g),
+                post_event,
+            };
+            bot.think(&ctx, sight_of[i].map(|k| results[k].as_slice()), input);
+        };
+        if self.parallel {
+            self.bots.par_iter_mut().zip(inputs.par_iter_mut()).enumerate().for_each(run);
+        } else {
+            self.bots.iter_mut().zip(inputs.iter_mut()).enumerate().for_each(run);
+        }
+
+        let t3 = Instant::now();
+        // Serially, in id order: claims, callouts, notes.
+        self.claims.clear();
+        for bot in self.bots.iter_mut().flatten() {
+            if let Some(c) = bot.claim.filter(|_| bot.alive) {
+                self.claims.push((bot.id, c));
+            }
+            if let Some(s) = bot.squad
+                && bot.alive
+            {
+                let delay = self.profiles.get(bot.difficulty).callout_delay;
+                for c in &bot.perception.sightings {
+                    self.squads[s].call_out(bot.id, c, now, delay);
+                }
+            }
+            self.notes.append(&mut bot.notes);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.sections[0] += (t1 - start).as_secs_f64() * 1000.0 + t3.elapsed().as_secs_f64() * 1000.0;
+        self.sections[1] += (t2 - t1).as_secs_f64() * 1000.0;
+        self.sections[2] += (t3 - t2).as_secs_f64() * 1000.0;
+        self.timing.ticks += 1;
+        self.total_ms += ms;
+        self.timing.max_ms = self.timing.max_ms.max(ms);
     }
 
     fn spawn_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+        let now = view.time();
         let team = self.bots.get(soldier.index())?.as_ref()?.team;
+        if let Some(Some((choice, at))) = self.spawn_cache.get(soldier.index())
+            && now - at < 0.5
+            && choice.is_none_or(|p| view.conquest().can_spawn(team, p))
+        {
+            return *choice;
+        }
+        let bot = self.bots.get_mut(soldier.index())?.as_mut()?;
+        let team = bot.team;
         let c = view.conquest();
-        c.owned_by(team).find(|&p| c.can_spawn(team, p))
+        let options: Vec<PostId> = c.owned_by(team).filter(|&p| c.can_spawn(team, p)).collect();
+        let objective = bot.squad.and_then(|s| self.squads[s].order.post());
+        // Without an objective yet: the post nearest a post we do not hold.
+        let goal = objective.map(|p| p.index()).or_else(|| {
+            let ours: Vec<usize> = c.owned_by(team).map(|p| p.index()).collect();
+            (0..c.posts.len()).filter(|i| !ours.contains(i)).min_by(|&a, &b| {
+                let d = |x: usize| {
+                    ours.iter()
+                        .map(|&o| post_centre(view.scene(), o).distance(post_centre(view.scene(), x)))
+                        .fold(f32::INFINITY, f32::min)
+                };
+                d(a).total_cmp(&d(b))
+            })
+        });
+        let mut cache = HashMap::new();
+        let pick = match goal {
+            Some(g) => {
+                let scored: Vec<(PostId, f32)> = options
+                    .iter()
+                    .map(|&p| {
+                        let from = post_centre(view.scene(), p.index());
+                        let d =
+                            if p.index() == g { 0.0 } else { Brains::corridor(&self.nav, view, &mut cache, from, g) };
+                        (p, d)
+                    })
+                    .collect();
+                let best = scored.iter().map(|s| s.1).fold(f32::INFINITY, f32::min);
+                let ties: Vec<PostId> = scored.iter().filter(|s| s.1 <= best + 1.0).map(|s| s.0).collect();
+                let bot = self.bots[soldier.index()].as_mut()?;
+                (!ties.is_empty()).then(|| ties[bot.spawn_pick(ties.len())])
+            }
+            None => options.first().copied(),
+        };
+        self.spawn_cache[soldier.index()] = Some((pick, now));
+        pick
+    }
+
+    fn drain_notes(&mut self, out: &mut Vec<AgentNote>) {
+        out.append(&mut self.notes);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use battle_sim::setup::MatchOverrides;
-    use battle_sim::{Match, MatchConfig, SceneWorld};
-
-    use super::*;
-
-    /// Only `perception` may read true enemy positions.
-    #[test]
-    fn only_perception_calls_sensors() {
-        let needle = concat!(".sensors", "()");
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root.clone()];
-        let mut offenders = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    if path.file_name().is_some_and(|n| n != "perception") {
-                        stack.push(path);
-                    }
-                } else if path.extension().is_some_and(|e| e == "rs")
-                    && std::fs::read_to_string(&path).unwrap().contains(needle)
-                {
-                    offenders.push(path.strip_prefix(&root).unwrap().display().to_string());
-                }
-            }
-        }
-        assert!(offenders.is_empty(), "the sensors call outside perception: {offenders:?}");
-    }
-
-    #[test]
-    fn brains_run_a_match_on_the_arena() {
-        let scene = Arc::new(battle_scene::test_arena());
-        let world = Arc::new(SceneWorld::build(&scene));
-        let setup = MatchSetup::from_scene(&scene, &MatchOverrides::default(), false).unwrap();
-        let nav = Arc::new(NavMesh::build(&scene, &world, &battle_nav::NavConfig::default()));
-        let settings = AiSettings::from_setup(&setup);
-        let mut m = Match::new(scene, world, Default::default(), setup, MatchConfig::default(), Vec::new());
-        let mut brains = Brains::new(&m.view(), nav, settings);
-        assert!(brains.profile_error().is_none(), "{:?}", brains.profile_error());
-        for _ in 0..(4 * 120) {
-            m.step(&mut brains);
-        }
-        assert!(m.soldiers().iter().filter(|s| s.is_alive()).count() >= 8);
-        assert_eq!(brains.debug(SoldierId(0)).unwrap().difficulty, Difficulty::Normal);
-    }
-}
+mod tests;
