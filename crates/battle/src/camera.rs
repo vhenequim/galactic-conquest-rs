@@ -133,11 +133,6 @@ impl CameraView {
 pub struct CameraFeel {
     pub dip: Spring,
     pub punch: Spring,
-    /// The view's flinch when hit, degrees up and right.
-    pub flinch: Spring,
-    pub flinch_side: Spring,
-    /// Hits flinched so far (alternates the sideways jolt).
-    pub flinches: u32,
     pub kick_back: Spring,
     pub kick_up: Spring,
     /// Viewmodel lag, degrees (x right, y up).
@@ -303,15 +298,6 @@ pub fn update_camera(
         feel.kick_up.kick(t.weapon.kick_up_deg, t.weapon.kick_return);
         feel.flash = FLASH_TIME;
     }
-    let fb = &t.feedback;
-    for _ in 0..events.hits {
-        feel.flinch.kick(fb.flinch_deg, fb.flinch_return);
-        let side = if feel.flinches % 2 == 0 { 0.5 } else { -0.5 };
-        feel.flinch_side.kick(fb.flinch_deg * side, fb.flinch_return);
-        feel.flinches = feel.flinches.wrapping_add(1);
-    }
-    feel.flinch.step(fb.flinch_return, dt);
-    feel.flinch_side.step(fb.flinch_return, dt);
     feel.dip.step(c.land_dip_return, dt);
     feel.punch.step(c.view_punch_return, dt);
     feel.kick_back.step(t.weapon.kick_return, dt);
@@ -333,8 +319,9 @@ pub fn update_camera(
     let phase = m.step_phase * TAU;
     let bob = Vec2::new((phase).sin() * c.bob_side, (phase * 2.0).sin() * c.bob_height) * bob_scale;
     let recoil = track.recoil_prev.lerp(s.aim.recoil, alpha);
-    let yaw = s.aim.yaw - recoil.x - feel.flinch_side.x;
-    let mut pitch = s.aim.pitch + recoil.y + feel.punch.x + feel.flinch.x;
+    // The flinch and suppression sway are in the aim (`shake`): bolts follow them.
+    let yaw = s.aim.yaw - recoil.x - s.aim.shake.x;
+    let mut pitch = s.aim.pitch + recoil.y + s.aim.shake.y + feel.punch.x;
     let mut roll = feel.roll + bob.x * 0.5;
     let mut eye_h = m.eye;
     if dead {

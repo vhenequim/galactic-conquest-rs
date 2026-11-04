@@ -7,9 +7,13 @@
 //!   length and bolts can be advanced by their age.
 //! * Spread is a cone half-angle in degrees: base (with a first-shot
 //!   bonus), bloom per shot that recovers after a delay, and penalties for
-//!   moving and being airborne, blended from hip to ADS values. Moving
-//!   costs nothing below `move_threshold` of run speed (stop, or
-//!   counter-strafe, and the first shot goes where the sight is). Shots
+//!   moving and being airborne, blended from hip to ADS values. Bloom is a
+//!   function of time since the last shot, not of steps, so the cone is
+//!   the same at any simulation rate; a pause recovers bloom at the tuned
+//!   rate (it is not wiped). Moving costs nothing below `move_threshold`
+//!   of run speed (stop, or counter-strafe, and the first shot goes where
+//!   the sight is), then grows to the full penalty at the fastest speed of
+//!   the stance (run speed from the hip, `ads_move_speed` aimed). Shots
 //!   bunch toward the cone's centre ([`sample_cone`]): the crosshair shows
 //!   the cone's edge, an honest worst case.
 //! * Recoil is a fixed pattern per shot index ([`recoil_kick`]), applied to
@@ -22,7 +26,7 @@ use std::f32::consts::TAU;
 
 use glam::Vec2;
 
-use crate::tuning::{RecoilTuning, WeaponTuning};
+use crate::tuning::{RecoilTuning, SpreadTuning, WeaponTuning};
 
 /// What the player does with the rifle in one step.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -86,7 +90,8 @@ pub struct WeaponState {
     pub reserve: u32,
     /// Seconds until the next shot may leave; negative inside a step.
     pub cooldown: f32,
-    /// Spread added by recent shots, degrees.
+    /// Spread added by recent shots, degrees, as it was right after the
+    /// last shot ([`WeaponState::bloom_now`] is what is left of it).
     pub bloom: f32,
     /// Seconds since the last shot.
     pub since_shot: f32,
@@ -122,15 +127,41 @@ impl WeaponState {
         }
     }
 
+    /// The bloom left now, degrees (hip; ADS scales it by
+    /// `ads_bloom_scale`): nothing recovers for `bloom_recover_delay` after
+    /// a shot, then `bloom_recover_rate` per second.
+    pub fn bloom_now(&self, s: &SpreadTuning) -> f32 {
+        recovered_bloom(self.bloom, self.since_shot, s)
+    }
+
+    /// Seconds from now until the bloom has recovered to `target` degrees
+    /// (0 when it already has; infinite when it never recovers).
+    pub fn time_until_bloom(&self, target: f32, s: &SpreadTuning) -> f32 {
+        let excess = self.bloom - target.max(0.0);
+        if excess <= 0.0 {
+            return 0.0;
+        }
+        if s.bloom_recover_rate <= 0.0 {
+            return f32::INFINITY;
+        }
+        (s.bloom_recover_delay.max(0.0) + excess / s.bloom_recover_rate - self.since_shot).max(0.0)
+    }
+
     /// The cone half-angle, degrees, a shot would have now.
     pub fn spread(&self, input: &WeaponInput, t: &WeaponTuning) -> f32 {
         let s = &t.spread;
         let a = self.ads.clamp(0.0, 1.0);
         let lerp = |hip: f32, ads: f32| hip + (ads - hip) * a;
+        // A pause earns the first-shot base; bloom keeps recovering at its
+        // own rate (a long spray is not forgiven by one short pause).
         let first = self.since_shot >= s.first_shot_time;
         let base = lerp(s.hip_base, s.ads_base) * if first { s.first_shot_scale } else { 1.0 };
-        let bloom = if first { 0.0 } else { self.bloom * lerp(1.0, s.ads_bloom_scale) };
-        let moving = lerp(s.hip_move, s.ads_move) * move_factor(input.speed_frac, s.move_threshold);
+        let bloom = self.bloom_now(s) * lerp(1.0, s.ads_bloom_scale);
+        // Each stance's penalty is full at the fastest it moves: a full ADS
+        // strafe costs as much of `ads_move` as a hip strafe of `hip_move`.
+        let hip_move = s.hip_move * move_factor(input.speed_frac, s.move_threshold);
+        let ads_move = s.ads_move * move_factor_to(input.speed_frac, s.move_threshold, s.ads_move_speed);
+        let moving = hip_move + (ads_move - hip_move) * a;
         let air = if input.airborne { lerp(s.hip_air, s.ads_air) } else { 0.0 };
         let crouch = if input.crouched && !input.airborne { s.crouch_scale } else { 1.0 };
         (base + bloom + moving + air) * crouch
@@ -200,10 +231,7 @@ impl WeaponState {
             }
         }
 
-        // Bloom recovery and pattern reset.
-        if self.since_shot > t.spread.bloom_recover_delay {
-            self.bloom = (self.bloom - t.spread.bloom_recover_rate * dt).max(0.0);
-        }
+        // Pattern reset (bloom recovers with time: see `bloom_now`).
         if self.since_shot > t.recoil.reset_time {
             self.pattern_index = 0;
         }
@@ -226,9 +254,7 @@ impl WeaponState {
                 ev.shots.push(Shot { age, spread, kick, index: self.pattern_index });
                 self.clip -= 1;
                 self.pattern_index += 1;
-                let first = self.since_shot >= t.spread.first_shot_time;
-                self.bloom = if first { t.spread.bloom_per_shot } else { self.bloom + t.spread.bloom_per_shot };
-                self.bloom = self.bloom.min(t.spread.bloom_max);
+                self.bloom = (self.bloom_now(&t.spread) + t.spread.bloom_per_shot).min(t.spread.bloom_max);
                 self.since_shot = age;
                 self.cooldown += interval;
             }
@@ -259,8 +285,27 @@ impl WeaponState {
 /// none up to `threshold`, then linear to 1 at run speed (and on, up to
 /// 1.5 at sprint speeds and beyond).
 pub fn move_factor(speed_frac: f32, threshold: f32) -> f32 {
+    move_factor_to(speed_frac, threshold, 1.0)
+}
+
+/// [`move_factor`] reaching 1 at `full` of run speed instead (the fastest
+/// a stance moves: aimed, `ads_move_speed`).
+pub fn move_factor_to(speed_frac: f32, threshold: f32, full: f32) -> f32 {
     let t = threshold.clamp(0.0, 0.95);
-    ((speed_frac - t) / (1.0 - t)).clamp(0.0, 1.5)
+    let full = full.max(t + 0.05);
+    ((speed_frac - t) / (full - t)).clamp(0.0, 1.5)
+}
+
+/// What is left `since_shot` seconds after a shot of `bloom` degrees.
+fn recovered_bloom(bloom: f32, since_shot: f32, s: &SpreadTuning) -> f32 {
+    if bloom <= 0.0 {
+        return 0.0;
+    }
+    let after = since_shot - s.bloom_recover_delay;
+    if after <= 0.0 || s.bloom_recover_rate <= 0.0 {
+        return bloom;
+    }
+    (bloom - s.bloom_recover_rate * after).max(0.0)
 }
 
 /// A point in the disc of radius `cone` degrees, bunched toward the centre
@@ -296,6 +341,11 @@ pub struct Aim {
     pub pitch: f32,
     /// Recoil on top: x right, y up.
     pub recoil: Vec2,
+    /// A brief jolt on top (the human's flinch when hit and suppression
+    /// sway), degrees, x right, y up. Set whole each frame and never spent
+    /// by [`Aim::look`], so it returns exactly; bolts follow it like the
+    /// view, so the crosshair always shows where they go.
+    pub shake: Vec2,
 }
 
 /// Highest and lowest view pitch, degrees.
@@ -304,12 +354,12 @@ pub const PITCH_LIMIT: f32 = 89.0;
 impl Aim {
     /// The view's yaw, recoil included.
     pub fn view_yaw(&self) -> f32 {
-        self.yaw - self.recoil.x
+        self.yaw - self.recoil.x - self.shake.x
     }
 
     /// The view's pitch, recoil included.
     pub fn view_pitch(&self) -> f32 {
-        self.pitch + self.recoil.y
+        self.pitch + self.recoil.y + self.shake.y
     }
 
     /// Turns the view by a mouse move (degrees on screen: x right, y up).
@@ -471,7 +521,7 @@ mod tests {
         }
         assert!((blooms[0] - s.bloom_per_shot).abs() < 1e-6);
         for (b, c) in blooms.windows(2).zip(cones.windows(2)) {
-            assert!((b[1] - b[0] - net).abs() < s.bloom_recover_rate * dt * 1.01 + 1e-5, "{blooms:?}");
+            assert!((b[1] - b[0] - net).abs() < 1e-4, "{blooms:?}");
             assert!((c[1] - c[0] - (b[1] - b[0])).abs() < 1e-5, "the hip cone grows by the bloom");
         }
         let mut spray = w.clone();
@@ -484,18 +534,22 @@ mod tests {
         while w.since_shot + dt <= s.bloom_recover_delay {
             w.tick(&still, &t, dt);
         }
-        assert!((w.bloom - peak).abs() < 1e-6);
+        assert!((w.bloom_now(s) - peak).abs() < 1e-6);
         for _ in 0..8 {
             w.tick(&still, &t, dt);
         }
         let want = peak - s.bloom_recover_rate * (w.since_shot - s.bloom_recover_delay);
-        assert!((w.bloom - want).abs() < s.bloom_recover_rate * 1.01 * dt, "{} vs {want}", w.bloom);
+        assert!((w.bloom_now(s) - want).abs() < 1e-5, "{} vs {want}", w.bloom_now(s));
+        let left = w.time_until_bloom(0.0, s);
+        assert!((left - want / s.bloom_recover_rate).abs() < 1e-5, "{left}");
         for _ in 0..120 {
             w.tick(&still, &t, dt);
         }
-        assert_eq!(w.bloom, 0.0);
+        assert_eq!(w.bloom_now(s), 0.0);
+        assert_eq!(w.time_until_bloom(0.0, s), 0.0);
         // Moving and jumping widen the cone, aiming narrows it.
         w.since_shot = 0.0;
+        w.bloom = 0.0;
         let base = w.spread(&still, &t);
         let moving = w.spread(&WeaponInput { speed_frac: 1.0, ..still }, &t);
         let air = w.spread(&WeaponInput { airborne: true, ..still }, &t);
@@ -523,8 +577,16 @@ mod tests {
         assert!((at(&w, 1.0) - still - s.hip_move).abs() < 1e-5);
         // Strafing (75% of run speed) costs two thirds of it from the hip.
         assert!((at(&w, 0.75) - still - s.hip_move * 2.0 / 3.0).abs() < 1e-5);
+        // Aimed, the penalty is full at the fastest aimed speed: an ADS
+        // strafe (0.6 x 0.75 of run speed) costs two thirds of it, like a
+        // hip strafe of the hip penalty.
         w.ads = 1.0;
-        assert!((at(&w, 1.0) - at(&w, 0.0) - s.ads_move).abs() < 1e-5);
+        assert_eq!(at(&w, 0.249), at(&w, 0.0));
+        assert!((at(&w, s.ads_move_speed) - at(&w, 0.0) - s.ads_move).abs() < 1e-5);
+        let ads_strafe = s.ads_move_speed * 0.75;
+        let want = s.ads_move * (ads_strafe - 0.25) / (s.ads_move_speed - 0.25);
+        assert!((at(&w, ads_strafe) - at(&w, 0.0) - want).abs() < 1e-5);
+        assert!(want > 0.5 * s.ads_move, "{want}");
         assert_eq!(move_factor(5.0, 0.25), 1.5, "capped beyond sprint speed");
         assert_eq!(move_factor(0.3, 0.0), 0.3, "a zero threshold is the old linear penalty");
     }
@@ -546,6 +608,98 @@ mod tests {
         let mut rng = 7u64;
         let right = (0..n).filter(|_| sample_cone(1.0, &mut rng).x > 0.0).count() as f32 / n as f32;
         assert!((right - 0.5).abs() < 0.02, "{right}");
+    }
+
+    /// The cones of a 10-shot spray, then of taps every `tap` seconds,
+    /// stepped at `hz`.
+    fn cones_at(hz: f32, tap: f32, spread: SpreadTuning) -> Vec<f32> {
+        let t = WeaponTuning { clip: 1000, spread, ..tuning() };
+        let mut w = WeaponState::new(&t, 9);
+        let dt = 1.0 / hz;
+        let mut cones = Vec::new();
+        let mut time = 0.0f64;
+        let aimed = WeaponInput { ads: true, ..Default::default() };
+        // Sights up first.
+        while w.ads < 1.0 {
+            w.tick(&aimed, &t, dt);
+        }
+        let mut next_tap = f64::INFINITY;
+        while cones.len() < 20 {
+            time += f64::from(dt);
+            let spraying = cones.len() < 10;
+            let trigger = spraying || time >= next_tap;
+            let before = w.clone();
+            let ev = w.tick(&WeaponInput { trigger, ..aimed }, &t, dt);
+            for shot in &ev.shots {
+                // The cone the shot had: the state before the step, aged to the shot.
+                let mut at = before.clone();
+                at.since_shot += dt - shot.age;
+                cones.push(at.spread(&aimed, &t));
+                if cones.len() == 10 {
+                    next_tap = time + f64::from(tap);
+                } else if cones.len() > 10 {
+                    next_tap += f64::from(tap);
+                }
+            }
+        }
+        cones
+    }
+
+    #[test]
+    fn bloom_is_the_same_at_any_step_rate() {
+        // The A280's bloom (its spray grows fastest) and the E-11's.
+        for spread in
+            [SpreadTuning { bloom_per_shot: 0.40, bloom_max: 2.0, ..SpreadTuning::default() }, SpreadTuning::default()]
+        {
+            for tap in [0.2, 0.3] {
+                let want = cones_at(240.0, tap, spread.clone());
+                for hz in [60.0, 120.0] {
+                    let got = cones_at(hz, tap, spread.clone());
+                    for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+                        // One step of timing slack on the taps (they leave on step boundaries).
+                        let slack =
+                            if i < 10 { 1e-3 } else { spread.bloom_recover_rate * spread.ads_bloom_scale / hz + 1e-3 };
+                        assert!((a - b).abs() <= slack, "{hz} Hz shot {i}: {a} vs {b} ({got:?} vs {want:?})");
+                    }
+                }
+            }
+        }
+        // The designed E-11 spray: shot 10 near 0.30 degrees aimed.
+        let e11 = cones_at(120.0, 0.3, SpreadTuning::default());
+        assert!((e11[9] - 0.308).abs() < 0.01, "{e11:?}");
+    }
+
+    #[test]
+    fn a_short_pause_does_not_forgive_a_long_spray() {
+        let t = WeaponTuning { clip: 1000, ..tuning() };
+        let s = &t.spread;
+        let mut w = WeaponState::new(&t, 4);
+        let dt = 1.0 / 120.0;
+        let still = WeaponInput::default();
+        let mut shots = 0;
+        while shots < 10 {
+            shots += w.tick(&hold(), &t, dt).shots.len();
+        }
+        let first_shot_cone = s.hip_base * s.first_shot_scale;
+        while w.since_shot < s.first_shot_time {
+            w.tick(&still, &t, dt);
+        }
+        // The first-shot base is earned, the bloom is still recovering.
+        let cone = w.spread(&still, &t);
+        assert!(cone > first_shot_cone + 0.3, "{cone} vs {first_shot_cone}");
+        assert!((cone - first_shot_cone - w.bloom_now(s)).abs() < 1e-6);
+        // Once it has, the next shot is a first shot again.
+        let wait = w.time_until_bloom(0.0, s);
+        let mut waited = 0.0;
+        while waited < wait {
+            w.tick(&still, &t, dt);
+            waited += dt;
+        }
+        assert!((w.spread(&still, &t) - first_shot_cone).abs() < 1e-6);
+        // A single tap recovers before the first-shot window ends.
+        let mut tap = WeaponState::new(&t, 4);
+        tap.tick(&hold(), &t, dt);
+        assert!(tap.time_until_bloom(0.0, s) < s.first_shot_time);
     }
 
     #[test]
@@ -668,7 +822,7 @@ mod tests {
     #[test]
     fn compensated_recoil_does_not_come_back() {
         let r = RecoilTuning::default();
-        let mut aim = Aim { yaw: 10.0, pitch: 0.0, recoil: Vec2::ZERO };
+        let mut aim = Aim { yaw: 10.0, pitch: 0.0, ..Default::default() };
         aim.kick(Vec2::new(0.0, 3.0));
         assert!((aim.view_pitch() - 3.0).abs() < 1e-6);
         // The player pulls down 2 degrees: the view follows the mouse...
@@ -688,5 +842,26 @@ mod tests {
         aim.kick(Vec2::new(0.0, 1.0));
         aim.recover(0.0, &r, 0.1);
         assert_eq!(aim.recoil.y, 1.0);
+    }
+
+    #[test]
+    fn a_shake_moves_the_view_and_returns_exactly() {
+        let r = RecoilTuning::default();
+        let mut aim = Aim { yaw: 30.0, pitch: 2.0, ..Default::default() };
+        aim.kick(Vec2::new(0.2, 1.5));
+        let (yaw, pitch) = (aim.view_yaw(), aim.view_pitch());
+        // A sway cycle while the recoil is up, the mouse still.
+        for i in 0..=48 {
+            let a = i as f32 / 48.0 * TAU;
+            aim.shake = Vec2::new(a.sin(), (2.0 * a).sin() * 0.5) * 0.3;
+            assert!((aim.view_pitch() - pitch - aim.shake.y).abs() < 1e-5, "the view (and bolts) move");
+        }
+        aim.shake = Vec2::ZERO;
+        assert!((aim.view_yaw() - yaw).abs() < 1e-4 && (aim.view_pitch() - pitch).abs() < 1e-4);
+        assert_eq!(aim.recoil, Vec2::new(0.2, 1.5), "the shake spends no recoil");
+        for _ in 0..240 {
+            aim.recover(1.0, &r, 1.0 / 120.0);
+        }
+        assert!((aim.view_pitch() - 2.0).abs() < 1e-3 && (aim.view_yaw() - 30.0).abs() < 1e-3);
     }
 }

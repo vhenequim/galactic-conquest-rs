@@ -180,7 +180,7 @@ pub fn human_status(game: Res<MatchRes>, tuning: Res<TuningRes>, mut status: Res
         state: mv.label(),
         recoil: s.aim.recoil,
         pattern_index: s.gun.pattern_index,
-        bloom: s.gun.bloom,
+        bloom: s.gun.bloom_now(&class.weapon.spread),
         fov_deg: world_fov(&tuning.0, s.gun.ads).to_degrees(),
     };
 }
@@ -309,6 +309,15 @@ pub fn draw_hud(
         let a = ((g.ads - 0.6) / 0.4).clamp(0.0, 1.0);
         painter.circle_filled(c, 2.6, fade(shadow, a));
         painter.circle_filled(c, 1.8, fade(Color32::from_rgb(255, 60, 40), a));
+        // Aimed, the cone still shows once it opens past the sight's own
+        // (moving, jumping, bloom): a faint ring at its edge.
+        let ring = spread_pixels(status.spread, fov, screen.height());
+        let rest = spread_pixels(class.weapon.spread.ads_base, fov, screen.height());
+        let show = ((ring - rest - 3.0) / 6.0).clamp(0.0, 1.0) * a * if lowered { 0.35 } else { 1.0 };
+        if show > 0.0 {
+            painter.circle_stroke(c, ring, Stroke::new(2.6, fade(shadow, 0.5 * show)));
+            painter.circle_stroke(c, ring, Stroke::new(1.1, fade(cross, 0.6 * show)));
+        }
     }
 
     // Hit marker.

@@ -5,7 +5,7 @@ use battle_sim::setup::MatchOverrides;
 use battle_sim::{Match, MatchConfig, SceneWorld};
 
 use super::*;
-use crate::util::{in_region, lognormal};
+use crate::util::lognormal;
 
 /// Only `perception` may read true enemy positions.
 #[test]
@@ -52,7 +52,9 @@ fn brains_run_a_match_on_the_arena() {
         m.step(&mut brains);
     }
     assert!(m.soldiers().iter().filter(|s| s.is_alive()).count() >= 8);
-    let d = brains.debug(SoldierId(0)).unwrap();
+    // A living bot (with 160 HP riflemen the first may already be down).
+    let alive = m.soldiers().iter().find(|s| s.is_alive()).unwrap().id;
+    let d = brains.debug(alive).unwrap();
     assert_eq!(d.difficulty, Difficulty::Normal);
     assert_ne!(d.goal, "idle", "{d:?}");
 }
@@ -62,44 +64,73 @@ fn brains_run_a_match_on_the_arena() {
 /// post, so standing inside it is rare; captures are the lab's tests).
 #[test]
 fn arena_bots_spawn_move_to_posts_and_capture_presence() {
-    let (mut m, mut brains) = arena_match(8, 2);
-    let mut spawns = 0;
-    let mut presence = [0u32; 2];
-    let mut stuck = 0;
-    let mut spotted = 0;
-    // Each team's closest approach to the enemy's post (cp2 for team 1).
+    // Each team's closest approach to the enemy's post over three seeds:
+    // with 160 HP riflemen one push can stall in the middle for a whole run.
     let mut closest = [f32::INFINITY; 2];
-    let centres = [crate::util::post_centre(m.scene(), 1), crate::util::post_centre(m.scene(), 0)];
-    for _ in 0..(90 * 120) {
-        let events = m.step(&mut brains);
-        spawns += events.iter().filter(|e| matches!(e, MatchEvent::Spawned { .. })).count();
-        stuck += events.iter().filter(|e| matches!(e, MatchEvent::Stuck { .. })).count();
-        let c = m.conquest();
-        // Team 1 inside cp2 (team 2's), team 2 inside cp1.
-        presence[0] += u32::from(c.posts[1].present[0] > 0);
-        presence[1] += u32::from(c.posts[0].present[1] > 0);
-        for s in m.soldiers().iter().filter(|s| s.is_alive()) {
-            let slot = s.team.slot();
-            closest[slot] = closest[slot].min(crate::util::flat_dist(s.mover.feet, centres[slot]));
+    for seed in [2, 3, 4] {
+        let (mut m, mut brains) = arena_match(8, seed);
+        let mut spawns = 0;
+        let mut stuck = 0;
+        let centres = [crate::util::post_centre(m.scene(), 1), crate::util::post_centre(m.scene(), 0)];
+        let mut near = [f32::INFINITY; 2];
+        for _ in 0..(90 * 120) {
+            let events = m.step(&mut brains);
+            spawns += events.iter().filter(|e| matches!(e, MatchEvent::Spawned { .. })).count();
+            stuck += events.iter().filter(|e| matches!(e, MatchEvent::Stuck { .. })).count();
+            for s in m.soldiers().iter().filter(|s| s.is_alive()) {
+                let slot = s.team.slot();
+                near[slot] = near[slot].min(crate::util::flat_dist(s.mover.feet, centres[slot]));
+            }
+        }
+        let spotted: usize = m
+            .soldiers()
+            .iter()
+            .filter_map(|s| brains.debug(s.id))
+            .map(|d| d.awareness.iter().filter(|(_, a)| *a >= 1.0).count())
+            .sum();
+        println!("seed {seed}: spawns {spawns}, closest {near:?}, stuck events {stuck}, spotted {spotted}");
+        assert!(spawns >= 16, "everyone spawned: {spawns}");
+        assert!(spotted > 0, "nobody saw anybody");
+        let orders = brains.squad_orders(TeamId::ONE);
+        assert!(orders.iter().any(|(_, o)| *o == SquadOrder::Attack(PostId(1))), "{orders:?}");
+        for slot in 0..2 {
+            closest[slot] = closest[slot].min(near[slot]);
         }
     }
-    for s in m.soldiers() {
-        if let Some(d) = brains.debug(s.id) {
-            spotted += d.awareness.iter().filter(|(_, a)| *a >= 1.0).count();
-        }
-    }
-    println!(
-        "spawns {spawns}, presence ticks {presence:?}, closest {closest:?}, stuck events {stuck}, spotted {spotted}"
-    );
-    assert!(spawns >= 16, "everyone spawned: {spawns}");
-    // The posts are 48 m apart: both teams got past the middle (with
-    // 160 HP riflemen the pushes stall nearer it than they did).
+    // The posts are 48 m apart: both teams got past the middle.
     assert!(closest.iter().all(|&d| d < 24.0), "both teams pushed toward the enemy's post: {closest:?} m");
-    let orders = brains.squad_orders(TeamId::ONE);
-    assert!(orders.iter().any(|(_, o)| *o == SquadOrder::Attack(PostId(1))), "{orders:?}");
-    // Someone of team 1 is inside cp2's region at the end or got there.
-    let inside = m.soldiers().iter().filter(|s| s.is_alive() && in_region(m.scene(), 1, s.mover.feet)).count();
-    println!("inside cp2 at the end: {inside}");
+}
+
+/// Bots stop before they shoot (the moving penalty starts at a quarter of
+/// run speed): elite bots always, normal bots mostly.
+#[test]
+fn bots_stop_to_shoot() {
+    for (difficulty, least) in [(Difficulty::Normal, 0.7), (Difficulty::Elite, 0.97)] {
+        let (mut m, _) = arena_match(8, 5);
+        let scene = Arc::new(battle_scene::test_arena());
+        let world = Arc::new(SceneWorld::build(&scene));
+        let nav = Arc::new(NavMesh::build(&scene, &world, &battle_nav::NavConfig::default()));
+        let mut settings = AiSettings::from_setup(&MatchSetup::from_scene(&scene, &Default::default(), false).unwrap());
+        settings.difficulty = [difficulty; 2];
+        let mut brains = Brains::new(&m.view(), nav, settings);
+        let (mut shots, mut stopped) = (0, 0);
+        for _ in 0..(60 * 120) {
+            let events = m.step(&mut brains).to_vec();
+            for e in &events {
+                if let MatchEvent::Shot { soldier, .. } = e {
+                    let s = m.soldier(*soldier).unwrap();
+                    let class = &m.classes()[s.class];
+                    shots += 1;
+                    let frac = s.mover.speed() / class.movement.run_speed;
+                    stopped += usize::from(frac <= class.weapon.spread.move_threshold + 1e-3);
+                }
+            }
+        }
+        let share = stopped as f32 / shots.max(1) as f32;
+        println!("{difficulty}: {stopped} of {shots} shots stopped");
+        assert!(shots > 100, "{difficulty}: {shots} shots");
+        assert!(share >= least, "{difficulty}: {:.0}% of shots fired stopped", share * 100.0);
+    }
 }
 
 /// The same seed plays out the same on one thread and on four.

@@ -73,10 +73,18 @@ impl SoundKind {
     }
 
     /// The volume factor of this sound while suppression muffles the
-    /// world to `muffle`: the player's own rifle, hits and kills stay clear.
+    /// world to `muffle`: the player's own rifle, hits and kills, and the
+    /// shots aimed at them (enemy fire and the whiz of a near miss, the
+    /// cues of being shot at) stay clear.
     pub fn muffled(self, muffle: f32) -> f32 {
         match self {
-            SoundKind::Blaster | SoundKind::HitTick | SoundKind::Headshot | SoundKind::Kill | SoundKind::Hurt => 1.0,
+            SoundKind::Blaster
+            | SoundKind::HitTick
+            | SoundKind::Headshot
+            | SoundKind::Kill
+            | SoundKind::Hurt
+            | SoundKind::Whiz
+            | SoundKind::EnemyBlaster => 1.0,
             _ => muffle.clamp(0.0, 1.0),
         }
     }
@@ -290,7 +298,7 @@ fn play_sounds(
     playing: Query<&Voice>,
 ) {
     let master = tuning.0.audio.volume;
-    // Suppressed: everything but your own rifle and hit sounds is muffled.
+    // Suppressed: everything but your own rifle, hit sounds and the shots at you is muffled.
     let muffle = suppression.map_or(1.0, |s| s.muffle(&tuning.0.feedback));
     let mut count: Vec<(SoundKind, usize)> = SoundKind::ALL.iter().map(|&k| (k, 0)).collect();
     for v in &playing {

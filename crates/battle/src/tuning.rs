@@ -464,9 +464,11 @@ impl Tuning {
                 burst[0] = burst[0].clamp(1, 100);
                 burst[1] = burst[1].clamp(burst[0], 100);
             }
-            c(&mut r.head_chance_bonus, 0.0, 1.0);
+            for level in 0..4 {
+                c(&mut r.head_chance_bonus[level], 0.0, 1.0);
+                c(&mut r.pause_scale[level], 0.0, 10.0);
+            }
             c(&mut r.head_range, 0.0, 1000.0);
-            c(&mut r.pause_scale, 0.0, 10.0);
         }
         self
     }
@@ -503,6 +505,7 @@ fn sanitize_weapon(w: &mut WeaponTuning) {
         c(v, 0.0, 45.0);
     }
     c(&mut s.move_threshold, 0.0, 0.95);
+    c(&mut s.ads_move_speed, 0.05, 4.0);
     c(&mut s.crouch_scale, 0.0, 4.0);
     c(&mut s.ads_bloom_scale, 0.0, 4.0);
     c(&mut s.bloom_recover_delay, 0.0, 10.0);
@@ -604,6 +607,9 @@ mod tests {
     fn the_file_defaults_are_the_simulation_defaults() {
         // So a match in the app plays like the lab's for the same seed.
         assert_eq!(Tuning::default().sim(), SimTuning::default());
+        // The aimed moving penalty is full at the fastest aimed speed.
+        let t = Tuning::default();
+        assert_eq!(t.weapon.spread.ads_move_speed, t.movement.ads_speed_scale);
     }
 
     #[test]

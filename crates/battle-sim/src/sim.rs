@@ -155,8 +155,11 @@ struct SoldierExtra {
 struct BoltExtra {
     /// The first step's length: the shot's age inside the tick it left.
     first_step: Option<f32>,
-    /// Soldiers this bolt already passed near.
+    /// Soldiers this bolt already passed near (reported).
     near: Vec<SoldierId>,
+    /// Soldiers it is passing near, not yet at its closest to their head:
+    /// the closest point and distance so far.
+    nearing: Vec<(SoldierId, Vec3, f32)>,
 }
 
 /// A soldier as a bolt target this tick.
@@ -760,7 +763,7 @@ impl Match {
                 let bolt = Bolt::new(eye, dir, class.bolt.speed, class.bolt.max_range);
                 let dir = bolt.dir;
                 self.bolts.push(BoltFlight { id, shooter: s.id, team: s.team, bolt, born: self.tick });
-                self.bolt_extra.push(BoltExtra { first_step: Some(shot.age), near: Vec::new() });
+                self.bolt_extra.push(BoltExtra { first_step: Some(shot.age), near: Vec::new(), nearing: Vec::new() });
                 s.aim.kick(shot.kick);
                 s.fired_at = Some(self.tick);
                 s.score.shots += 1;
@@ -824,17 +827,42 @@ impl Match {
                 _ => None,
             };
             let travelled = (b.bolt.pos - start).length();
+            let ended = !matches!(result, BoltStep::Flying);
             let mut near = Vec::new();
+            // A near miss is reported once, at the bolt's closest approach
+            // to the head (not where a step happened to end), so the
+            // distance is the same at any tick rate.
             for t in targets.iter().filter(hittable) {
                 if Some(t.id) == hit || ex.near.contains(&t.id) {
                     continue;
                 }
-                let along = (t.head - start).dot(dir).clamp(0.0, travelled);
-                let point = start + dir * along;
+                let raw = (t.head - start).dot(dir);
+                let point = start + dir * raw.clamp(0.0, travelled);
                 let distance = point.distance(t.head);
+                let slot = ex.nearing.iter().position(|n| n.0 == t.id);
                 if distance < NEAR_MISS_RADIUS {
-                    ex.near.push(t.id);
-                    near.push((t.id, point, distance));
+                    match slot {
+                        Some(i) if ex.nearing[i].2 <= distance => {}
+                        Some(i) => ex.nearing[i] = (t.id, point, distance),
+                        None => ex.nearing.push((t.id, point, distance)),
+                    }
+                }
+                // Past the closest point: report the closest seen.
+                if raw <= travelled
+                    && let Some(i) = ex.nearing.iter().position(|n| n.0 == t.id)
+                {
+                    let (id, point, distance) = ex.nearing.swap_remove(i);
+                    ex.near.push(id);
+                    near.push((id, point, distance));
+                }
+            }
+            if ended {
+                // The bolt stops here: whatever it was nearing, it got no closer.
+                for (id, point, distance) in ex.nearing.drain(..) {
+                    if Some(id) != hit && !ex.near.contains(&id) {
+                        ex.near.push(id);
+                        near.push((id, point, distance));
+                    }
                 }
             }
             BoltResult { step: result, near }
@@ -973,6 +1001,17 @@ impl Match {
         }
     }
 
+    /// Sets the human's view jolt ([`crate::weapon::Aim::shake`]: the
+    /// flinch when hit and the suppression sway), the whole offset each
+    /// frame; bolts leave along the shaken view, like the crosshair.
+    pub fn set_shake(&mut self, id: SoldierId, shake: Vec2) {
+        if let Some(s) = self.soldiers.get_mut(id.index())
+            && s.control == Control::Human
+        {
+            s.aim.shake = if s.is_alive() && shake.is_finite() { shake } else { Vec2::ZERO };
+        }
+    }
+
     /// Picks the post a dead or waiting soldier spawns at once its wait is
     /// over.
     pub fn request_spawn(&mut self, id: SoldierId, post: PostId) -> Result<(), SpawnError> {
@@ -1058,7 +1097,7 @@ impl Match {
         let yaw = open_yaw(&self.world, feet + Vec3::Y * class.movement.eye_stand, point.yaw.to_degrees() + 180.0);
         let s = &mut self.soldiers[id.index()];
         s.mover = MoveState::new(feet, &class.movement);
-        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch: 0.0, recoil: Vec2::ZERO };
+        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch: 0.0, recoil: Vec2::ZERO, shake: Vec2::ZERO };
         s.gun = WeaponState::new(
             &class.weapon,
             SimRng::stream(self.setup.seed, tag::WEAPON, self.tick ^ (u64::from(id.0) << 32)).next_u64(),
@@ -1262,7 +1301,7 @@ impl Match {
         }
         s.mover = MoveState::new(feet, &class.movement);
         s.feet_prev = feet;
-        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch, recoil: Vec2::ZERO };
+        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch, recoil: Vec2::ZERO, shake: Vec2::ZERO };
         s.hitboxes.clear();
     }
 

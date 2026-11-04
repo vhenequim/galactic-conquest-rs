@@ -90,14 +90,15 @@ fn damage_of(events: &[MatchEvent]) -> Vec<(Zone, f32)> {
 }
 
 #[test]
-fn damage_by_zone_head_twice_limbs_three_quarters() {
-    // The Imperial rifle: 60 per bolt.
+fn damage_by_zone_head_twice_limbs_less() {
+    // The Imperial rifle: 60 per bolt, head x2, limbs x0.84.
     let head = one_shot(false, false, Vec3::new(0.0, 1.68, 0.0));
     assert_eq!(damage_of(&head), [(Zone::Head, 120.0)], "{head:?}");
     let torso = one_shot(false, false, Vec3::new(0.0, 1.2, 0.0));
     assert_eq!(damage_of(&torso), [(Zone::Torso, 60.0)]);
     let leg = one_shot(false, false, Vec3::new(0.11, 0.45, 0.0));
-    assert_eq!(damage_of(&leg), [(Zone::Limb, 45.0)]);
+    let leg = damage_of(&leg);
+    assert!(leg.len() == 1 && leg[0].0 == Zone::Limb && (leg[0].1 - 50.4).abs() < 1e-3, "{leg:?}");
     // A shot event, a gunshot noise heard 100 m away, an impact on the target.
     assert!(head.iter().any(|e| matches!(e, MatchEvent::Shot { soldier: SoldierId(0), .. })));
     assert!(
@@ -183,6 +184,39 @@ fn near_misses_reach_the_soldier_shot_at() {
     let shots = events.iter().filter(|e| matches!(e, MatchEvent::Shot { .. })).count();
     assert!(!near.is_empty() && near.len() <= shots, "{near:?} for {shots} shots");
     assert!(near.iter().all(|d| (0.5..2.5).contains(d)), "{near:?}");
+}
+
+#[test]
+fn a_near_miss_reports_the_closest_approach_at_any_tick_rate() {
+    for hz in [60, 120, 240] {
+        let mut m = quiet(2, MatchConfig { tick_hz: hz, ..mannequins() });
+        let target = rebel(2, 0);
+        m.debug_place(target, Vec3::new(0.0, 0.0, -20.0), 0.0, 0.0);
+        let head = m.soldier(target).unwrap().head();
+        let feet = Vec3::new(0.0, 0.0, 10.0);
+        let eye = feet + Vec3::Y * m.classes()[0].movement.eye_stand;
+        // Aim at a point 0.5 m beside the head, along a line square to it.
+        let (yaw, pitch) = yaw_pitch_of(head + Vec3::X * 0.5 - eye);
+        m.debug_place(SoldierId(0), feet, yaw, pitch);
+        let mut agents = idle(&m);
+        agents.inputs[0] = SoldierInput { fire: true, ..Default::default() };
+        let mut events = Vec::new();
+        events.extend(m.step(&mut agents).iter().cloned());
+        agents.inputs[0] = SoldierInput::default();
+        for _ in 0..hz {
+            events.extend(m.step(&mut agents).iter().cloned());
+        }
+        let near: Vec<f32> = events
+            .iter()
+            .filter_map(|e| match e {
+                MatchEvent::NearMiss { soldier, distance, .. } if *soldier == target => Some(*distance),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(near.len(), 1, "{hz} Hz: {near:?}");
+        // The first shot of a still rifle lands within 0.36 degrees: 0.19 m at 30 m.
+        assert!((near[0] - 0.5).abs() < 0.2, "{hz} Hz: {near:?}");
+    }
 }
 
 #[test]

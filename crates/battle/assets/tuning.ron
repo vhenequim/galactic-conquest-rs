@@ -83,8 +83,9 @@
             hip_base: 0.45,        // ADS still clearly better beyond about 20 m
             ads_base: 0.02,        // aimed first shots go where the sight is
             hip_move: 3.0,         // CS-strong: stop (or counter-strafe) or miss
-            ads_move: 1.2,
+            ads_move: 1.2,         // full at ads_move_speed: the fastest you move aimed
             move_threshold: 0.25,  // no moving penalty below a quarter of run speed
+            ads_move_speed: 0.6,   // = movement.ads_speed_scale
             hip_air: 5.0,
             ads_air: 3.0,
             crouch_scale: 0.75,
@@ -92,8 +93,8 @@
             bloom_max: 1.6,
             ads_bloom_scale: 0.4,
             bloom_recover_delay: 0.12, // shorter than the shot interval: bloom recovers between shots
-            bloom_recover_rate: 3.0,
-            first_shot_time: 0.25, // tap slower than this for first-shot accuracy...
+            bloom_recover_rate: 3.0,   // a pause recovers bloom at this rate (it is not wiped)
+            first_shot_time: 0.25, // tap slower than this for the first-shot base...
             first_shot_scale: 0.8, // ...a small step, the base is small
         ),
         recoil: (
@@ -186,7 +187,7 @@
                 base: 60.0,        // 3 body hits (0.33 s); head x2 = 120, so head plus any hit
                 head: 2.0,
                 torso: 1.0,
-                limb: 0.75,        // 4 limb hits
+                limb: 0.84,        // 50.4: torso + 2 limbs kill (160.8), 4 limbs at any range
                 falloff: (start: 40.0, end: 80.0, min_scale: 0.8), // 4 body hits beyond about 62 m
             ),
             spread: (
@@ -204,9 +205,9 @@
                 close_burst: (6, 10), // shots per burst within 12 m
                 mid_burst: (4, 8),    // 12 to 25 m
                 long_burst: (4, 6),   // beyond 25 m
-                head_chance_bonus: 0.0, // chance of aiming at the head when aimed down sights (on top of the level's)
+                head_chance_bonus: (0.0, 0.0, 0.0, 0.0), // easy, normal, hard, elite: chance of aiming at the head when aimed down sights (on top of the level's)
                 head_range: 30.0,
-                pause_scale: 1.0,     // x the pause between bursts that lets bloom recover
+                pause_scale: (1.0, 1.0, 1.0, 1.0), // per level, x the pause between bursts that lets bloom recover
             ),
         ),
         "all_inf_rifleman": (      // A280, the AK: hard-hitting
@@ -230,12 +231,12 @@
                 horizontal_bias: -0.05,
             ),
             bots: (
-                close_burst: (6, 10),
-                mid_burst: (3, 4),
+                close_burst: (3, 5),  // short bursts up close: its bloom and kick punish sprays
+                mid_burst: (2, 3),
                 long_burst: (1, 2),   // taps
-                head_chance_bonus: 0.5, // when aiming down sights, at any target within head_range
-                head_range: 60.0,
-                pause_scale: 0.8,     // taps follow each other sooner (lab: 55/45 wins over 40 seeds)
+                head_chance_bonus: (0.3, 1.0, 1.0, 1.0), // when aiming down sights, at any target within head_range: the one-tap is its edge
+                head_range: 80.0,
+                pause_scale: (0.8, 0.6, 0.5, 0.3), // shorter pauses at higher levels (see docs/design/s2-bots.md, section 13)
             ),
         ),
     },

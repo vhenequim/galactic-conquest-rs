@@ -312,7 +312,7 @@ pub fn drive_script(
                         }
                         s.mover = MoveState::new(feet, &movement);
                         s.feet_prev = feet;
-                        s.aim = Aim { yaw, pitch, recoil: Vec2::ZERO };
+                        s.aim = Aim { yaw, pitch, recoil: Vec2::ZERO, shake: Vec2::ZERO };
                         out.track.recoil_prev = Vec2::ZERO;
                     }
                 }

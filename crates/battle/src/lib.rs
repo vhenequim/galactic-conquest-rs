@@ -152,6 +152,7 @@ impl Plugin for BattlePlugin {
             .init_resource::<Captures>()
             .init_resource::<HudState>()
             .init_resource::<feedback::Suppression>()
+            .init_resource::<feedback::Flinch>()
             .init_resource::<effects::FxRng>()
             .init_resource::<fpview::ViewmodelMuzzle>()
             .init_resource::<player::GodMode>()
@@ -197,7 +198,7 @@ impl Plugin for BattlePlugin {
                     game::watch_profiles,
                     game::apply_game_commands,
                     player::read_input,
-                    feedback::sway_view,
+                    feedback::shake_view,
                     player::apply_vsync,
                     screens::spawn_input,
                     camera::fly_camera,

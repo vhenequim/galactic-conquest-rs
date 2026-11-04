@@ -190,7 +190,7 @@ mod tests {
     fn the_class_blocks_beat_the_unit_stats() {
         let (e11, a280) = riflemen();
         assert_eq!((e11.soldier.health, a280.soldier.health), (160.0, 160.0));
-        assert_eq!((e11.damage.base, e11.damage.head, e11.damage.limb), (60.0, 2.0, 0.75));
+        assert_eq!((e11.damage.base, e11.damage.head, e11.damage.limb), (60.0, 2.0, 0.84));
         assert_eq!((a280.damage.base, a280.damage.head, a280.damage.limb), (75.0, 2.5, 0.75));
         assert!(e11.damage.falloff.is_some() && a280.damage.falloff.is_none());
         assert_eq!((e11.weapon.spread.bloom_per_shot, e11.weapon.spread.bloom_max), (0.22, 1.6));
@@ -219,13 +219,24 @@ mod tests {
         assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Torso], r), 3);
         // A headshot alone does not kill (120 of 160)...
         assert!(damage(&e11.damage, Zone::Head, r) < a280.soldier.health);
-        // ...the head and any other hit do, a limb included (120 + 45).
+        // ...the head and any other hit do, a limb included (120 + 50.4).
         for z in [Zone::Head, Zone::Torso, Zone::Limb] {
             assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, z], r), 2, "head then {z:?}");
             assert_eq!(hits_to_kill(&e11, &a280, &[z, Zone::Head], r), 2, "{z:?} then head");
         }
-        // Limbs only: 4 (45 each).
-        assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Limb], r), 4);
+        // Limbs only: 4 (50.4 each), at any range.
+        for d in [r, 60.0, 200.0] {
+            assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Limb], d), 4, "{d} m");
+        }
+        // Bots hit limbs about half the time: a torso and two limbs still
+        // kill in three (160.8), so the E-11 keeps the fastest body kill
+        // (the A280's three hits take 0.40 s, any zones).
+        for zones in [[Zone::Torso, Zone::Limb, Zone::Limb], [Zone::Limb, Zone::Limb, Zone::Torso]] {
+            assert_eq!(hits_to_kill(&e11, &a280, &zones, 10.0), 3, "{zones:?}");
+            assert_eq!(hits_to_kill(&e11, &a280, &zones, 40.0), 3, "{zones:?}");
+            // Any falloff at all adds a hit.
+            assert_eq!(hits_to_kill(&e11, &a280, &zones, 45.0), 4, "{zones:?}");
+        }
         // Three body hits at 6 shots/s: 0.33 s from the first.
         let interval = 1.0 / e11.weapon.rounds_per_second;
         assert!((2.0 * interval - 0.333).abs() < 0.01);
@@ -260,8 +271,8 @@ mod tests {
         // Head plus a body hit kills to about 62 m too (at 80 m: 96 + 48 = 144).
         assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Torso], 60.0), 2);
         assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Torso], 80.0), 3);
-        // Head plus a limb stops killing just past 40 m.
-        assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 40.0), 2);
-        assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 50.0), 3);
+        // Head plus a limb (170.4) stops killing at about 52 m.
+        assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 50.0), 2);
+        assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 55.0), 3);
     }
 }

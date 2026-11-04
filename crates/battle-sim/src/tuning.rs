@@ -197,10 +197,15 @@ pub struct SpreadTuning {
     /// Added at run speed: nothing up to `move_threshold` of run speed,
     /// then linear to the full value at run speed (and on to 1.5x faster).
     pub hip_move: f32,
+    /// Added while aimed, full at `ads_move_speed` of run speed.
     pub ads_move: f32,
     /// Fraction of run speed below which moving costs no accuracy (stop,
     /// or counter-strafe, and shoot).
     pub move_threshold: f32,
+    /// Fraction of run speed where the aimed penalty is full: the fastest
+    /// a soldier moves aimed (`MoveTuning::ads_speed_scale`), so stop or
+    /// miss holds with the sights up too.
+    pub ads_move_speed: f32,
     /// Added while airborne.
     pub hip_air: f32,
     pub ads_air: f32,
@@ -229,6 +234,7 @@ impl Default for SpreadTuning {
             hip_move: 3.0,
             ads_move: 1.2,
             move_threshold: 0.25,
+            ads_move_speed: 0.6,
             hip_air: 5.0,
             ads_air: 3.0,
             crouch_scale: 0.75,
@@ -484,7 +490,7 @@ pub fn default_classes() -> BTreeMap<String, ClassTuning> {
             base: Some(60.0),
             head: Some(2.0),
             torso: Some(1.0),
-            limb: Some(0.75),
+            limb: Some(0.84),
             falloff: Some(Some(Falloff { start: 40.0, end: 80.0, min_scale: 0.8 })),
         },
         spread: SpreadPatch { bloom_per_shot: Some(0.22), bloom_max: Some(1.6), ..Default::default() },
@@ -517,12 +523,12 @@ pub fn default_classes() -> BTreeMap<String, ClassTuning> {
             ..Default::default()
         },
         bots: BotRifleTuning {
-            close_burst: [6, 10],
-            mid_burst: [3, 4],
+            close_burst: [3, 5],
+            mid_burst: [2, 3],
             long_burst: [1, 2],
-            head_chance_bonus: 0.5,
-            head_range: 60.0,
-            pause_scale: 0.8,
+            head_chance_bonus: [0.3, 1.0, 1.0, 1.0],
+            head_range: 80.0,
+            pause_scale: [0.8, 0.6, 0.5, 0.3],
         },
     };
     BTreeMap::from([("imp_inf_rifleman".to_string(), e11), ("all_inf_rifleman".to_string(), a280)])
@@ -560,7 +566,8 @@ macro_rules! patch {
 patch! {
     /// Spread values a class sets over the shared [`SpreadTuning`].
     SpreadPatch for SpreadTuning {
-        hip_base: f32, ads_base: f32, hip_move: f32, ads_move: f32, move_threshold: f32, hip_air: f32,
+        hip_base: f32, ads_base: f32, hip_move: f32, ads_move: f32, move_threshold: f32, ads_move_speed: f32,
+        hip_air: f32,
         ads_air: f32, crouch_scale: f32, bloom_per_shot: f32, bloom_max: f32, ads_bloom_scale: f32,
         bloom_recover_delay: f32, bloom_recover_rate: f32, first_shot_time: f32, first_shot_scale: f32,
     }
@@ -596,14 +603,15 @@ pub struct BotRifleTuning {
     pub long_burst: [u32; 2],
     /// Chance per engagement of aiming at the head when the bot aims down
     /// sights, at any target (on top of its level's `head_chance` at slow
-    /// targets; a hip spray at a head mostly misses).
-    pub head_chance_bonus: f32,
+    /// targets; a hip spray at a head mostly misses), per level: easy,
+    /// normal, hard, elite. The A280's grows with skill: its one-shot
+    /// headshot is the Rebels' edge, and easy bots stay forgiving.
+    pub head_chance_bonus: [f32; 4],
     /// Bots aim at the head only within this range, metres.
     pub head_range: f32,
-    /// Scales the pause between bursts that waits for bloom to recover
-    /// (the A280's taps follow each other sooner: with the E-11's pauses
-    /// its bots fired a fifth fewer shots and lost three matches in four).
-    pub pause_scale: f32,
+    /// Scales the pause between bursts that waits for bloom to recover,
+    /// per level (easy, normal, hard, elite).
+    pub pause_scale: [f32; 4],
 }
 
 impl Default for BotRifleTuning {
@@ -613,9 +621,9 @@ impl Default for BotRifleTuning {
             close_burst: [6, 10],
             mid_burst: [4, 8],
             long_burst: [4, 6],
-            head_chance_bonus: 0.0,
+            head_chance_bonus: [0.0; 4],
             head_range: 30.0,
-            pause_scale: 1.0,
+            pause_scale: [1.0; 4],
         }
     }
 }

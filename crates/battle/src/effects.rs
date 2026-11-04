@@ -182,10 +182,18 @@ pub fn spawn_impacts(
     assets: Res<EffectAssets>,
     mut rng: ResMut<FxRng>,
     decals: Query<(Entity, &Decal)>,
+    camera: Query<&Transform, With<crate::camera::WorldCamera>>,
     mut order: Local<u64>,
 ) {
     let mut new_decals = 0usize;
+    let eye = camera.single().ok().map(|t| t.translation);
     for imp in impacts.read() {
+        // Hits on the soldier the camera looks through (or anything at the
+        // eye) would spray sparks into the lens; the flinch, damage arc
+        // and vignette already say it.
+        if eye.is_some_and(|e| e.distance(imp.point) < 1.0) {
+            continue;
+        }
         let n = imp.normal.try_normalize().unwrap_or(Vec3::Y);
         let material = if imp.on_target { assets.hit_spark.clone() } else { assets.spark.clone() };
         let count = if imp.on_target { 6 } else { 9 };

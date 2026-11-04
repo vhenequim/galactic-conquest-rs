@@ -1,8 +1,9 @@
 //! Readable tables of a run's reports (`battle-lab summary`): who wins,
 //! how long matches last, how fast soldiers die, and per team the accuracy
-//! by range, the headshot share, the time from the first hit to death and
-//! how often its bots stood still when they fired. Markdown, so a run can
-//! be pasted into notes as it is.
+//! by range, the headshot share, the time from the first hit to death, the
+//! share of kills by a single bolt, the reaction time and how often its bots
+//! stood still when they fired. Markdown, so a run can be pasted into notes
+//! as it is.
 
 use battle_sim::classes::ClassSpec;
 use battle_sim::gunplay::{CASES, REACT_SECONDS, TORSO_RADIUS, bench};
@@ -28,10 +29,12 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
     let kills: u32 = reports.iter().map(|r| r.metrics.teams.iter().map(|t| t.kills).sum::<u32>()).sum();
     let audit: Vec<usize> = reports.iter().map(|r| r.metrics.omniscience_shots.len()).collect();
     let notes: u32 = reports.iter().map(|r| r.metrics.omniscience_notes).sum();
+    let captures: u32 = reports.iter().map(|r| r.metrics.captures).sum();
     let side = |slot: usize| reports[0].teams.get(slot).map_or(format!("team {}", slot + 1), |t| t.side.clone());
     out.push_str(&format!(
         "{} matches; wins {} {:.0}%, {} {:.0}%, other {:.0}%; median match {:.1} min (mean {:.1}); \
-         {:.1} kills per minute; omniscience audit {:.1} shots per match (most {}), notes {}\n\n",
+         {:.1} kills per minute; captures {:.1} per match ({:.2} per minute); omniscience audit {:.1} shots \
+         per match (most {}), notes {}\n\n",
         reports.len(),
         side(0),
         100.0 * wins(1) as f32 / n,
@@ -41,6 +44,8 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
         median(&durations).unwrap_or(0.0),
         minutes / n,
         kills as f32 / minutes.max(1e-3),
+        captures as f32 / n,
+        captures as f32 / minutes.max(1e-3),
         audit.iter().sum::<usize>() as f32 / n,
         audit.iter().max().copied().unwrap_or(0),
         notes,
@@ -49,12 +54,12 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
     for b in BAND_NAMES {
         out.push_str(&format!(" acc {b} m |"));
     }
-    out.push_str(" headshots | first hit to death (median) | stopped |");
+    out.push_str(" headshots | first hit to death (median) | one-bolt kills | reaction (median) | stopped |");
     for b in BAND_NAMES {
         out.push_str(&format!(" stopped {b} m |"));
     }
     out.push('\n');
-    out.push_str(&"|---".repeat(5 + 2 * BAND_NAMES.len() + 3));
+    out.push_str(&"|---".repeat(5 + 2 * BAND_NAMES.len() + 5));
     out.push_str("|\n");
     for slot in 0..2 {
         let teams = reports.iter().map(|r| &r.metrics.teams[slot]);
@@ -63,6 +68,9 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
         let (k, d) = (sum(&|t| t.kills), sum(&|t| t.deaths));
         let ratio = |a: u32, b: u32| (b > 0).then(|| a as f32 / b as f32);
         let ttk: Vec<f32> = teams.clone().flat_map(|t| t.time_to_kill.iter().copied()).collect();
+        // Kills whose first hit (since full health) was the killing one.
+        let one_bolt = ttk.iter().filter(|&&s| s <= 1e-4).count();
+        let reactions: Vec<f32> = teams.clone().flat_map(|t| t.reactions.iter().copied()).collect();
         out.push_str(&format!(
             "| {} | {} | {:.1} | {:.2} | {} |",
             side(slot),
@@ -76,9 +84,11 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
             out.push_str(&format!(" {} |", pct(ratio(h, s))));
         }
         out.push_str(&format!(
-            " {} | {} | {} |",
+            " {} | {} | {} | {} | {} |",
             pct(ratio(heads, hits)),
             median(&ttk).map_or("-".into(), |m| format!("{m:.2} s")),
+            pct((!ttk.is_empty()).then(|| one_bolt as f32 / ttk.len() as f32)),
+            median(&reactions).map_or("-".into(), |m| format!("{m:.2} s")),
             pct(ratio(sum(&|t| t.stopped_shots), shots)),
         ));
         for b in 0..BAND_NAMES.len() {
@@ -149,7 +159,11 @@ mod tests {
         r.metrics.teams[0].shots = 200;
         r.metrics.teams[0].hits = 40;
         r.metrics.teams[0].stopped_shots = 100;
+        r.metrics.teams[0].time_to_kill = vec![0.0, 0.5, 1.0, 0.0];
+        r.metrics.captures = 3;
         let s = summary("normal", &[r]);
+        assert!(s.contains("| 50.0% | - | 50.0% |"), "half the kills by one bolt: {s}");
+        assert!(s.contains("captures 3.0 per match (0.60 per minute)"), "{s}");
         assert!(s.contains("wins imp 0%, all 100%"), "{s}");
         assert!(s.contains("median match 5.0 min") && s.contains("10.0 kills per minute"), "{s}");
         assert!(s.contains("| imp | normal | 50.0 |") && s.contains("| 20.0% |") && s.contains("| 50.0% |"), "{s}");

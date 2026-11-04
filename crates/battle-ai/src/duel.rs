@@ -268,7 +268,8 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
         let mut gun = WeaponState::new(&class.weapon, rng.next_u64());
         if !match_bolts {
             let s = m.soldier(bot).expect("bot");
-            agents.shadow = Some(Aim { yaw: s.aim.view_yaw(), pitch: s.aim.view_pitch(), recoil: Vec2::ZERO });
+            agents.shadow =
+                Some(Aim { yaw: s.aim.view_yaw(), pitch: s.aim.view_pitch(), recoil: Vec2::ZERO, shake: Vec2::ZERO });
             agents.kicks.clear();
             agents.since_shot = f32::INFINITY;
             brains.guns = vec![(bot, gun.clone())];

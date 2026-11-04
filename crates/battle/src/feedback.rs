@@ -1,15 +1,18 @@
 //! Being shot at: suppression from bolts passing close to the player's
-//! head. It darkens the screen's edges (the HUD), muffles other sounds
-//! (the audio) and sways the view a little. The sway is real view
-//! movement, fed into the match as look input like the mouse, so the
-//! crosshair always shows where bolts go: suppression adds no hidden
-//! spread. The view flinch when hit is the camera's ([`crate::camera`]).
+//! head, and the flinch when hit. Suppression darkens the screen's edges
+//! (the HUD), muffles other sounds (the audio) and sways the view a
+//! little; a hit jolts the view (a spring back within 0.15 s). Both are
+//! real view movement: the match's [`battle_sim::weapon::Aim::shake`],
+//! set whole every frame, which bolts follow like the crosshair and which
+//! never spends recoil, so the view comes back exactly where the player
+//! aimed. Neither adds hidden spread.
 
 use battle_sim::events::MatchEvent;
 use bevy::prelude::*;
 
+use crate::camera::Spring;
 use crate::game::{MatchRes, SimEvent};
-use crate::player::controlled;
+use crate::player::{Feel, controlled};
 use crate::tuning::FeedbackTuning;
 use crate::{TuningRes, camera::CameraView};
 
@@ -21,8 +24,6 @@ pub struct Suppression {
     pub since: f32,
     /// Sway phase, cycles.
     pub phase: f32,
-    /// The sway already applied to the view, degrees.
-    pub applied: Vec2,
 }
 
 impl Suppression {
@@ -58,12 +59,44 @@ impl Suppression {
     }
 }
 
-/// Fades the suppression and moves the human's view by the change in sway
-/// (once the human is dead or not looked through, the sway resets).
-pub fn sway_view(
+/// The view's flinch when hit, degrees.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct Flinch {
+    pub up: Spring,
+    pub side: Spring,
+    /// Hits flinched so far (alternates the sideways jolt).
+    pub count: u32,
+}
+
+impl Flinch {
+    /// A hit: up, and a little to alternating sides.
+    pub fn hit(&mut self, t: &FeedbackTuning) {
+        self.up.kick(t.flinch_deg, t.flinch_return);
+        let side = if self.count.is_multiple_of(2) { 0.5 } else { -0.5 };
+        self.side.kick(t.flinch_deg * side, t.flinch_return);
+        self.count = self.count.wrapping_add(1);
+    }
+
+    pub fn step(&mut self, dt: f32, t: &FeedbackTuning) {
+        self.up.step(t.flinch_return, dt);
+        self.side.step(t.flinch_return, dt);
+    }
+
+    /// The jolt now, degrees (x right, y up).
+    pub fn offset(&self) -> Vec2 {
+        Vec2::new(self.side.x, self.up.x)
+    }
+}
+
+/// Steps the suppression and the flinch, and sets the human's view jolt
+/// to their sum (zero once the human is dead or not looked through).
+#[allow(clippy::too_many_arguments)]
+pub fn shake_view(
     time: Res<Time>,
     tuning: Res<TuningRes>,
+    feel: Res<Feel>,
     mut sup: ResMut<Suppression>,
+    mut flinch: ResMut<Flinch>,
     mut game: ResMut<MatchRes>,
     view: Res<CameraView>,
     mut events: MessageReader<SimEvent>,
@@ -77,17 +110,22 @@ pub fn sway_view(
             sup.near_miss(*distance, t);
         }
     }
-    sup.step(time.delta_secs().min(0.1), t);
+    // The camera takes `feel` later this frame.
+    for _ in 0..feel.hits {
+        flinch.hit(t);
+    }
+    let dt = time.delta_secs().min(0.1);
+    sup.step(dt, t);
+    flinch.step(dt, t);
     let Some(me) = controlled(&game.0, &view) else {
         *sup = Suppression::default();
+        *flinch = Flinch::default();
+        if let Some(me) = human {
+            game.0.set_shake(me, Vec2::ZERO);
+        }
         return;
     };
-    let want = sup.sway(t);
-    let delta = want - sup.applied;
-    if delta.length() > 1e-5 {
-        game.0.look(me, delta);
-        sup.applied = want;
-    }
+    game.0.set_shake(me, sup.sway(t) + flinch.offset());
 }
 
 #[cfg(test)]
@@ -130,5 +168,27 @@ mod tests {
         }
         assert!(most <= t.suppression_sway_deg * 1.2 && most > t.suppression_sway_deg * 0.5, "{most}");
         assert!((s.muffle(&t) - (1.0 - t.suppression_muffle)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hit_moves_the_aim_and_it_comes_back() {
+        use battle_sim::weapon::Aim;
+        let t = FeedbackTuning::default();
+        let mut f = Flinch::default();
+        let mut aim = Aim { yaw: 10.0, pitch: 1.0, ..Default::default() };
+        f.hit(&t);
+        let mut peak = 0.0f32;
+        let mut time = 0.0;
+        while time < 0.15 {
+            f.step(1.0 / 240.0, &t);
+            time += 1.0 / 240.0;
+            aim.shake = f.offset();
+            peak = peak.max(aim.view_pitch() - 1.0);
+        }
+        // The real aim (where bolts go) jolts by the tuned amount...
+        assert!(peak > 0.5 && peak <= t.flinch_deg * 1.01, "{peak}");
+        // ...and is nearly back after 0.15 s.
+        assert!(f.offset().length() < 0.05 * t.flinch_deg, "{:?}", f.offset());
+        assert_eq!(aim.yaw, 10.0);
     }
 }
