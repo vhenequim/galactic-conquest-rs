@@ -66,7 +66,8 @@ pub struct BotProfile {
     pub ads_min_range: f32,
     /// ...with this probability per engagement.
     pub ads_chance: f32,
-    /// Chance per engagement (under 30 m, slow target) of aiming at the head.
+    /// Chance per engagement (within the rifle's `head_range`, slow target)
+    /// of aiming at the head; the rifle's `head_chance_bonus` adds to it.
     pub head_chance: f32,
     /// Does not open fire beyond this, metres.
     pub max_engage_range: f32,
@@ -89,8 +90,15 @@ pub struct BotProfile {
     pub retreat_health: f32,
     /// Chance of crouching in a static fight beyond 20 m out of cover.
     pub crouch_chance: f32,
-    /// Chance per fight of stopping to shoot beyond 12 m (strafing between bursts).
+    /// Chance per fight of stopping before each burst, at any range
+    /// (strafing between bursts): the moving penalty starts at a quarter
+    /// of run speed, so a bot that does not stop mostly misses.
     pub counter_strafe: f32,
+    /// Stops by tapping the opposite key (about 0.05 s from a strafe)
+    /// instead of letting go (about 0.15 s).
+    pub counter_tap: bool,
+    /// Longest wait for the stop before firing anyway, seconds.
+    pub stop_wait: f32,
     /// May jump when hurt at close range.
     pub combat_jump: bool,
 }
@@ -136,7 +144,9 @@ impl BotProfile {
             flank_chance: pick([0.0, 0.5, 1.0, 1.0]),
             retreat_health: pick([0.2, 0.35, 0.4, 0.45]),
             crouch_chance: pick([0.1, 0.3, 0.6, 0.6]),
-            counter_strafe: pick([0.3, 0.6, 0.85, 1.0]),
+            counter_strafe: pick([0.55, 0.8, 0.95, 1.0]),
+            counter_tap: d >= Difficulty::Hard,
+            stop_wait: pick([0.08, 0.2, 0.3, 0.4]),
             combat_jump: d == Difficulty::Elite,
         }
     }

@@ -92,8 +92,9 @@ fn arena_bots_spawn_move_to_posts_and_capture_presence() {
         "spawns {spawns}, presence ticks {presence:?}, closest {closest:?}, stuck events {stuck}, spotted {spotted}"
     );
     assert!(spawns >= 16, "everyone spawned: {spawns}");
-    // The posts are 48 m apart: both teams got past the middle.
-    assert!(closest.iter().all(|&d| d < 20.0), "both teams pushed toward the enemy's post: {closest:?} m");
+    // The posts are 48 m apart: both teams got past the middle (with
+    // 160 HP riflemen the pushes stall nearer it than they did).
+    assert!(closest.iter().all(|&d| d < 24.0), "both teams pushed toward the enemy's post: {closest:?} m");
     let orders = brains.squad_orders(TeamId::ONE);
     assert!(orders.iter().any(|(_, o)| *o == SquadOrder::Attack(PostId(1))), "{orders:?}");
     // Someone of team 1 is inside cp2's region at the end or got there.

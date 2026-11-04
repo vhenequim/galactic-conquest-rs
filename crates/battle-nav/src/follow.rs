@@ -155,6 +155,9 @@ pub struct Follower {
     side_sign: f32,
     jump_until: f32,
     yield_until: f32,
+    /// The soldier stands still on purpose until then (a bot stopping to
+    /// shoot): no stuck time, and the progress window starts afresh.
+    hold_until: f32,
     yield_ready: f32,
     penalties: Vec<(Vec3, f32)>,
     recover: Option<Vec3>,
@@ -183,6 +186,7 @@ impl Follower {
             side_sign: 1.0,
             jump_until: 0.0,
             yield_until: 0.0,
+            hold_until: 0.0,
             yield_ready: 0.0,
             penalties: Vec::new(),
             recover: None,
@@ -231,6 +235,12 @@ impl Follower {
     /// Plans made by the follower itself (off the path, stage 2).
     pub fn replans(&self) -> u32 {
         self.replans
+    }
+
+    /// The caller stops the soldier on purpose for `seconds` (to shoot):
+    /// standing still then is not being stuck.
+    pub fn hold(&mut self, seconds: f32) {
+        self.hold_until = self.hold_until.max(self.clock + seconds.max(0.0));
     }
 
     /// Clears the stuck clock (after the caller warped the soldier).
@@ -449,6 +459,9 @@ impl Follower {
 
         // Stuck tracking.
         let yielding = self.clock < self.yield_until;
+        if self.clock < self.hold_until {
+            self.samples.clear();
+        }
         let progress = self.progress_at(t);
         if self.samples.last().is_none_or(|&(at, _)| self.clock - at >= 0.1) {
             self.samples.push((self.clock, progress));

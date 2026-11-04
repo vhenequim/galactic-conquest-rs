@@ -209,8 +209,6 @@ struct FightMove {
     reverse_at: f32,
     crouch: bool,
     next_jump: f32,
-    /// Stops strafing while firing in this fight.
-    counter: bool,
 }
 
 /// Trigger and burst state.
@@ -223,6 +221,10 @@ struct Trigger {
     pause_until: f32,
     ads: bool,
     head: bool,
+    /// Stops (counter-strafes) before firing in this fight.
+    stop: bool,
+    /// Since when the bot has been stopping to fire.
+    stop_since: Option<f32>,
 }
 
 /// Stuck detection from progress, alongside the follower's own.
@@ -289,6 +291,9 @@ pub struct Bot {
     last_desired: Vec2,
     /// Seconds of fighting without a result, decaying out of fights.
     fight_time: f32,
+    /// The fight layer stops the body to shoot until then (the stuck
+    /// watch does not count it).
+    halt_until: f32,
     exposure: ExposureCache,
     /// The tracked aim point's angular velocity: target, rate, last angles.
     track_rate: Option<(SoldierId, Vec2, Vec2)>,
@@ -360,6 +365,7 @@ impl Bot {
             cover_roll: None,
             last_desired: Vec2::ZERO,
             fight_time: 0.0,
+            halt_until: 0.0,
             exposure: ExposureCache::default(),
             track_rate: None,
             failed_path: None,
@@ -1478,6 +1484,11 @@ impl Bot {
     /// Progress along the path under 30% of the commanded speed over about
     /// a second raises stuck stages at 0.75, 2, 5 and 12 s.
     fn watch_progress(&mut self, me: &Soldier, now: f32, dt: f32, body: &Body) -> u8 {
+        if now < self.halt_until + 0.25 {
+            // Stopped to shoot: not stuck; measure afresh afterwards.
+            self.stuck.samples.clear();
+            return 0;
+        }
         if body.dir.length() < 0.1 || !me.mover.grounded && me.mover.air_time < 1.0 {
             return 0;
         }
@@ -1540,10 +1551,18 @@ impl Bot {
                 let d = seen_pos.distance(eye);
                 if self.trigger.for_target != Some(t) {
                     let slow = flat(c.vel).length() < 2.0;
+                    // The level aims at slow targets' heads; a rifle made for
+                    // headshots (the A280) at any target when aiming down
+                    // sights (a hip spray at a head mostly misses).
+                    let rifle = &class.bots;
+                    let ads = d > p.ads_min_range && self.rng.chance(p.ads_chance);
+                    let level_head = slow && self.rng.chance(p.head_chance);
+                    let rifle_head = ads && self.rng.chance(rifle.head_chance_bonus);
                     self.trigger = Trigger {
                         for_target: Some(t),
-                        ads: d > p.ads_min_range && self.rng.chance(p.ads_chance),
-                        head: d < 30.0 && slow && self.rng.chance(p.head_chance),
+                        ads,
+                        head: d < rifle.head_range && (level_head || rifle_head),
+                        stop: self.rng.chance(p.counter_strafe),
                         ..Default::default()
                     };
                 }
@@ -1641,12 +1660,19 @@ impl Bot {
             body.ads |= wants_ads;
             // Fires once the sights are half up.
             let ads_ready = !wants_ads || gun.ads >= 0.5;
+            let speed_frac = flat(me.mover.velocity).length() / class.movement.run_speed.max(0.1);
             let winput = WeaponInput {
-                speed_frac: flat(me.mover.velocity).length() / class.movement.run_speed.max(0.1),
+                speed_frac,
                 airborne: !me.mover.grounded,
                 crouched: me.mover.crouched,
                 ..Default::default()
             };
+            // Stop to shoot (the moving penalty starts at a quarter of run
+            // speed): hold the trigger until slowed, or until patience runs out.
+            let steady = !self.trigger.stop
+                || speed_frac <= class.weapon.spread.move_threshold
+                || self.trigger.stop_since.is_some_and(|t0| now - t0 >= p.stop_wait);
+            let mut wants = false;
             if self.trigger.in_burst {
                 let spread = gun.spread(&winput, &class.weapon);
                 let early = self.difficulty == Difficulty::Elite && spread > 1.5 * r_torso && gun.since_shot < 0.3;
@@ -1655,10 +1681,13 @@ impl Bot {
                 if self.trigger.burst_left == 0 || early || lost || gun.clip == 0 || blocked() {
                     self.trigger.in_burst = false;
                     let s = &class.weapon.spread;
-                    self.trigger.pause_until =
-                        now + s.bloom_recover_delay + p.burst_discipline * gun.bloom / s.bloom_recover_rate.max(0.1);
+                    let pause = (s.bloom_recover_delay
+                        + p.burst_discipline * gun.bloom / s.bloom_recover_rate.max(0.1))
+                        * class.bots.pause_scale;
+                    self.trigger.pause_until = now + pause;
                 } else {
-                    fire = true;
+                    wants = true;
+                    fire = steady;
                 }
             } else if seen
                 && in_range
@@ -1668,23 +1697,38 @@ impl Bot {
                 && gun.clip > 0
                 && line_of_fire(ctx.view.world(), eye, eye + me.view_dir() * d)
             {
-                let n = match d {
-                    d if d < 12.0 => 8 + self.rng.below(9),
-                    d if d < 30.0 => 4 + self.rng.below(5),
-                    d if d < 60.0 => 2 + self.rng.below(4),
-                    _ => 1 + self.rng.below(3),
-                };
-                self.trigger.burst_left = n as u32;
-                self.trigger.in_burst = true;
-                self.trigger.burst_started = now;
-                fire = true;
+                wants = true;
+                if steady {
+                    // Burst lengths by range are the rifle's: the E-11
+                    // bursts, the A280 taps at range.
+                    let rifle = &class.bots;
+                    let [lo, hi] = match d {
+                        d if d < 12.0 => rifle.close_burst,
+                        d if d < 25.0 => rifle.mid_burst,
+                        _ => rifle.long_burst,
+                    };
+                    let n = lo + self.rng.below((hi.max(lo) - lo + 1) as usize) as u32;
+                    self.trigger.burst_left = n.max(1);
+                    self.trigger.in_burst = true;
+                    self.trigger.burst_started = now;
+                    fire = true;
+                }
+            }
+            if wants && self.trigger.stop {
+                self.trigger.stop_since.get_or_insert(now);
+                self.halt_until = now + 0.1;
+            } else {
+                self.trigger.stop_since = None;
             }
             if fire && self.blocked_by_friend(ctx, me, eye, point) {
                 fire = false;
                 self.trigger.in_burst = false;
             }
             if body.fight_moves || ctx.mode == Mode::Duel {
-                self.fight_moves(ctx, me, t, d, fire, now, &mut body);
+                self.fight_moves(ctx, me, t, d, now, &mut body);
+            }
+            if now < self.halt_until && ctx.mode != Mode::Duel {
+                self.stop_body(me, class, p, &mut body);
             }
         }
 
@@ -1751,18 +1795,23 @@ impl Bot {
         rate
     }
 
-    /// Strafing, crouching and jumping in a fight.
-    #[allow(clippy::too_many_arguments)]
-    fn fight_moves(
-        &mut self,
-        ctx: &Ctx<'_, '_>,
-        me: &Soldier,
-        t: SoldierId,
-        d: f32,
-        firing: bool,
-        now: f32,
-        body: &mut Body,
-    ) {
+    /// Stops the body to shoot: lets go of the keys, or taps the opposite
+    /// key while still moving fast (`counter_tap`, a counter-strafe), and
+    /// tells the path follower it is not stuck.
+    fn stop_body(&mut self, me: &Soldier, class: &ClassSpec, p: &BotProfile, body: &mut Body) {
+        let v = flat(me.mover.velocity);
+        let slow = 0.5 * class.weapon.spread.move_threshold * class.movement.run_speed;
+        body.dir = if p.counter_tap && v.length() > slow { -v.normalize() } else { Vec3::ZERO };
+        body.speed = Some(SpeedMode::Run);
+        body.jump = false;
+        if let Action::Goto { follower, .. } = &mut self.action {
+            follower.hold(0.3);
+        }
+    }
+
+    /// Strafing, crouching and jumping in a fight (the trigger stops the
+    /// body for its bursts, see [`Bot::stop_body`]).
+    fn fight_moves(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, t: SoldierId, d: f32, now: f32, body: &mut Body) {
         let p = ctx.profile;
         if ctx.mode == Mode::Duel {
             return;
@@ -1776,15 +1825,10 @@ impl Bot {
                 reverse_at: now + self.rng.range(0.4, 1.2),
                 crouch: d > 20.0 && !in_cover && self.rng.chance(p.crouch_chance),
                 next_jump: now + self.rng.range(0.5, 1.5),
-                counter: self.rng.chance(p.counter_strafe),
             };
         }
         if self.fight.crouch && d > 20.0 {
             body.crouch = true;
-            return;
-        }
-        // Stops to shoot beyond close range (strafes between bursts).
-        if self.fight.counter && firing && d > 12.0 {
             return;
         }
         if now >= self.fight.reverse_at {
