@@ -219,8 +219,8 @@ impl BotProfile {
             danger_at: [0.40, 0.25],
             pinned_at: 1.0,
             pinned_time: [3.0, 6.0],
-            hold_alert: [1.5, 4.0],
-            hold_danger: [2.0, 5.0],
+            hold_alert: [1.0, 2.5],
+            hold_danger: [1.5, 3.5],
             hold_pinned: [3.0, 6.0],
         }
     }

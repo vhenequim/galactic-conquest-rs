@@ -53,7 +53,7 @@ const LINE_OF_FIRE: f32 = 0.85;
 /// near miss or a shot of its own, seconds...
 const COVER_CALM: f32 = 2.5;
 /// ...and after this long in any case once the fight paused for a second.
-const COVER_MAX: f32 = 10.0;
+const COVER_MAX: f32 = 7.0;
 /// A contact reaction lasts at most this long, seconds.
 const REACT_MAX: f32 = 4.0;
 /// A new reaction within this of the last needs a new direction, seconds...
@@ -1111,9 +1111,10 @@ impl Bot {
             let stand = if now < self.stand_until { 0.3 } else { 0.0 };
             options.push((Goal::Engage(t), (0.35 + 0.35 * close + fire + orders + stand - long) * range));
         }
-        // Once in cover, it stays for its hold time and while the fight from
-        // it goes on (the cover goal's one exit rule, `COVER_CALM`).
-        if held_cover && (now < self.hold_until || now - self.last_fight < COVER_CALM) {
+        // Once in cover, it stays for its hold time; after that only the
+        // usual reasons keep it there (shot at, in danger, ordered), so a
+        // bot that is no longer shot at goes back to the objective (the pace).
+        if held_cover && now < self.hold_until {
             options.push((Goal::TakeCover, 0.85));
         }
         if let Some(a) = self.ally_alert.filter(|a| now < a.until)
