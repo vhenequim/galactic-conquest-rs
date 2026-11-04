@@ -473,6 +473,15 @@ impl Match {
             let class = &classes[s.class];
             if s.is_bot() {
                 s.aim.look(input.look);
+                if let Some(to) = input.warp {
+                    let body = Body { radius: class.movement.radius, height: class.movement.stand_height };
+                    if world.fits(body, to + Vec3::Y * 0.05) {
+                        s.input = *input;
+                        s.mover = MoveState::new(to, &class.movement);
+                        s.feet_prev = to;
+                        return MoveEvents::default();
+                    }
+                }
             }
             s.input = *input;
             let sprint =

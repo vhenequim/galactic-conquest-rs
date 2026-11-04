@@ -251,7 +251,9 @@ right`, `look right up [seconds]`, `lookat yaw pitch`,
 `fire|ads|sprint|crouch|walk|jump on|off`, `press jump|crouch|reload`,
 `shot FILE`, `debug on|off`, `god on|off` (no lasting damage),
 `slowmo FRACTION` (simulated time per frame, for screenshots of fast
-bolts), `spawn POST` (a name like `cp1` or the spawn screen's number),
+bolts; up to 8 fast-forwards), `aim SOLDIER|nearest|off` (keep the view on
+a soldier's chest, or on the nearest enemy in clear sight: a script aid,
+spread and kick still apply), `spawn POST` (a name like `cp1` or the spawn screen's number),
 `post POST imp|all|none CHARGE`, `difficulty imp|all LEVEL`,
 `bots on|off`, `follow SOLDIER|me|none` (look through a soldier, by name
 like `ALL-03` or id), `select SOLDIER` and `aidebug on|off` (the F4 view),
@@ -263,15 +265,43 @@ positions are scene space (metres, yaw 0 looks along -Z).
 
 ```bash
 cargo run --release -p battle -- --screenshot out/battle/spawn.png
+cargo run --release -p battle -- --spectate --seed 3 --script crates/battle/scripts/s2_spectate.txt --mute
+cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/s2_player.txt --mute
 cargo run --release -p battle -- --script crates/battle/scripts/conquest.txt --mute
 cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
 cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
 ```
 
+`s2_spectate.txt` and `s2_player.txt` (screenshots in `out/s2/`) show real
+play: bots in the streets, a firefight, cover, a capture, the end of the
+match, and you shooting rebels. A spectated seed plays exactly the match
+`battle-lab` plays for that seed, so `battle-lab trace --seed 3` (kills,
+captures and the bots in cover, with times and positions) is how to find
+moments to film.
+
 The headless match simulator, `battle-lab`, plays the same matches without
-rendering, many times faster than real time, to measure the bots over many
-seeds (`docs/design/s2-bots.md`, "Headless lab").
+rendering, every soldier a bot, deterministic for a seed, to measure the
+bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). A full
+28 v 28 match on Mos Eisley runs 6 to 7 times faster than real time on one
+core (several matches at once with `--jobs`).
+
+```bash
+cargo run --release -p battle-lab -- run --seeds 1..21 --jobs 7          # 20 matches, normal
+cargo run --release -p battle-lab -- run --seeds 1..6 --difficulty imp=hard,all=easy
+cargo run --release -p battle-lab -- run --arena --seeds 1..6 --tickets 50
+cargo run --release -p battle-lab -- trace --seed 3 --minutes 4           # what happens when
+cargo run --release -p battle-lab -- duel --difficulty hard --target strafe
+cargo run --release -p battle-lab -- walk --walkers 56 --minutes 10      # navigation soak
+cargo run --release -p battle-lab -- nav-image --out out/nav/tat2.png
+cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2g_con.ron
+```
+
+`run` prints one line per match (winner, reason, duration, tickets, kills,
+accuracy, captures, stuck events, the omniscience audit, cost per tick) and
+writes `out/lab/run.json` with everything (ticket curves, the post timeline,
+accuracy by range band, reaction times, first contact, stuck and
+path-failure positions) plus CSV files beside it.
 
 ## Using gctool
 

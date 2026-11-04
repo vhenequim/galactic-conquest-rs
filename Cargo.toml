@@ -29,3 +29,4 @@ soldier = { path = "crates/soldier" }
 battle-sim = { path = "crates/battle-sim" }
 battle-nav = { path = "crates/battle-nav" }
 battle-ai = { path = "crates/battle-ai" }
+battle-lab = { path = "crates/battle-lab" }

@@ -59,6 +59,7 @@ impl PlayerIntent {
             fire: self.fire,
             ads: self.ads,
             reload_pressed: std::mem::take(&mut self.reload_pressed),
+            ..Default::default()
         }
     }
 }
@@ -111,6 +112,8 @@ pub struct ScriptState {
     pub runner: ScriptRunner,
     pub clock: f32,
     pub quit: bool,
+    /// The soldier (or `nearest`) the human's view is kept on.
+    pub aim: Option<String>,
 }
 
 /// Screenshots asked for and not yet taken.
@@ -406,11 +409,39 @@ pub fn drive_script(
                 let winner = winner.as_deref().and_then(|w| find_team(m.setup(), w));
                 out.forced.0 = Some(Outcome { winner, reason, at: m.time() });
             }
+            Action::Aim(who) => state.aim = who,
             Action::Quit => state.quit = true,
         }
     }
     if turn != Vec2::ZERO {
         look(m, me, &mut out.view, &mut feel, turn);
+    }
+    if let (Some(who), Some(me)) = (state.aim.clone(), me) {
+        aim_at(m, me, &who);
+    }
+}
+
+/// Points the human's view (recoil included) at a soldier's chest: `who`
+/// names it, or `nearest` picks the nearest alive enemy in clear sight.
+fn aim_at(m: &mut Match, me: SoldierId, who: &str) {
+    let Some(s) = m.soldier(me).filter(|s| s.is_alive()) else { return };
+    let (eye, team) = (s.eye(), s.team);
+    let target = if who.eq_ignore_ascii_case("nearest") {
+        m.soldiers()
+            .iter()
+            .filter(|o| o.is_alive() && o.team != team && m.world().clear_line(eye, o.chest()))
+            .min_by(|a, b| a.chest().distance(eye).total_cmp(&b.chest().distance(eye)))
+            .map(|o| o.chest())
+    } else {
+        find_soldier(m, who).and_then(|id| m.soldier(id)).filter(|o| o.is_alive()).map(|o| o.chest())
+    };
+    let Some(at) = target else { return };
+    let d = at - eye;
+    let yaw = (-d.x).atan2(-d.z).to_degrees();
+    let pitch = d.y.atan2(d.x.hypot(d.z)).to_degrees();
+    if let Some(s) = m.debug_soldier_mut(me) {
+        s.aim.yaw = (yaw + s.aim.recoil.x).rem_euclid(360.0);
+        s.aim.pitch = pitch - s.aim.recoil.y;
     }
 }
 

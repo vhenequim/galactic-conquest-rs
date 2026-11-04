@@ -58,15 +58,11 @@ pub struct GameFlags {
     pub bots: bool,
     /// No human: a free camera watches an all-bot match.
     pub spectate: bool,
-    /// Bots spawn round-robin over every owned post with room, instead of
-    /// where their brains choose (the benchmark, so every soldier is on
-    /// the field even while the brains are stubs).
-    pub spread_spawns: bool,
 }
 
 impl Default for GameFlags {
     fn default() -> Self {
-        GameFlags { bots: true, spectate: false, spread_spawns: false }
+        GameFlags { bots: true, spectate: false }
     }
 }
 
@@ -209,7 +205,6 @@ impl MatchFactory {
 pub struct AppAgents<'a> {
     pub brains: &'a mut Brains,
     pub bots: bool,
-    pub spread: bool,
 }
 
 impl Agents for AppAgents<'_> {
@@ -223,28 +218,12 @@ impl Agents for AppAgents<'_> {
         if !self.bots {
             return None;
         }
-        if self.spread {
-            return spread_choice(view, soldier);
-        }
         self.brains.spawn_choice(view, soldier)
     }
 
     fn drain_notes(&mut self, out: &mut Vec<AgentNote>) {
         self.brains.drain_notes(out);
     }
-}
-
-/// A post the soldier's team can spawn at, taken in turn by soldier and
-/// second so a full post passes the soldier on to the next.
-pub fn spread_choice(view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
-    let team = view.roster().find(|r| r.id == soldier)?.team;
-    let c = view.conquest();
-    let posts: Vec<PostId> = c.owned_by(team).filter(|&p| c.can_spawn(team, p)).collect();
-    if posts.is_empty() {
-        return None;
-    }
-    let second = (view.time() as usize).wrapping_add(usize::from(soldier.0));
-    Some(posts[second % posts.len()])
 }
 
 /// The display name of a side key.
@@ -330,7 +309,7 @@ pub fn step_match(
             track.recoil_prev = s.aim.recoil;
         }
     }
-    let mut agents = AppAgents { brains: &mut brains.0, bots: flags.bots, spread: flags.spread_spawns };
+    let mut agents = AppAgents { brains: &mut brains.0, bots: flags.bots };
     for e in m.step(&mut agents) {
         if let MatchEvent::Shot { soldier, .. } = e
             && Some(*soldier) == human
@@ -556,20 +535,5 @@ mod tests {
         let (events, alive) = run(true);
         assert!(alive >= 8 && events == alive, "{events} spawn events, {alive} alive");
         assert_eq!(run(false), (1, 1), "only the human");
-    }
-
-    #[test]
-    fn spread_spawns_put_everyone_on_the_field() {
-        let f = factory(false);
-        let (mut m, mut b) = f.build().unwrap();
-        let mut agents = AppAgents { brains: &mut b, bots: true, spread: true };
-        for _ in 0..(5 * 120) {
-            m.step(&mut agents);
-        }
-        // One post per team with four spawn points: four stand at each, and
-        // the others keep asking.
-        let alive: Vec<_> = m.soldiers().iter().filter(|s| s.is_alive()).collect();
-        assert_eq!(alive.len(), 8);
-        assert_eq!(alive.iter().filter(|s| s.team == TeamId::ONE).count(), 4);
     }
 }

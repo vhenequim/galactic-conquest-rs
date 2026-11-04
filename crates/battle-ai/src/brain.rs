@@ -267,7 +267,25 @@ pub struct Bot {
     exposure: ExposureCache,
     /// The tracked aim point's angular velocity: target, rate, last angles.
     track_rate: Option<(SoldierId, Vec2, Vec2)>,
+    /// The last destination no path reached, and when: not searched again
+    /// for `PATH_RETRY` seconds.
+    failed_path: Option<(Vec3, f32)>,
+    /// The last input's trigger was pulled at a contact the bot had (the
+    /// audit checks the shots it sees a tick later against this).
+    fire_known: bool,
+    /// Where the bot last gave a goal up as stuck (stage 3), and how many
+    /// times running it did so there: goals change, the spot does not.
+    stuck_spot: Option<(Vec3, u8)>,
+    /// A warp out of a spot the bot cannot walk out of, for the next input.
+    warp_to: Option<Vec3>,
 }
+
+/// Seconds before a destination no path reached is searched for again.
+const PATH_RETRY: f32 = 1.0;
+
+/// Goals given up as stuck (stage 3) at one spot before the bot warps out
+/// (stage 4).
+const STUCK_SPOT_GIVE_UPS: u8 = 2;
 
 impl Bot {
     pub fn new(id: SoldierId, team: TeamId, difficulty: Difficulty, squad: Option<usize>, seed: u64) -> Bot {
@@ -310,6 +328,10 @@ impl Bot {
             fight_time: 0.0,
             exposure: ExposureCache::default(),
             track_rate: None,
+            failed_path: None,
+            fire_known: false,
+            stuck_spot: None,
+            warp_to: None,
         }
     }
 
@@ -446,12 +468,12 @@ impl Bot {
         if let Some((t, at)) = self.react_note.take() {
             self.notes.push(AgentNote::Reacted { soldier: self.id, target: t, seconds: (now - at).max(0.0) });
         }
-        // The audit: a shot needs a contact the bot has seen, heard or been told of.
-        let known = match self.goal {
-            Goal::Suppress(at) => self.perception.contacts.iter().any(|c| c.predicted(now).distance(at) < 8.0),
-            _ => self.target.is_some_and(|t| self.perception.contact(t).is_some()),
-        };
-        if !known && let Some(t) = self.target {
+        // The audit: a shot needs a contact the bot had seen, heard or been
+        // told of when it pulled the trigger (the contact of a target just
+        // killed is gone by now).
+        if !self.fire_known
+            && let Some(t) = self.target
+        {
             self.notes.push(AgentNote::Omniscience { soldier: self.id, target: t });
         }
     }
@@ -733,8 +755,18 @@ impl Bot {
     /// Starts walking to `dest`; tactical when threats are known.
     fn goto(&mut self, ctx: &Ctx<'_, '_>, me: &Soldier, dest: Vec3, sprint: bool, now: f32) -> bool {
         let feet = me.mover.feet;
+        if self.failed_path.is_some_and(|(d, t)| d.distance(dest) < 1.0 && now - t < PATH_RETRY) {
+            self.action = Action::Idle;
+            return false;
+        }
+        let Some(goal) = walkable_goal(ctx.nav, ctx.view.world(), dest) else {
+            self.notes.push(AgentNote::PathFailed { soldier: self.id, to: dest });
+            self.failed_path = Some((dest, now));
+            self.action = Action::Idle;
+            return false;
+        };
         let threats = self.threats(now, me.eye());
-        let req = PathRequest::new(feet, dest);
+        let req = PathRequest::new(feet, goal);
         let path = if ctx.profile.exposure_weight > 0.0 && !threats.is_empty() {
             self.exposure.refresh(now, &threats);
             let cost =
@@ -751,6 +783,7 @@ impl Bot {
             }
             Err(_) => {
                 self.notes.push(AgentNote::PathFailed { soldier: self.id, to: dest });
+                self.failed_path = Some((dest, now));
                 self.action = Action::Idle;
                 false
             }
@@ -1225,6 +1258,18 @@ impl Bot {
                     _ => {}
                 }
                 stage = stage.max(self.watch_progress(me, now, dt, body));
+                if stage == 3 && stage > self.stuck.stage {
+                    // Giving up a second goal at the same spot: the spot is
+                    // the problem (a gap behind a booth the nav does not know).
+                    let n = match self.stuck_spot {
+                        Some((at, n)) if flat_dist(at, feet) < 1.5 => n + 1,
+                        _ => 1,
+                    };
+                    self.stuck_spot = Some((feet, n));
+                    if n >= STUCK_SPOT_GIVE_UPS {
+                        stage = 4;
+                    }
+                }
                 if stage > self.stuck.stage {
                     self.stuck.stage = stage;
                     self.notes.push(AgentNote::Stuck { soldier: self.id, stage, at: feet });
@@ -1244,9 +1289,16 @@ impl Bot {
                             self.rethink = true;
                         }
                         _ => {
-                            // Stage 4 would warp out of everyone's sight; the
-                            // match has no warp, so only the note is left.
-                            let _hidden = crate::perception::hidden_from_witnesses(ctx.view, self.team, &[feet, dest]);
+                            // Warp to the nearest walkable floor, only where no
+                            // human and no enemy could see either end.
+                            let to = ctx.nav.nearest_walkable(feet, 4.0).filter(|p| flat_dist(*p, feet) > 0.3);
+                            if let Some(to) = to
+                                && crate::perception::hidden_from_witnesses(ctx.view, self.team, &[feet, to])
+                            {
+                                self.warp_to = Some(to);
+                                self.stuck_spot = None;
+                                self.notes.push(AgentNote::Warped { soldier: self.id, from: feet, to });
+                            }
                             self.action = Action::Idle;
                             self.block(self.goal, now, 10.0);
                             self.rethink = true;
@@ -1497,10 +1549,16 @@ impl Bot {
             fire,
             ads: body.ads && !sprint,
             reload_pressed: body.reload && !fire,
+            warp: self.warp_to.take(),
             ..Default::default()
         };
         *input = out;
         self.prev_crouch = crouch;
+        self.fire_known = fire
+            && match self.goal {
+                Goal::Suppress(at) => self.perception.contacts.iter().any(|c| c.predicted(now).distance(at) < 8.0),
+                _ => self.target.is_some_and(|t| self.perception.contact(t).is_some()),
+            };
     }
 
     /// The aim point's angular velocity (yaw, pitch deg/s), smoothed.
@@ -1606,4 +1664,19 @@ impl Bot {
 /// True when any post changed hands in the view's last tick.
 pub fn post_changed(view: &MatchView<'_>) -> bool {
     view.public_events().any(|e| matches!(e, MatchEvent::PostCaptured { .. } | MatchEvent::PostNeutralized { .. }))
+}
+
+/// A destination on the navigation data near `dest`: `dest` itself when it
+/// snaps, else the walkable floor under it (a capture region's centre hangs
+/// in the air), else the nearest walkable point within 8 m.
+fn walkable_goal(nav: &NavMesh, world: &battle_sim::SceneWorld, dest: Vec3) -> Option<Vec3> {
+    if nav.nearest_walkable(dest, 3.0).is_some() {
+        return Some(dest);
+    }
+    if let Some(y) = crate::util::floor_at(world, dest.x, dest.z, dest.y + 0.5, dest.y - 20.0)
+        && let Some(p) = nav.nearest_walkable(Vec3::new(dest.x, y, dest.z), 3.0)
+    {
+        return Some(p);
+    }
+    nav.nearest_walkable(dest, 8.0)
 }

@@ -55,3 +55,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "wav",
 ] }
 bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "default_fonts"] }
+
+[dev-dependencies]
+# The lab, to check that a spectated seed plays the lab's match.
+battle-lab.workspace = true

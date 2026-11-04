@@ -36,6 +36,11 @@ pub struct SoldierInput {
     pub fire: bool,
     pub ads: bool,
     pub reload_pressed: bool,
+    /// A bot's last resort when stuck (design 4.4, stage 4): stand at this
+    /// point instead of moving this tick. Only bots, only where the standing
+    /// capsule fits; the AI checks that nobody who could notice sees either
+    /// end. The human's is ignored.
+    pub warp: Option<Vec3>,
 }
 
 /// Who drives a soldier.

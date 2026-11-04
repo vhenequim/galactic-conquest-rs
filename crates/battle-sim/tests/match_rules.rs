@@ -476,3 +476,23 @@ fn no_agents_still_stand_and_the_human_is_not_a_bot() {
     }
     assert!(m.soldier(me).unwrap().is_alive(), "respawned on the request made while dead");
 }
+
+/// Stage-4 stuck recovery: a bot's warp moves it where the standing capsule
+/// fits, and a warp into a solid is ignored (the bot moves as usual).
+#[test]
+fn a_bot_warps_only_where_it_fits() {
+    let mut m = quiet(2, mannequins());
+    let bot = SoldierId(0);
+    m.debug_place(bot, Vec3::new(0.0, 0.0, 6.0), 0.0, 0.0);
+    let mut agents = idle(&m);
+    let to = Vec3::new(3.0, 0.0, 4.0);
+    agents.inputs[bot.index()] = SoldierInput { warp: Some(to), ..Default::default() };
+    m.step(&mut agents);
+    let s = m.soldier(bot).unwrap();
+    assert!(s.mover.feet.distance(to) < 0.05, "warped to {}", s.mover.feet);
+    assert_eq!(s.feet_prev, s.mover.feet, "no streak to draw between the two places");
+    // Inside the long wall along z = +20: refused.
+    agents.inputs[bot.index()] = SoldierInput { warp: Some(Vec3::new(0.0, 0.0, 20.0)), ..Default::default() };
+    m.step(&mut agents);
+    assert!(m.soldier(bot).unwrap().mover.feet.distance(to) < 0.1);
+}

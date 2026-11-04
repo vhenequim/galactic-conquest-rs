@@ -12,7 +12,8 @@
 //! 2.0     shot          out/burst.png   # save a screenshot
 //! 2.0     debug         on              # the tuning overlay
 //! 2.0     god           on              # no lasting damage
-//! 2.0     slowmo        0.05            # 1/20 of the normal time per frame
+//! 2.0     slowmo        0.05            # 1/20 of the normal time per frame (up to 8: fast forward)
+//! 2.0     aim           nearest         # keep the view on a soldier's chest (name, nearest visible enemy, off)
 //! 0.0     spawn         cp1             # pick a post on the spawn screen (name or 1..6)
 //! 3.0     post          cp3 imp 0.4     # set a post: owner (imp, all, 1, 2, none), charge
 //! 3.0     difficulty    all hard        # a team's bots: easy, normal, hard, elite
@@ -94,8 +95,12 @@ pub enum Action {
     /// The player takes no lasting damage (verification runs).
     God(bool),
     /// Simulation seconds per rendered frame, as a fraction of the normal
-    /// 1/60 s (slow motion for screenshots of fast things).
+    /// 1/60 s (slow motion for screenshots of fast things; above 1 it fast
+    /// forwards).
     Slowmo(f32),
+    /// Keep the human's view on a soldier's chest every step (a name, or
+    /// `nearest` for the nearest enemy in sight); `None` stops.
+    Aim(Option<String>),
     /// Request a spawn at a post (its name, or its number on the spawn screen).
     Spawn(String),
     /// Set a post's owner (a team key, or `None` for neutral) and charge.
@@ -225,7 +230,7 @@ impl Script {
                 "god" => Action::God(onoff()?),
                 "slowmo" => {
                     let v = nums(1, 0)?;
-                    Action::Slowmo(v[0].clamp(0.001, 1.0))
+                    Action::Slowmo(v[0].clamp(0.001, 8.0))
                 }
                 "spawn" => match args {
                     [post] => Action::Spawn(post.to_string()),
@@ -258,6 +263,11 @@ impl Script {
                     _ => return Err(err("select takes a soldier".into())),
                 },
                 "aidebug" => Action::AiDebug(onoff()?),
+                "aim" => match args {
+                    [who] if who.eq_ignore_ascii_case("off") => Action::Aim(None),
+                    [who] => Action::Aim(Some(who.to_string())),
+                    _ => return Err(err("aim takes a soldier, nearest or off".into())),
+                },
                 "kill" => {
                     let head = args.get(2).is_some_and(|w| w.eq_ignore_ascii_case("head"));
                     match args {

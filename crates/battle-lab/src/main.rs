@@ -138,6 +138,28 @@ enum Command {
         #[arg(long, default_value = "")]
         note: String,
     },
+    /// Print one match's timeline (kills, captures, bots in cover or
+    /// fighting) to find moments to watch with `battle --spectate --seed`
+    Trace {
+        #[command(flatten)]
+        map: MapArgs,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Simulated minutes to trace
+        #[arg(long, default_value_t = 3.0)]
+        minutes: f32,
+        /// Seconds between listings of the bots in cover or fighting
+        #[arg(long, default_value_t = 5.0)]
+        every: f32,
+        /// Soldiers per team [default: the mission's]
+        #[arg(long)]
+        units: Option<TeamOverride<u16>>,
+        /// Starting tickets per team [default: the mission's]
+        #[arg(long)]
+        tickets: Option<TeamOverride<u16>>,
+        #[arg(long)]
+        difficulty: Option<TeamOverride<Difficulty>>,
+    },
     /// Draw the navigation data from above
     NavImage {
         #[command(flatten)]
@@ -260,6 +282,23 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             for path in write_reports(&out, &reports)? {
                 println!("wrote {}", path.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Trace { map, seed, minutes, every, units, tickets, difficulty } => {
+            let lab = map.load()?;
+            let run = RunConfig {
+                overrides: MatchOverrides {
+                    units: units.unwrap_or_default(),
+                    tickets: tickets.unwrap_or_default(),
+                    difficulty: difficulty.unwrap_or_default(),
+                    ..Default::default()
+                },
+                minutes,
+                ..Default::default()
+            };
+            for line in battle_lab::trace_match(&lab, &run, seed, every)? {
+                println!("{line}");
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -285,6 +285,99 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
     })
 }
 
+/// A readable timeline of one match with the real AI, for finding moments
+/// to watch with `battle --spectate --seed N` (the same match): kills with
+/// their positions, captures and neutralisations, and every `every`
+/// seconds the bots holding cover or fighting, and at the end the share of
+/// those samples with the bot at its cover spot. Stops after `run.minutes`.
+pub fn trace_match(lab: &Lab, run: &RunConfig, seed: u64, every: f32) -> anyhow::Result<Vec<String>> {
+    use battle_sim::events::MatchEvent;
+    let overrides = MatchOverrides { seed: Some(seed), ..run.overrides.clone() };
+    let setup = MatchSetup::from_scene(&lab.scene, &overrides, false)?;
+    let classes = lab.classes(&setup, &run.tuning, run.config.hitboxes);
+    let mut m = Match::new(
+        lab.scene.clone(),
+        lab.world.clone(),
+        run.tuning.clone(),
+        setup.clone(),
+        run.config.clone(),
+        classes,
+    );
+    let mut brains = Brains::new(&m.view(), lab.nav.clone(), AiSettings::from_setup(&setup));
+    let cap = (run.minutes.max(0.0) * 60.0 / m.dt()).ceil() as u64;
+    let every = ((every.max(0.1) / m.dt()).round() as u64).max(1);
+    let post_name =
+        |m: &Match, p: PostId| m.scene().command_posts.get(p.index()).map_or("?".into(), |c| c.name.clone());
+    let name = |m: &Match, id: SoldierId| m.soldier(id).map_or("?".into(), |s| s.name.clone());
+    let at = |v: glam::Vec3| format!("({:.0}, {:.1}, {:.0})", v.x, v.y, v.z);
+    let names = |m: &Match, ids: &[SoldierId]| ids.iter().map(|&i| name(m, i)).collect::<Vec<_>>().join(" ");
+    let mut out = Vec::new();
+    // Bots fighting (a target, or taking cover) and those of them at their cover spot.
+    let (mut fight_samples, mut cover_samples) = (0u32, 0u32);
+    while m.outcome().is_none() && m.tick() < cap {
+        m.step(&mut brains);
+        let t = m.time();
+        for e in m.events() {
+            match e {
+                MatchEvent::Killed { victim, killer, zone, distance } => {
+                    let pos = m.soldier(*victim).map_or(glam::Vec3::ZERO, |s| s.mover.feet);
+                    let killer = killer.map_or("world".into(), |k| name(&m, k));
+                    let head = if *zone == Some(battle_sim::hitbox::Zone::Head) { " head" } else { "" };
+                    out.push(format!(
+                        "{t:7.2}  kill      {killer} -> {}{head}, {distance:.0} m, at {}",
+                        name(&m, *victim),
+                        at(pos)
+                    ));
+                }
+                MatchEvent::PostCaptured { post, team, by } => out.push(format!(
+                    "{t:7.2}  captured  {} by team {} ({})",
+                    post_name(&m, *post),
+                    team.0,
+                    names(&m, by)
+                )),
+                MatchEvent::PostNeutralized { post, from, by } => out.push(format!(
+                    "{t:7.2}  neutral   {} from team {} ({})",
+                    post_name(&m, *post),
+                    from.0,
+                    names(&m, by)
+                )),
+                MatchEvent::MatchOver(o) => {
+                    out.push(format!("{t:7.2}  over      winner {:?} by {:?}", o.winner.map(|w| w.0), o.reason))
+                }
+                _ => {}
+            }
+        }
+        if m.tick().is_multiple_of(every) {
+            for s in m.soldiers().iter().filter(|s| s.is_alive()) {
+                let Some(d) = brains.debug(s.id) else { continue };
+                let fighting = d.target.is_some();
+                let cover = d.goal.contains("cover");
+                if fighting || cover {
+                    fight_samples += 1;
+                    cover_samples += u32::from(d.cover.is_some_and(|c| c.distance(s.mover.feet) < 1.5));
+                }
+                if fighting || cover {
+                    out.push(format!(
+                        "{t:7.2}  bot       {} at {} goal {}, action {}{}",
+                        s.name,
+                        at(s.mover.feet),
+                        d.goal,
+                        d.action,
+                        d.target.map_or(String::new(), |x| format!(", target {}", name(&m, x)))
+                    ));
+                }
+            }
+        }
+    }
+    out.push(format!(
+        "{:7.2}  summary   {} bot samples fighting, {:.0}% of them at their cover spot",
+        m.time(),
+        fight_samples,
+        100.0 * cover_samples as f32 / fight_samples.max(1) as f32
+    ));
+    Ok(out)
+}
+
 /// Writes reports as JSON at `path`, plus `<stem>.csv` (one row per
 /// match) and `<stem>_tickets.csv` (the ticket curves) beside it.
 pub fn write_reports(path: &Path, reports: &[MatchReport]) -> anyhow::Result<Vec<PathBuf>> {
@@ -364,7 +457,7 @@ mod tests {
         assert_eq!(a.ticks, 720);
         assert_eq!(a.state_hash, b.state_hash);
         assert_eq!(a.reason, "time cap");
-        assert_eq!(a.metrics.spawns, 8);
+        assert_eq!(a.metrics.spawns, 16, "every soldier spawns once bots walk off their spawn points");
     }
 
     #[test]

@@ -922,3 +922,56 @@ Read by the proposals' authors:
 
 Booth's Counter-Strike bot talk (GDC 2004) could not be read by either;
 nothing here relies on it.
+
+## 11. Integration (2026-11-04)
+
+The four modules merged in order (sim-core, navigation, combat AI, game
+and HUD); one conflict (`Match::debug_place` and `debug_soldier_mut`,
+both kept). What changed while wiring them into one match:
+
+- **Paths to points in the air.** A capture region's centre hangs at half
+  the box's height (6.5 m over cp3's floor), and squad slots can fall off
+  the navgrid: about 10,000 failed path searches per match, one per tick
+  per bot retrying. `goto` now snaps the destination (itself, else the
+  floor under it, else the nearest walkable point within 8 m) and does not
+  search the same failed destination again for 1 s: about 10 failures per
+  match, and the AI's share of a tick fell by a quarter.
+- **Stage 4 stuck recovery (warp).** `SoldierInput::warp` (bots only, only
+  where the standing capsule fits). A bot that gives up a second goal at
+  the same spot (stage 3 twice within 1.5 m) warps to the nearest walkable
+  point when no human and no enemy could see either end
+  (`perception::hidden_from_witnesses`). Before it, bots wedged behind the
+  cantina's booths (x 23 to 37, z 59) stayed there for minutes, giving up a
+  goal every 10 s; now about 0.3 warps per match.
+- **Flanking on a dense corridor graph.** With the real corridor graph
+  (hubs plus auto-nodes, edges up to 25 m) the alternative route beside
+  the primary one still came at the contact head on. Edges in front of
+  the contact (an end or the middle within 45 degrees of the squad's
+  bearing, on the contact's half of the way) now cost 4x as well.
+- **The omniscience note** is decided when the trigger is pulled (the
+  contact of a target killed by that shot is gone a tick later). The
+  lab's independent audit now accepts sight from team mates (callouts),
+  pelvis and both directions of a line (as perception does), gunshots the
+  shooter could hear, and any known enemy near the shot's line, over the
+  longest memory (20 s): a median of 1 flagged shot per match remains (at
+  most 6 over 20 matches; for example shots at enemies only heard
+  walking, which the audit does not model).
+- **Tests written against the stubs**: bots now walk off their spawn
+  points (every soldier spawns), the duel puts a soldier the last trial
+  killed back on its mark, and the arena tests expect what a real fight
+  on a tiny map gives (posts rarely fall there; captures are measured on
+  tat2).
+- **The app**: the benchmark spawns with the real brains (the stub-era
+  round-robin spawning is gone); scripts gained `aim` and fast-forward
+  `slowmo` (up to 8); `battle-lab trace` lists a seed's kills, captures
+  and bots in cover, which a spectated seed replays exactly (tested by
+  `battle/tests/lab_parity.rs`).
+
+Measured on Mos Eisley, normal against normal, against the design's
+guesses (section 7): first contact about 9 s (guessed 15 to 90 s: the
+posts are close), median match about 9 to 10 minutes (8 to 25), accuracy
+of all shots 10 to 14% (hoped 15 to 40%; 29% within 15 m, 20% at 15 to
+40 m), fighting bots at their cover spot about 64% of the time (30% or
+more). The lab's tat2 bands were set to the measured numbers. The
+Rebels win about three matches in four: they hold more posts, so the
+Empire bleeds, although the Empire kills more.

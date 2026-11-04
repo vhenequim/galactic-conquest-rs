@@ -5,8 +5,11 @@
 //! (from the bots' notes). Per match: ticket curves, the post timeline,
 //! bleeding, stuck events, warps, path failures, overlap between soldiers,
 //! spawn deaths, cost per tick, and an omniscience audit that does not
-//! trust the AI: a bot shot passing within 2 m of an enemy the shooter had
-//! no line of sight to at any time in the last 4 s counts.
+//! trust the AI: a bot shot passing within 2 m of an enemy counts when no
+//! enemy near the shot's line was in sight of the shooter or a team mate
+//! in the last 20 s, or heard firing by the shooter in the last 6 s
+//! (footsteps are not modelled: a shot at an enemy only heard walking
+//! still counts).
 //!
 //! Not measured (they need the AI's internal state): engagement length,
 //! time in cover, suppression shots, view tracking without contact.
@@ -31,8 +34,16 @@ pub const BAND_NAMES: [&str; 4] = ["0-15", "15-40", "40-80", "80+"];
 const SHOT_TARGET_RADIUS: f32 = 3.0;
 /// The audit: a shot this close to an enemy needs line of sight...
 const AUDIT_RADIUS: f32 = 2.0;
-/// ...at some point in the last this many seconds.
-const AUDIT_SECONDS: f32 = 4.0;
+/// ...from the shooter, or from a team mate (callouts), at some point in
+/// the last this many seconds (the longest memory of a sighting, elite's).
+const AUDIT_SECONDS: f32 = 20.0;
+/// Team mates' sight is checked at every this many samples.
+const AUDIT_MATE_STRIDE: usize = 4;
+/// A gunshot is heard this far with a clear line, and this far through
+/// walls (design 5.2), and remembered this long, metres and seconds.
+const GUNSHOT_CLEAR: f32 = 100.0;
+const GUNSHOT_BLOCKED: f32 = 50.0;
+const HEARD_SECONDS: f32 = 6.0;
 /// Audit and overlap sampling period, ticks.
 const SAMPLE_TICKS: u64 = 6;
 /// Soldiers closer than this (horizontally) overlap, metres.
@@ -111,6 +122,19 @@ pub struct StuckAt {
     pub pos: [f32; 3],
 }
 
+/// A path request that failed: where the soldier stood and where it
+/// wanted to go.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PathFailAt {
+    pub t: f32,
+    pub soldier: u16,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+}
+
+/// Path failures kept with their positions per match (the count goes on).
+const PATH_FAILS_KEPT: usize = 4000;
+
 /// A shot the audit flagged.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct AuditHit {
@@ -144,6 +168,8 @@ pub struct Metrics {
     pub stuck_events: Vec<StuckAt>,
     pub warps: u32,
     pub path_failures: u32,
+    /// The first path failures with their positions.
+    pub path_failed_at: Vec<PathFailAt>,
     pub kill_zone_deaths: u32,
     pub teamkills: u32,
     /// Pair-seconds of soldiers standing inside each other.
@@ -167,6 +193,24 @@ pub struct Metrics {
     state: Tracker,
 }
 
+/// The points of a soldier the audit's sight lines use: eye, chest, head
+/// and pelvis (the points bot perception tests).
+type Sighting = [Vec3; 4];
+
+/// A soldier's [`Sighting`].
+fn sighting(s: &battle_sim::Soldier) -> Sighting {
+    let pelvis = s.mover.feet + Vec3::Y * if s.mover.crouched { 0.6 } else { 0.9 };
+    [s.eye(), s.chest(), s.head(), pelvis]
+}
+
+/// True when `a` and `b` see each other: from either eye to the other's
+/// chest, head or pelvis (bot perception shares one result for both
+/// directions of a pair).
+fn mutual_sight(world: &battle_sim::SceneWorld, a: &Sighting, b: &Sighting) -> bool {
+    let from = |x: &Sighting, y: &Sighting| y[1..].iter().any(|&p| world.clear_line(x[0], p));
+    from(a, b) || from(b, a)
+}
+
 /// What the metrics remember between ticks.
 #[derive(Debug, Clone, Default)]
 struct Tracker {
@@ -175,9 +219,11 @@ struct Tracker {
     first_hit: Vec<Option<f32>>,
     /// Eye, chest and head of every soldier (`None` when not alive), every
     /// `SAMPLE_TICKS`, for the last `AUDIT_SECONDS`.
-    sight: VecDeque<Vec<Option<[Vec3; 3]>>>,
+    sight: VecDeque<Vec<Option<Sighting>>>,
     step_ms: Vec<f64>,
     ai_ms: Vec<f64>,
+    /// Per soldier: when and where it last fired (the audit's hearing).
+    last_shot: Vec<Option<(f32, Vec3)>>,
 }
 
 impl Metrics {
@@ -192,7 +238,12 @@ impl Metrics {
         Metrics {
             teams,
             spawns_per_post: vec![0; m.scene().command_posts.len()],
-            state: Tracker { spawned: vec![0; n], first_hit: vec![None; n], ..Default::default() },
+            state: Tracker {
+                spawned: vec![0; n],
+                first_hit: vec![None; n],
+                last_shot: vec![None; n],
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -221,6 +272,7 @@ impl Metrics {
                     if m.soldier(*soldier).is_some_and(|s| s.control == Control::Bot) {
                         self.audit(m, *soldier, *origin, *dir);
                     }
+                    self.state.last_shot[soldier.index()] = Some((now, *origin));
                 }
                 MatchEvent::Damaged { target, shooter, amount, zone, point, from, .. } => {
                     if self.first_damage_s.is_none() {
@@ -277,7 +329,18 @@ impl Metrics {
                 }
                 MatchEvent::Agent(note) => match note {
                     AgentNote::Warped { .. } => self.warps += 1,
-                    AgentNote::PathFailed { .. } => self.path_failures += 1,
+                    AgentNote::PathFailed { soldier, to } => {
+                        self.path_failures += 1;
+                        if self.path_failed_at.len() < PATH_FAILS_KEPT {
+                            let from = m.soldier(*soldier).map_or(Vec3::ZERO, |s| s.mover.feet);
+                            self.path_failed_at.push(PathFailAt {
+                                t: now,
+                                soldier: soldier.0,
+                                from: from.to_array(),
+                                to: to.to_array(),
+                            });
+                        }
+                    }
                     AgentNote::Spotted { soldier, distance, .. } => {
                         let t = &mut self.teams[team_of(*soldier).slot()];
                         t.spotted_at.push(*distance);
@@ -352,8 +415,7 @@ impl Metrics {
 
     /// Positions for the audit, and soldiers standing inside each other.
     fn sample(&mut self, m: &Match, period: f32) {
-        let snap: Vec<Option<[Vec3; 3]>> =
-            m.soldiers().iter().map(|s| s.is_alive().then(|| [s.eye(), s.chest(), s.head()])).collect();
+        let snap: Vec<Option<Sighting>> = m.soldiers().iter().map(|s| s.is_alive().then(|| sighting(s))).collect();
         let keep = (AUDIT_SECONDS / period).ceil() as usize + 1;
         if self.state.sight.len() >= keep {
             self.state.sight.pop_front();
@@ -395,14 +457,17 @@ impl Metrics {
         }
     }
 
-    /// Flags a bot shot passing within 2 m of an enemy the shooter could
-    /// not see at any sample of the last 4 s.
+    /// Flags a bot shot passing within 2 m of an enemy when no enemy within
+    /// 3 m of the shot's line is one the shooter could know of: in sight of
+    /// the shooter or a team mate at some sample of the last 20 s, or heard
+    /// firing within earshot of the shooter in the last 6 s. (A shot at a
+    /// visible enemy that passes nearer a hidden one is not flagged.)
     fn audit(&mut self, m: &Match, shooter: SoldierId, origin: Vec3, dir: Vec3) {
         let Some(s) = m.soldier(shooter) else { return };
         let world = m.world();
         let reach = world.ray(origin, dir, 500.0).map_or(500.0, |h| h.distance);
-        // The shot's likely target: the enemy it passes nearest to.
-        let target = m
+        // Enemies along the shot, nearest to the line first.
+        let mut near: Vec<(&battle_sim::Soldier, f32)> = m
             .soldiers()
             .iter()
             .filter(|o| o.is_alive() && o.team != s.team)
@@ -410,23 +475,46 @@ impl Metrics {
                 let c = o.chest();
                 let along = (c - origin).dot(dir);
                 let miss = (origin + dir * along).distance(c);
-                (along >= 0.0 && along <= reach + AUDIT_RADIUS && miss <= AUDIT_RADIUS).then_some((o, miss))
+                (along >= 0.0 && along <= reach + SHOT_TARGET_RADIUS && miss <= SHOT_TARGET_RADIUS).then_some((o, miss))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((o, _)) = target {
-            let c = o.chest();
-            let sees = |eye: Vec3, chest: Vec3, head: Vec3| world.clear_line(eye, chest) || world.clear_line(eye, head);
-            if sees(s.eye(), c, o.head()) {
-                return;
+            .collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(&(nearest, miss)) = near.first() else { return };
+        if miss > AUDIT_RADIUS {
+            return;
+        }
+        let me = sighting(s);
+        let mates: Vec<usize> =
+            m.soldiers().iter().filter(|q| q.team == s.team && q.id != shooter).map(|q| q.id.index()).collect();
+        let known = |o: &battle_sim::Soldier| {
+            if mutual_sight(world, &me, &sighting(o)) {
+                return true;
             }
-            let (si, oi) = (shooter.index(), o.id.index());
-            let seen = self.state.sight.iter().rev().any(|snap| match (snap.get(si), snap.get(oi)) {
-                (Some(Some([eye, _, _])), Some(Some([_, chest, head]))) => sees(*eye, *chest, *head),
+            // Heard: the enemy fired lately within earshot of the shooter.
+            if let Some((at, from)) = self.state.last_shot[o.id.index()]
+                && m.time() - at <= HEARD_SECONDS
+            {
+                let d = from.distance(s.eye());
+                if d <= GUNSHOT_BLOCKED || (d <= GUNSHOT_CLEAR && world.clear_line(from, s.eye())) {
+                    return true;
+                }
+            }
+            let oi = o.id.index();
+            let seen_by = |snap: &Vec<Option<Sighting>>, viewer: usize| match (snap.get(viewer), snap.get(oi)) {
+                (Some(Some(a)), Some(Some(b))) => mutual_sight(world, a, b),
                 _ => false,
-            });
-            if !seen {
-                self.omniscience_shots.push(AuditHit { t: m.time(), shooter: shooter.0, target: o.id.0 });
-            }
+            };
+            self.state.sight.iter().rev().any(|snap| seen_by(snap, shooter.index()))
+                || self
+                    .state
+                    .sight
+                    .iter()
+                    .rev()
+                    .step_by(AUDIT_MATE_STRIDE)
+                    .any(|snap| mates.iter().any(|&q| seen_by(snap, q)))
+        };
+        if !near.iter().any(|(o, _)| known(o)) {
+            self.omniscience_shots.push(AuditHit { t: m.time(), shooter: shooter.0, target: nearest.id.0 });
         }
     }
 }

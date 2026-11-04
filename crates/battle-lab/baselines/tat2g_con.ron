@@ -1,26 +1,36 @@
 (
     mission: "tat2g_con",
-    run: "battle-lab run --seeds 1..4 --minutes 5 (brains, rig hitboxes); blessed with the standing skeleton bots: re-bless once battle-ai lands",
+    run: "battle-lab run --seeds 1..4 --minutes 5 (brains, rig hitboxes); blessed at the S2 integration with the real AI, navigation and rules (2026-11-04)",
     metrics: {
-        "bleed_s_1_per_match": (
-            value: 0.0,
+        "accuracy_1": (
+            value: 0.13113652,
+            lo: 0.03113652,
+            hi: 0.23113653,
+        ),
+        "accuracy_2": (
+            value: 0.096210204,
             lo: 0.0,
-            hi: 2.0,
+            hi: 0.1962102,
+        ),
+        "bleed_s_1_per_match": (
+            value: 59.54646,
+            lo: 41.682518,
+            hi: 77.4104,
         ),
         "bleed_s_2_per_match": (
-            value: 0.0,
-            lo: 0.0,
-            hi: 2.0,
+            value: 2.797208,
+            lo: 0.7972081,
+            hi: 4.797208,
         ),
         "captures_1_per_match": (
-            value: 0.0,
+            value: 1.3333334,
             lo: 0.0,
-            hi: 2.0,
+            hi: 3.3333335,
         ),
         "captures_2_per_match": (
-            value: 0.0,
+            value: 1.3333334,
             lo: 0.0,
-            hi: 2.0,
+            hi: 3.3333335,
         ),
         "duration_s_median": (
             value: 300.00003,
@@ -32,20 +42,40 @@
             lo: 0.0,
             hi: 0.1,
         ),
+        "first_contact_s_median": (
+            value: 9.208334,
+            lo: 6.4458337,
+            hi: 11.970835,
+        ),
+        "first_damage_s_median": (
+            value: 11.116667,
+            lo: 7.7816668,
+            hi: 14.451667,
+        ),
+        "headshot_share_1": (
+            value: 0.071794875,
+            lo: 0.0,
+            hi: 0.17179488,
+        ),
+        "headshot_share_2": (
+            value: 0.15966387,
+            lo: 0.05966387,
+            hi: 0.25966388,
+        ),
         "kill_zone_deaths_per_match": (
             value: 0.0,
             lo: 0.0,
             hi: 2.0,
         ),
         "kills_1_per_match": (
-            value: 0.0,
-            lo: 0.0,
-            hi: 2.0,
+            value: 44.0,
+            lo: 30.8,
+            hi: 57.2,
         ),
         "kills_2_per_match": (
-            value: 0.0,
-            lo: 0.0,
-            hi: 2.0,
+            value: 30.0,
+            lo: 21.0,
+            hi: 39.0,
         ),
         "matches": (
             value: 3.0,
@@ -58,24 +88,34 @@
             hi: 2.0,
         ),
         "omniscience_per_match": (
-            value: 0.0,
+            value: 0.33333334,
             lo: 0.0,
-            hi: 2.0,
+            hi: 2.3333333,
         ),
         "overlap_s_per_match": (
-            value: 0.0,
+            value: 1.9999992,
             lo: 0.0,
-            hi: 2.0,
+            hi: 3.999999,
         ),
         "path_failures_per_match": (
-            value: 0.0,
-            lo: 0.0,
-            hi: 2.0,
+            value: 2.6666667,
+            lo: 0.66666675,
+            hi: 4.666667,
         ),
         "post_flips_per_10min": (
-            value: 0.0,
+            value: 11.333332,
+            lo: 7.9333324,
+            hi: 14.733332,
+        ),
+        "reaction_1_median": (
+            value: 0.55833435,
             lo: 0.0,
-            hi: 2.0,
+            hi: 2.5583344,
+        ),
+        "reaction_2_median": (
+            value: 0.54166794,
+            lo: 0.0,
+            hi: 2.541668,
         ),
         "spawn_deaths_per_match": (
             value: 0.0,
@@ -83,19 +123,29 @@
             hi: 2.0,
         ),
         "stuck_per_match": (
-            value: 0.0,
-            lo: 0.0,
-            hi: 2.0,
+            value: 233.33333,
+            lo: 163.33333,
+            hi: 303.3333,
         ),
         "teamkills_per_match": (
             value: 0.0,
             lo: 0.0,
             hi: 2.0,
         ),
+        "time_to_kill_1_median": (
+            value: 17.870834,
+            lo: 12.509584,
+            hi: 23.232084,
+        ),
+        "time_to_kill_2_median": (
+            value: 11.966667,
+            lo: 8.376667,
+            hi: 15.556667,
+        ),
         "warps_per_match": (
-            value: 0.0,
+            value: 0.33333334,
             lo: 0.0,
-            hi: 2.0,
+            hi: 2.3333333,
         ),
         "wins_1": (
             value: 0.0,

@@ -239,8 +239,13 @@ impl Plugin for BattlePlugin {
                     .chain(),
             );
         if let Some(script) = &self.script {
-            app.insert_resource(ScriptState { runner: ScriptRunner::new(script.clone()), clock: 0.0, quit: false })
-                .add_systems(Update, (shot::take_screenshots, shot::quit_when_done).chain().after(FrameSet::Hud));
+            app.insert_resource(ScriptState {
+                runner: ScriptRunner::new(script.clone()),
+                clock: 0.0,
+                quit: false,
+                aim: None,
+            })
+            .add_systems(Update, (shot::take_screenshots, shot::quit_when_done).chain().after(FrameSet::Hud));
         }
     }
 }
@@ -397,8 +402,13 @@ pub fn run(opts: Options) -> AppExit {
     {
         level::apply_unit_stats(&mut tuning, unit);
     }
+    let t = std::time::Instant::now();
     let factory =
         MatchFactory::new(&data, sim_tuning, opts.conquest.clone(), !opts.spectate, opts.tick_hz.round() as u32);
+    eprintln!(
+        "navigation ready in {:.0} ms (built once, then loaded from out/nav)",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     let (game, brains) = match factory.build() {
         Ok(x) => x,
         Err(e) => {
@@ -463,7 +473,7 @@ pub fn run(opts: Options) -> AppExit {
     };
 
     let ai = AiDifficulty([game.setup().teams[0].difficulty, game.setup().teams[1].difficulty]);
-    let flags = GameFlags { bots: opts.bots, spectate: opts.spectate, spread_spawns: bench.is_some() };
+    let flags = GameFlags { bots: opts.bots, spectate: opts.spectate };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(window),

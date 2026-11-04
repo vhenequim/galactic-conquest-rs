@@ -358,8 +358,9 @@ fn route_length(nav: &NavMesh, route: &[u32]) -> f32 {
 }
 
 /// A flanking route from `from` to a contact at `contact` (design 5.7):
-/// the primary corridor route, then A* again with its edges at 4x cost and
-/// edges with a node the contact can see (`sees`) at 3x. Accepted when the
+/// the primary corridor route, then A* again with its edges and the edges
+/// in front of the contact at 4x cost, and edges with a node the contact
+/// can see (`sees`) at 3x. Accepted when the
 /// final approach is at least 60 degrees off the direct line and at most
 /// twice as long as the primary route.
 pub fn flank_route(nav: &NavMesh, from: Vec3, contact: Vec3, sees: &dyn Fn(Vec3) -> bool) -> Option<FlankRoute> {
@@ -371,10 +372,20 @@ pub fn flank_route(nav: &NavMesh, from: Vec3, contact: Vec3, sees: &dyn Fn(Vec3)
     let primary = nav.node_route(a, b, &|_, _| 0.0)?;
     let on_primary = |u: u32, v: u32| primary.windows(2).any(|w| (w[0] == u && w[1] == v) || (w[0] == v && w[1] == u));
     let seen: Vec<bool> = (0..nav.node_count() as u32).map(|n| sees(nav.node_pos(n))).collect();
+    // Edges in front of the contact (an end or the middle within 45 degrees
+    // of the squad's bearing, on the contact's half of the way): a dense
+    // corridor graph offers routes beside the primary one that still come
+    // at the contact head on.
+    let front_dir = flat(from - contact);
+    let front = |p: Vec3| {
+        let d = p.distance(contact);
+        d > 3.0 && d < p.distance(from) && angle_between(flat(p - contact), front_dir) < 45.0
+    };
     let extra = |u: u32, v: u32| {
-        let len = nav.node_pos(u).distance(nav.node_pos(v));
+        let (pu, pv) = (nav.node_pos(u), nav.node_pos(v));
+        let len = pu.distance(pv);
         let mut mult = 1.0;
-        if on_primary(u, v) {
+        if on_primary(u, v) || front(pu) || front(pv) || front(pu.lerp(pv, 0.5)) {
             mult *= 4.0;
         }
         if seen[u as usize] || seen[v as usize] {

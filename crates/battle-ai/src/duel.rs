@@ -226,6 +226,17 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
         let offset = Vec2::new(a.cos(), a.sin() * 0.5) * rng.range(2.0, 8.0);
         agents.brains = None;
         agents.shadow = None;
+        // A soldier the last trial killed (it would respawn at its post) or
+        // left far from its mark is put back on it; both start healthy.
+        for (id, mark, view) in [(bot, BOT_MARK, bot_view(offset)), (target, target_mark, target_view)] {
+            let s = m.soldier(id).expect("soldier");
+            if !s.is_alive() || s.mover.feet.distance(mark) > 3.0 {
+                m.debug_place(id, mark, view.x, view.y);
+            }
+            if let Some(s) = m.debug_soldier_mut(id) {
+                s.health = s.max_health;
+            }
+        }
         let mut ready = false;
         for _ in 0..(RESET_TIME / dt) as u32 {
             let b_alive = m.soldier(bot).is_some_and(|s| s.is_alive());

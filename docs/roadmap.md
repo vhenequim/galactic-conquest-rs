@@ -20,7 +20,7 @@ one map with infantry only.
 | M1 Rules engine | The full GC turn loop with the original AI, playable in a terminal | 1 to 2 weeks | Done 2026-11-02 |
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
-| S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Design and skeleton 2026-11-03 |
+| S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Playable 2026-11-04; tuning in play-tests |
 | S3 Playable battle | 4 classes and their weapons, animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
@@ -135,12 +135,62 @@ Done (2026-11-03): the design and the shared skeleton.
 - The shooter plays exactly as before; it accepts `--units`, `--tickets`,
   `--difficulty` and `--seed` for the Conquest match to come.
 
-Left, in four parallel modules: the full match step and Conquest rules
-with the lab's metrics (sim-core); the navgrid, paths, path following and
-cover points (navigation); perception, human-like aim, goals, cover use,
-squads and the commander (combat AI); the app driven by the match, with
-spawn screen, HUD, minimap, kill feed and end screen (game and HUD). Then
-tuning over many lab matches and play-tests.
+Done (2026-11-04): the four modules, merged and wired into one match.
+`cargo run --release -p battle` plays Conquest on Mos Eisley: the spawn
+screen, you as an Imperial rifleman with 27 Imperial bots against 28
+Rebel bots, 150 tickets a side (`--units`, `--tickets`, `--difficulty`,
+`--seed` override them), the HUD (tickets, posts with capture rings, the
+game's own minimap, kill feed, friendly markers) and the end screen.
+
+- `battle-sim`: the whole match step: rifles and 600 m/s bolts against
+  skeleton hitboxes, damage, deaths, respawns, soft separation between
+  soldiers, the original Conquest rules (capture by presence, contested
+  posts, bleed, the defeat timer), events, deterministic for a seed on
+  any thread count.
+- `battle-nav`: a 0.5 m navgrid built from the collision world (cached
+  in `out/nav`), the original AI graph as a corridor graph with
+  auto-nodes, grid A* with smoothing, a path follower with stuck stages,
+  cover points from the geometry and the 249 Cover hints.
+- `battle-ai`: perception (view cone, line of sight, hearing, memory,
+  callouts), reaction times, aim as an error process over a spring hand
+  that fights the rifle's real recoil, bursts, ADS, strafing, cover use
+  (peek, fire, duck), retreat, flanking, squads with leaders, a team
+  commander, four difficulties; only perception reads enemy positions.
+- `battle-lab`: headless matches (`run`), timelines (`trace`), duels,
+  navigation soaks, baselines. A spectated seed in the app replays the
+  lab's match exactly.
+
+Measured (`battle-lab run`, Mos Eisley, 28 v 28, 150 tickets):
+
+| Matches | Length (median, range) | Wins Empire / Rebels | K/D Empire | Accuracy Empire / Rebels | Captures per match | Stuck give-ups / warps per match |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20 normal | 9.6 min (6.0 to 16.4) | 5 / 15 | 1.09 | 13.2% / 10.3% | 4 | 0.95 / 0.3 |
+| 5 easy | 8.5 min (8.0 to 11.8) | 3 / 2 | 0.98 | 11.8% / 9.0% | 5 | 0.4 / 0.2 |
+| 5 hard | 8.6 min (6.8 to 16.0) | 2 / 3 | 1.00 | 13.6% / 10.9% | 3 | 0.2 / 0 |
+| 5 elite | 12.2 min (5.6 to 14.3) | 5 / 0 | 1.18 | 14.9% / 11.2% | 2 | 1.2 / 0.4 |
+| 5 hard Empire v easy Rebels | 5.5 min (4.3 to 8.0) | 5 / 0 | 7.08 | 19.4% / 7.1% | 3 | 1.4 / 0.6 |
+
+Every match ended on tickets. Within 15 m the bots hit 19% (easy), 29%
+(normal), 41% (hard) and 53% (elite) of their shots; reaction (spotting
+to first shot) is 0.73, 0.55, 0.42 and 0.31 s; first contact comes about
+9 s in. A full match runs 6 to 7 times faster than real time on one
+core. The app runs at 228 fps on average with all 56 soldiers on the
+field (1% low 145; `--bench 20` at 1600x900 on the RTX 3050 laptop); the
+map loads in 0.27 s and the navigation in 8 ms from its cache (0.4 s to
+build it the first time).
+
+Left:
+
+- Play-testing and tuning: the Rebels win three normal matches in four
+  (they hold more posts, so the Empire bleeds while out-killing them);
+  accuracy over all shots is below the design's hope (15 to 40%) because
+  bots fire much at range and at targets ducking away; posts change hands
+  about four times a match.
+- Bots briefly stuck in crowds (stage 1 and 2 recoveries, about 40 per
+  match-minute over all 56 soldiers) are common; real give-ups are about
+  one per match and end in a hidden warp.
+- The sight picture of the scoped E-11 when aiming (the lens covers the
+  aim point), a player squad, grenades (S3).
 
 ## S3 Playable battle
 
