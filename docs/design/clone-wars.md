@@ -54,7 +54,7 @@ changes one of their rules, it says so.
 |---|---|---|---|---|
 | D1 | Equal hitboxes; the rifles carry the difference | Every class's hitboxes follow its own visible model by the same ratio; fairness is measured in outcomes (section 5) | Built as proposed in CW1a (there is no "equal" shape that fits a B1, a B2 and a clone); the GCW era keeps equal hitboxes | 13.1 |
 | D2 | 2 to 3 torso hits | The B2 takes **4** DC-15A torso hits (265 HP) | 265 HP in tuning; the fallback is 190 HP (3 torso hits). One number either way | 13.2 |
-| D3 | Never more tickets | A B1 costs the CIS 0.5 tickets, a B2 1.0 | **1.0 for every death.** No half-tickets are built until you agree | 13.3 |
+| D3 | Never more tickets | A B1 costs the CIS 0.5 tickets, a B2 1.0 | **Decided 2026-11-04: B1 0.5, B2 1.0, clone 1.0** | 13.3 |
 | D4 | A strong moving penalty for everyone | (Not proposed.) The earlier draft let the B2 fire while walking with no penalty. This spec keeps the penalty | The B2 has the shared penalty | 13.4 |
 
 Rules that look changed but are not: "headshots kill outright" still holds
@@ -810,6 +810,14 @@ each with its own blessed run before the next:
 ---
 
 ## 13. Open questions (defaults in bold)
+
+**Decided 2026-11-04 by the user:**
+- Q1: hitboxes follow each model, with fairness measured in outcomes.
+- Q2: the B2 takes 4 DC-15A torso hits (265 HP).
+- Q3: **a B1 death costs half a ticket**, a B2 death costs 1, a clone death costs 1. This replaces the 1.0 default in D3.
+- Q6: droids **resist** suppression at half strength; they are not immune.
+
+Questions 4, 5, 7 and 8 keep their defaults until the user says otherwise.
 
 1. **(D1) Hitboxes follow each model** at the same ratio, with fairness
    measured in outcomes? Or keep the literal old rule: clone-shaped
