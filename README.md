@@ -331,6 +331,7 @@ cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase
 cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
 cargo run --release -p battle -- --bots off --script crates/battle/scripts/t12_scorch.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/t12_suppression.txt --mute
+cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/rb_reaction.txt --mute
 ```
 
 `s2_spectate.txt` and `s2_player.txt` (screenshots in `out/s2/`) show real
@@ -341,8 +342,19 @@ captures and the bots in cover, with times and positions) is how to find
 moments to film. `t12_scorch.txt` fires 10-shot bursts at a wall 20 m away
 (standing aimed, standing from the hip, strafing) and photographs the
 scorch patterns; `t12_suppression.txt` stands in a firefight to show the
-hit flinch and suppression (screenshots in `out/t12/`). God mode keeps
-the player alive even through a one-shot headshot.
+hit flinch and suppression (screenshots in `out/t12/`). `rb_reaction.txt`
+opens fire on rebels coming up a street and photographs the next 4 s: the
+bot hit flinching and running for cover, its friends turning, taking
+cover or firing back, and their callouts (screenshots in
+`out/rb/after/shots/`). God mode keeps the player alive even through a
+one-shot headshot.
+
+Bots show their reactions: their callouts ("Taking fire!", "Man down!",
+"Moving!", "Covering!", "Contact!", "Reloading!") appear over the
+caller's head for 1.5 s, friends in blue and enemies in orange, when the
+caller is within 35 m and in plain sight, and a hit bot flinches (it dips,
+leans along the bolt and twists away). The `tells` block of `tuning.ron`
+sets both (drawing only).
 
 The headless match simulator, `battle-lab`, plays the same matches without
 rendering, every soldier a bot, deterministic for a seed, to measure the
@@ -361,6 +373,7 @@ cargo run --release -p battle-lab -- nav-image --out out/nav/tat2.png
 cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2g_con.ron
 cargo run --release -p battle-lab -- summary out/lab/run.json             # Markdown tables
 cargo run --release -p battle-lab -- gunplay --ranges 20,40 --shots 10    # hit chance by shot number
+cargo run --release -p battle-lab -- probe --seeds 1..31 --jobs 12        # a shooter opens fire on a squad
 ```
 
 `run` prints one line per match (winner, reason, duration, tickets, kills,
@@ -375,7 +388,15 @@ were fired standing still, by range) plus CSV files beside it. `summary`
 prints a run's wins, match length, kills and captures per minute and per
 team the accuracy by range, headshot share, time from the first hit to
 death, the share of kills by a single bolt, the median reaction and shots
-fired stopped. `gunplay` fires bursts with each team's rifle at a
+fired stopped, then the R1 reaction tables (`docs/design/reactive-bots.md`):
+what a bot does after a non-lethal hit (split by whether it knew the
+shooter), what its friends within 30 m do, cover use, threat levels,
+callouts and how far each direction cue was from the truth. `probe` is the
+player-shaped check: an Empire shooter that cannot die opens fire on a
+squad of four rebels from 20 to 40 m in front, beside or behind, and
+reports whether the bot hit hides and lives, how soon its friends respond
+and when the squad fires back (`GC_PROBE_TRACE=1` prints each trial every
+0.05 s). `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the
 hip, strafing, after letting go of the keys, after a counter-strafe) and
 prints the hit chance by shot number.

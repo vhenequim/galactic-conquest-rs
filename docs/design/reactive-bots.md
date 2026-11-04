@@ -1,8 +1,16 @@
 # R1 "Reactive bots": design
 
 Milestone R1 of the S2.5 tactical pass, before T3 (downed and revive).
-Written 2026-11-04 after your play-test of T1 and T2. Nothing here is built
-yet. Code references were checked against `master` at `a0b3054`.
+Written 2026-11-04 after your play-test of T1 and T2. Code references were
+checked against `master` at `a0b3054`.
+
+**Status (2026-11-04):** R1a is built (the critique's split: move or
+shoot, the contact reaction, threat and pinning, ally events and callouts,
+the squad drill, eyes-on, peeks, text callouts and the flinch). What was
+built, the departures from this text and the measured gates are in
+`docs/design/s2-bots.md`, section 14. R1b (push, dangerous enemies,
+friends' fire, the sound list and sector heat, a radio line, slides, 6 m
+flybys) is not built.
 
 Your words: "It has better shooting, but the AI is still very lacking. They
 are not really trying much and don't seem very reactive. When I start
@@ -669,6 +677,10 @@ before the next. About 2 to 3 weeks with your play-tests.
   turns on you at once) or still too little?
 - Are the text callouts useful or noise? Should enemy callouts show?
 - Easy: should easy bots react this much, or stay clumsier?
+- Return fire against hiding: bots now hide more and shoot back less in
+  the first 3 s (section 14 of `s2-bots.md`). Which way should it lean?
+- Destruction (`docs/design/destruction-options.md`): which tier first,
+  now that bots lean on cover?
 
 ---
 

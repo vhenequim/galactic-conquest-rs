@@ -1207,3 +1207,181 @@ elite at K/D 1.17 to 1.3. Normal is at the band's edge (60% over 40
 seeds; the first T2 build was 55%), easy inside it. Closing hard and
 elite needs a gunplay decision (for example the A280's rate of fire, its
 bloom, or the E-11's limb rule), not more bot tuning.
+
+## 14. Reactive bots, R1a (2026-11-04)
+
+Your play-test of T1 and T2: "they are not really trying much ... when I
+start shooting someone, the others around kinda don't care, and they
+don't look for cover right away". The design is
+`docs/design/reactive-bots.md`; what was built is its first half (R1a, the
+critique's split). Every feel number is in `BotProfile` (`profile.rs`,
+overridable per level in `assets/difficulty.ron`) or in the app's
+`tuning.ron` (`tells`).
+
+**Being shot at.** Perception keeps a threat value (0 to 1, keeps
+`threat_keep` 0.6 of itself per second) with levels calm, alert
+(`alert_at` 0.15 / 0.08) and danger (`danger_at` 0.40 / 0.25). A hit adds
+`threat_hit` 0.5, a near miss `threat_near_miss` 0.25, a friend hit or
+killed in sight or within 15 m 0.3 / 0.4, a team mate's callout within
+40 m 0.15, and each enemy burst heard `threat_heard / (d + 5 m)`, capped
+at `threat_heard_cap` 0.3: hearing alone makes a bot alert, never in
+danger, which needs a personal stimulus. A near miss takes its direction
+from the bolt's own line (+-12 degrees), a hit from the damage direction
+(+-15); the distance is a gunshot heard from about there in the last
+second, else 30 m. Hits do not add suppression (aim error).
+
+**The contact reaction** (`Goal::React`, before the utility goals): on a
+hit, two near misses within a second, a near miss from where it sees
+nobody, or a rise to danger. After a per-bot `startle` (normal 0.12 to
+0.25 s; the burst at the shooter is finished first when the bot was
+already in a duel with it: its target, aim within 2 fire gates) it rolls
+`react_chance` (normal 0.85; the rest fight where they stand), then:
+crouches where it stands if that already hides it from the estimate and
+15 degrees either side; else sprints to the nearest spot within
+`react_radius` (normal 10 m, 16 m for a known shooter) that hides it the
+same way (`Purpose::React`: never running at the threat, the line must
+break within 5 m when the shooter sees it, exposure along the path costs,
+spots inside the post when inside a post, nearest first and the search
+stops once nothing further can win); in a duel only a spot within 4 m
+counts, else it fights on, crouched beyond 15 m; with nobody in sight it
+steps across the threat's line. Displacing bots neither stop to shoot nor
+fire, and keep their target as a re-acquisition. Arriving hands over to
+the cover goal.
+
+**Cover.** A bot stays for a hold time by the level it arrived at
+(`hold_alert` 1 to 2.5 s, `hold_danger` 1.5 to 3.5, `hold_pinned` 3 to 6,
+each x U(0.75, 1.25) and shorter for each repeat in the same fight);
+after it, only being shot at (a hit or near miss in the last 1.5 s, or
+danger) or its squad's order keeps it there, and the cover goal ends
+anyway after `COVER_CALM` 2.5 s without a fight or `COVER_MAX` 7 s. (The
+first measured build also stayed while it could see the fight: 50% of bot
+time on the objective against 75% before, captures per minute down a
+quarter.) Pinned
+(`pinned_at` 1.0 suppression from near misses landing in cover, for
+`pinned_time` 3 to 6 s, shorter each time) means no peeking. The first
+peek comes after `first_peek` (normal 0.4 to 1.0 s) at danger or on a
+squad's drill. Peeks: a side peek point must be reachable (not inside the
+wall), sides that see the threat estimate come first; when none does, a
+short step out of the spot (1.2 to 2.8 m, sideways first) that sees it is
+the peek; a peek moves on (up to 1.6 times its distance) until the chest
+is in clear view of what it faces, stays up to 0.8 s longer while the aim
+is closing, and a duck walks back behind the spot. Engage no longer pulls
+a bot out of cover that hides it from its target.
+
+**Friends.** `TeamView::ally_events` gives the previous tick's hits and
+deaths in the bot's own team (who and where, never who shot). A bot that
+saw a friend hit (its cone, a clear line) gets a cue along the bolt (+-20
+degrees), one within 15 m the gunshot it heard; after its
+`alert_reaction` (normal 0.2 to 0.45 s) it turns to the estimate and,
+within 30 m, gets eyes on it (`eyes_on_chance` 0.65: steps to a point
+with a line and watches) or takes cover. "Taking fire" and "Man down"
+callouts reach the squad at any range and team mates within 30 m (a
+shout), after `callout_delay` (normal 0.6 s) x U(0.8, 1.3) plus a stagger,
+and set the alert direction (faster spotting). A member hit in the last
+0.5 s or a friend's death starts the squad's contact drill: the member
+with the best line gives cover fire, the others take cover whose peeks see
+the threat (peek weight 2.5) and peek first after `first_peek`; it
+overrides advancing on a post and flanking for 4 s. One flanker per squad,
+two per team.
+
+**What you see.** Callouts as text over the caller's head (1.5 s, friend
+blue, enemy orange, within 35 m and in plain sight), a flinch when a bot
+is hit (it dips 6 cm, leans along the bolt and twists away over 0.3 s),
+the bots' turns (their aim), sprints to cover, crouches and peeks. The
+numbers are the `tells` block of `tuning.ron`. `AgentNote::Callout` is the
+hook for voice lines later.
+
+Not built (R1b): investigate and push on fair cues beyond today's
+investigate, dangerous enemies from the kill feed, friends' fire, the
+sound list and sector heat, a radio line in the HUD, slides into cover,
+and flybys between 2.5 and 6 m (the near-miss radius stays 2.5 m, so the
+event stream and the player's whiz sounds are unchanged).
+
+### 14.1 Measured (Mos Eisley, 40-minute cap)
+
+Before: the T2 build with the R1 metrics (`8739aa0`), after: `a3dfba0`,
+the same seeds and commands (`out/rb/before`, `out/rb/after`, `run.sh` in
+each). Gates from `docs/design/reactive-bots.md` 4.2 with the critique's
+changes; normal seeds 1 to 20 / 21 to 40.
+
+| Gate | Before | After | Target | |
+|---|---|---|---|---|
+| G1 victim first move (median) | 1.87 / 1.82 s | 0.13 / 0.13 s | <= 0.40 s | pass |
+| G1 moving within 0.6 s | 34 / 36% | 64 / 66% | 80% | short |
+| G2 moved in 1 s (median) | 0.22 / 0.22 m | 0.90 / 0.93 m | >= 2.5 m | short |
+| G3 hidden or crouched in cover by 2 s | 18 / 19% | 45 / 44% (at its spot: 56 / 55%) | >= 60% | short |
+| G4 exposed in 3 s (median) | 1.52 / 1.49 s | 1.16 / 1.18 s | <= 0.6 s | short |
+| G5 alive at 3 s | 45 / 46% | 54 / 54% | >= 60% | short |
+| G6 fire back within 3 s (all / shooter unknown / known) | 56 / 20 / 59% | 42 / 17 / 45% | >= 51% | fails |
+| G6 first shot after reaching cover (median) | 0.80 s | 0.75 s | <= 1.2 s | pass |
+| G7 allies not yet fighting: response (median) / within 1.5 s | (all allies: 26% within 1.5 s) | 0.73 s / 72% (all allies 52%) | <= 0.9 s / >= 60% | pass |
+| G8 allies firing at the attacker in 3 s | 15 / 14% | 9 / 9% | >= 30% | fails |
+| G9 squad spread (median sd) / same-tick pairs | 0.32 s / 4% | 0.13 s / 8% | / <= 10% | pass |
+| G10 moving to cover with a target, still | 48 / 47% | 7 / 7% | <= 15% | pass |
+| G11 frozen cover episodes | 0% | 0% | < 10% | pass |
+| G12 cover switches per bot-minute | 0.77 / 0.79 | 1.50 / 1.48 | <= 1.2x | fails |
+| G13 investigate share | 0% | 2% | >= 1% | pass (push not built) |
+| G14 captures per minute (40 seeds) | 0.60 | 0.49 (82%) | >= 85% | just short |
+| G15 objective share of bot time | 75% | 55% | >= 65% | fails |
+| G16 median match | 4.1 / 4.0 min | 5.5 / 5.2 min | 4.1 to 5.7 min, all end | pass |
+| G17 shots fired stopped | 88% | 92% | >= 80% | pass |
+| G18 AI p99 / step p99, both builds 6 seeds at once | 6.31 / 8.01 ms | 6.95 / 9.05 ms | step +15% | pass |
+| G19 omniscience notes / audit shots per match | 0 / 0.1 | 0 / 0.3 (most 2) | about 0 | notes pass, shots up |
+| G20 determinism | | thread and repeat tests pass | | pass |
+| G21 Empire wins, normal 40 seeds (ticket lead) | 60% (+9.4) | 52% (+3.0) | 40 to 60% | pass |
+| G22 ladder: G1 median easy / normal / hard / elite | 1.77 / 1.87 / 1.79 / 1.77 s | 0.42 / 0.13 / 0.08 / 0.02 s | monotone, easy >= 0.45 | monotone, easy 0.42 |
+
+The player-shaped probe (an Empire shooter that cannot die taps one rebel
+of a squad of four every 0.45 s from 20 to 40 m; normal, 86 trials):
+
+| | victim hidden by 2 s | alive at 3 s | first move | allies' first response | allies responding within 1.5 s | allies in cover by 2 s | squad's first / second return shot | return fire within 2 s |
+|---|---|---|---|---|---|---|---|---|
+| before | 35% | 19% | 0.39 s | 0.38 s | 52% | 75% | 0.90 / 1.15 s | 72% |
+| after | 48% | 31% | 0.07 s | 0.36 s | 81% | 70% | 1.17 / 1.43 s | 58% |
+
+On hard and elite the same probe: allies responding within 1.5 s 62 ->
+93% and 46 -> 90%, victims hidden by 2 s 22 -> 49% and 24 -> 51%.
+
+The usual columns (Empire / Rebels where split):
+
+| | wins Empire | median match | kills / min | K/D Empire | accuracy | headshots | captures / min | stopped | reaction |
+|---|---|---|---|---|---|---|---|---|---|
+| easy, before | 55% | 5.2 min | 48.4 | 1.05 | 13.3 / 11.9% | 9.1 / 11.6% | 0.63 | 70% | 0.85 s |
+| easy, after | 30% | 6.0 min | 38.5 | 1.08 | 13.0 / 11.8% | 11.1 / 11.2% | 0.59 | 78% | 0.86 s |
+| normal 1-20, before | 50% | 4.1 min | 61.5 | 1.10 | 18.0 / 12.8% | 8.3 / 17.1% | 0.53 | 88% | 0.68 s |
+| normal 1-20, after | 45% | 5.5 min | 44.5 | 1.13 | 17.7 / 13.2% | 9.0 / 17.6% | 0.54 | 92% | 0.68 s |
+| normal 21-40, before | 70% | 4.0 min | 60.2 | 1.11 | 18.3 / 12.6% | 7.7 / 17.0% | 0.68 | 87% | 0.68 s |
+| normal 21-40, after | 60% | 5.2 min | 45.9 | 1.12 | 17.5 / 12.7% | 9.1 / 18.8% | 0.44 | 92% | 0.68 s |
+| hard, before | 85% | 3.5 min | 74.5 | 1.23 | 22.6 / 14.9% | 8.0 / 20.3% | 0.41 | 97% | 0.47 s |
+| hard, after | 80% | 5.1 min | 49.6 | 1.21 | 21.2 / 14.7% | 9.1 / 21.2% | 0.38 | 98% | 0.50 s |
+| elite, before | 95% | 3.3 min | 82.3 | 1.17 | 26.9 / 17.6% | 8.0 / 23.2% | 0.17 | 100% | 0.34 s |
+| elite, after | 55% | 4.7 min | 56.8 | 1.04 | 24.5 / 18.1% | 8.9 / 24.8% | 0.17 | 100% | 0.35 s |
+
+What it means:
+
+- **Being shot at:** bots now move at the first hit (median 0.13 s) and
+  reach a spot that hides them twice as often; survival at 3 s rose 9
+  points. They still move only about a metre in the first second: the
+  nearest hiding point is usually 2 to 4 m away, and in a duel they only
+  take a step (critique 1).
+- **Friends:** the squad and anyone within 30 m now turn and act within
+  0.7 s on the median (before most never did within 2 s), and the
+  player-shaped probe has 81% of allies responding within 1.5 s (52%).
+- **Return fire fell** (G6 56 -> 42%, allies 15 -> 9%, the probe's return
+  fire within 2 s 72 -> 58%): bots that run or duck do not shoot in that
+  time. The duel rule and the peek fixes recovered a few points; the rest
+  is the trade the design made between hiding and trading shots. The
+  next levers are allies with a line engaging instead of taking cover,
+  and peeks chosen for a line to the shooter (critique 10).
+- **Pace:** matches are 30% longer and bots spend 55% of their time on
+  the objective (75%), with captures 82% of before on 40 seeds. The
+  first measured build kept bots in cover as long as they could see a
+  fight (50%, captures 0.39 and 0.32 per minute); leaving after the hold
+  unless still shot at brought most of it back.
+- **Faction balance moved toward even on every level** (elite 95 -> 55%
+  Empire, normal over 40 seeds 60 -> 52%) without touching a weapon
+  number: the first hit no longer decides as many fights. Easy now
+  favours the Rebels (30% Empire); still your decision.
+- **Cost:** AI p99 per tick +10% and the step p99 +13% with both builds
+  run the same way; the 4.5 ms absolute target was already missed before
+  on this machine.
