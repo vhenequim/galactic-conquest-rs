@@ -1,7 +1,10 @@
 # Clone Wars: Republic clones against CIS droids
 
-> **Status (2026-11-04):** final spec, not built. Nothing in the code has
-> changed. It moves the game from the Galactic Civil War (Empire against
+> **Status (2026-11-04):** final spec. CW1a is built on branch `cw1a`
+> (not merged; see "CW1a status" in section 11.2): droid skeletons and
+> banks, the per-model hitbox fit, the B1 as an extra class, the three
+> class blocks and the hits-to-kill tests. Nothing a match plays has
+> changed yet. It moves the game from the Galactic Civil War (Empire against
 > Rebels) to the Clone Wars (Republic against the CIS). Values marked
 > **(ours)** are not in the original data: they are our design and must be
 > checked in `battle-lab` and in play-tests. Section 1.3 lists every place
@@ -677,6 +680,158 @@ dir (`out/cw/target`), and touches only the CW1a column above.
 | `soldier` | Read `SkeletonName`; layer the class's banks (`bdroid` 11 clips, `sbdroid` 27, `sbdroidfp` 3) over `human_0`/`human_1` (`load.rs:180-206, 324`). The hitbox fit (5.3) and its install tests (C21). The animation role list (8.3). The B2 fire point (3.3). | L |
 | `battle-scene` | `extra_classes` in `LoadOptions` (`load.rs:190-202`) so `cis_inf_marine` loads. Expose each class's ordnance colour. A CW arena added beside the GCW one (the GCW arena and its `imp`/`all` teams stay as they are). Install tests for `tat2c_con`. | M |
 | `battle-sim` (no R1 file) | `name`, `movement`, `fire_point` and `taken` on the class block (the `taken` type and its tests only; wiring it into the damage call waits for CW1b); the three CW class blocks; era and roster types in `setup.rs` as new types; hits-to-kill and 5% margin tests (C3). | M |
+
+#### CW1a status (built 2026-11-04, branch `cw1a`)
+
+What was built, and what it measured. Nothing a match plays changed: the
+lab's state hashes on `tat2g_con` (seeds 1 to 6) are the same before and
+after, and every GCW test passes.
+
+**`soldier`.** `load_soldier_with` takes `LoadSettings { hitboxes }`;
+`load_soldier` is unchanged (equal hitboxes).
+
+- *Skeletons.* A class whose `SkeletonName` is not human is bound to that
+  skeleton's `zaf_` from its side file: the B1 to `bdroid` (27 joints),
+  the B2 to `sbdroid` (27). The clone stays on `human_0` (31).
+- *Banks.* The class's own bank is layered over `human_0` and `human_1`:
+  a role plays the bank's clip named like the human one (`human` replaced
+  by the bank, with or without `_full`), else the human clip.
+  `SoldierAsset::roles` records which. The droid banks and the human
+  clips both carry human bone lengths (a B1 clip puts the hand 0.24 m
+  past the elbow; its skeleton has 0.33 m), and the joint frames match
+  `human_0` to 0.3 degrees, so on a droid skeleton clips keep their
+  rotations and only the root translations (`DummyRoot`, `bone_root`);
+  every other joint keeps its bind length. Human rigs are unchanged.
+- *Animation roles* (35 third-person roles; none missing):
+
+  | Class | Own clips | Human fallback |
+  |---|---|---|
+  | B1 (`bdroid`, 11 clips) | 9: idle, alert idle, walk and alert walk, run and alert run, sprint, shoot, reload | 26: run backward (both), all 6 crouch moves and idles, crouch shoot and reload, 4 turns, jump, fall, both landings, 4 hit reactions, 4 deaths |
+  | B2 (`sbdroid`, 27 clips) | 22: every stand and crouch idle and move, sprint, jump, both landings, shoot, crouch shoot, reload, crouch reload | 13: 4 turns, fall, 4 hit reactions, 4 deaths |
+  | B2 first person (`sbdroidfp` over `humanfp`) | idle, run, shoot | reload, jump, jump land, flail |
+
+  The B1's first person (`cis_1st_bdroid`) plays `humanfp`. The fallback
+  roles look right on the droid rigs in the preview sheets (the B1's
+  human death falls and lies as a B1), but each still needs its CW1b
+  screenshot check in the game.
+- *Hitbox fit* (`HitboxRule::Model`, `HitboxRig::fit_model`, run at load:
+  about 0.2 to 0.4 s per class in a release build). The same rules for
+  every class: each part's vertices get a capsule (97% coverage); the head
+  takes the smallest capsule along its main direction or a body axis; a
+  trunk part stands upright or lies across the body, whichever is smaller;
+  a model with no head vertices (the B2) takes its chest vertices above
+  the shoulders as its head; trunk vertices more than 6 cm above the
+  shoulders are gear (the B1's antenna); a trunk capsule never reaches
+  above the head's lowest vertex or 6 cm above the shoulders; a part
+  with no vertices gets no capsule (the B2's neck); a capsule moves with
+  the joint its vertices are skinned to (the B2's head with its ribcage).
+  Then one torso scale and one limb scale (at most 1.6 apart) put the
+  hitboxes at 1.25 times the visible model, front and side, over idle,
+  aim, two run instants and (clone only) crouch, and a head scale puts
+  the head zone at 1.0 times the visible head. The "visible head" is what
+  a viewer sees of the head's triangles (nearest triangle per cell).
+  The values are an output of the fit, recomputed at load; the install
+  tests (`crates/soldier/tests/clone_wars.rs`) pin them, and
+  `cargo run --release -p soldier --example hitbox_fit` prints them. No
+  `hitbox` block was added to `tuning.ron` (see the deviations below).
+- *Measured* (m², 1 cm cells; *holes*: model no ray hits; *phantom*:
+  hitbox with no model behind it; *cover*: share of the visible head whose
+  ray hits the head zone first):
+
+  | Class, pose, view | Model | Hitboxes (÷ model) | Holes | Phantom | Head zone | Visible head (÷) | Cover |
+  |---|---|---|---|---|---|---|---|
+  | Clone idle front | 0.734 | 0.892 (1.22) | 0.015 | 0.173 | 0.079 | 0.081 (0.99) | 88% |
+  | Clone idle side | 0.747 | 0.927 (1.24) | 0.018 | 0.198 | 0.084 | 0.076 (1.09) | 90% |
+  | Clone aim front | 0.664 | 0.835 (1.26) | 0.015 | 0.186 | 0.072 | 0.074 (0.97) | 87% |
+  | Clone run front | 0.657 | 0.803 (1.22) | 0.010 | 0.156 | 0.066 | 0.076 (0.87) | 78% |
+  | Clone run side | 0.781 | 0.988 (1.27) | 0.040 | 0.247 | 0.084 | 0.077 (1.09) | 89% |
+  | Clone crouch front | 0.600 | 0.774 (1.29) | 0.008 | 0.182 | 0.074 | 0.083 (0.89) | 79% |
+  | B1 idle front | 0.361 | 0.452 (1.25) | 0.021 | 0.112 | 0.022 | 0.017 (1.26) | 95% |
+  | B1 idle side | 0.354 | 0.436 (1.23) | 0.059 | 0.142 | 0.013 | 0.020 (0.64) | 26% |
+  | B1 aim front | 0.346 | 0.455 (1.31) | 0.022 | 0.131 | 0.021 | 0.017 (1.26) | 96% |
+  | B1 run front | 0.351 | 0.449 (1.28) | 0.027 | 0.125 | 0.023 | 0.017 (1.37) | 98% |
+  | B1 run side | 0.374 | 0.448 (1.20) | 0.070 | 0.143 | 0.017 | 0.020 (0.85) | 46% |
+  | B2 idle front | 0.721 | 0.937 (1.30) | 0.032 | 0.248 | 0.035 | 0.042 (0.83) | 63% |
+  | B2 idle side | 0.604 | 0.677 (1.12) | 0.071 | 0.143 | 0.027 | 0.022 (1.20) | 65% |
+  | B2 aim front | 0.658 | 0.909 (1.38) | 0.019 | 0.270 | 0.033 | 0.036 (0.93) | 62% |
+  | B2 run front | 0.660 | 0.893 (1.35) | 0.021 | 0.253 | 0.035 | 0.047 (0.75) | 61% |
+  | B2 run side | 0.622 | 0.723 (1.16) | 0.077 | 0.178 | 0.029 | 0.025 (1.16) | 66% |
+
+  From behind, the silhouettes and hitbox areas equal the front's; only
+  the zone split differs (the head is partly hidden behind the chest or
+  the pack). Scales chosen: clone torso 1.32, limbs 0.83, head 0.80; B1
+  1.21, 0.47, 0.77; B2 1.30, 0.51, 0.59 (all on the vertex-fitted radii).
+  Front areas: the clone 0.80 to 0.89 m², the B1 0.45 (half a clone, as
+  5.3 expected), the B2 0.89 to 0.94 (a little more than a clone).
+  For reference, the GCW's equal hitboxes, unchanged: stormtrooper
+  1.24 to 1.31, rebel 1.14 to 1.22 (front and side, every pose).
+- *Gate C21:* body ratio 1.15 to 1.35: **met** by the clone (1.22 to
+  1.29) and the B1 (1.20 to 1.31; its crouch, not gated, 1.08 to 1.10);
+  **missed narrowly** by the B2 (front 1.30 to 1.38, side 1.12 to 1.18).
+  Head ratio 0.8 to 1.2: **met** by the clone (0.87 to 1.09); **missed**
+  by the B1 (front 1.26 to 1.37, side 0.64 to 0.85: a long, thin snout in
+  one capsule) and partly by the B2 (0.75 to 1.20). Head cover 90%:
+  **missed** by every class (clone 78 to 90%, B1 95 to 98% from the front
+  but 25 to 46% from the side, B2 61 to 67%). B2 head centre within 5 cm:
+  **missed** (7 to 8 cm: its "head" is a flat dome on the chest; the
+  capsule covering it sits above it). One capsule per head cannot meet
+  the ratio and the cover together on these heads; CW1b decides between a
+  two-capsule head for the droids, a cover target instead of a ratio
+  target, or a gate change. The install tests pin today's numbers so a
+  change shows.
+- *B2 fire point:* on `bone_r_forearm`, at (0.424, -0.015, -0.024) in
+  its frame: the far end of the forearm's own vertices, 0.42 m from the
+  elbow and 4.4 cm past the wrist joint (not "0.12 m along" as 3.3
+  guessed). Aiming, it sits in front of the chest at shoulder height and
+  points forward. `tuning.ron` records it; a `battle-sim` install test
+  checks the two agree to 2 mm. `gctool soldier --hitboxes model` draws
+  it.
+
+**`battle-scene`.** `load_battle_with_classes(lvl, mission, options,
+&["cis_inf_marine"])` adds the class to its side file's sublevels and
+puts it in `scene.units` for that side's team (the mission's class lists
+stay as they are). `UnitData::bolt_look()` gives the main gun's ordnance
+texture and glow: DC-15A `com_sfx_laser_blue` (92, 136, 250), E-5 and
+wrist blaster `com_sfx_laser_red` (253, 43, 43). `test_arena_cw()` is
+the test arena with teams `rep` and `cis` (the clone, the B2, and the B1
+as an extra unit); `test_arena()` is unchanged. Install tests:
+`tat2c_con` loads with sides `rep` and `cis`, 28 units and 150 tickets
+each, the same six posts, the three classes with their skeletons,
+weapons and original numbers.
+
+**`battle-sim`.** The class block gains `name`, `movement` (run and
+sprint speeds, may sprint, may slide, turn limit), `taken` (per zone,
+with `explosive` reserved), `fire_point`, `ticket_cost` and
+`suppression`. The match applies the name and the speeds; the rest is
+data for CW1b and later. The three blocks follow section 3 with the
+decisions of 13: B2 265 HP and head x0.5 taken (constants for the 190 HP
+fallback), ticket costs clone 1.0, B1 0.5, B2 1.0, droid suppression 0.5.
+The B2 has no bot fire block of its own (the shared bursts), since
+section 3.3 sets none. `Era`, `SideRules`, `RosterEntry` and
+`SquadRules` are new types in `setup.rs` (`TeamSetup` keeps its shape):
+`Era::clone_wars()` (24 against 30, one B2 per CIS squad of 4 or 5, at
+most 8) and `Era::galactic_civil_war()`. Gate C3: every row of the
+table in 3.4 is a unit test, and the 5% margin rule holds for the
+DC-15A on a clone, a B1, a B2 and the fallback B2, the E-5 on a clone
+and the wrist blaster on a clone, at 0 m and beyond each falloff.
+
+**Deviations from this spec, and why.**
+
+- `extra_classes` is an argument of `load_battle_with_classes`, not a
+  `LoadOptions` field: the R1 files (`battle-lab/src/lib.rs`,
+  `battle-ai/src/tests.rs`) and `battle-nav` build `LoadOptions` with
+  two-field literals, and a new field would have meant editing them.
+- No `hitbox` block in `tuning.ron`: the fit is deterministic and runs at
+  load, so a stored copy could only drift from the model. The install
+  tests and the `hitbox_fit` example record the values instead.
+- The fit scales torso and limbs separately (at most 1.6 apart) and adds
+  the chest-top cap, beyond 5.3's single scale: one scale left the B1 at
+  1.36 front and 1.13 side, and the B2's chest swallowed its head.
+- No era files yet (`crates/battle/assets/eras/*.ron`): the types exist
+  with built-in values; CW1b adds the files with `--era`.
+- `MatchSetup::from_scene` on `tat2c_con` or `test_arena_cw` still picks
+  the CIS's first `*_inf_rifleman`, the B2: the roster replaces it in
+  CW1b.
 
 **CW1b, right after R1 is committed and its baseline blessed on
 `tat2g_con` (about 2 weeks):**
