@@ -24,15 +24,29 @@ impl Pcm {
         if self.rate == 0 { 0.0 } else { self.frames() as f32 / self.rate as f32 }
     }
 
+    /// Highest sample rate a clip may claim; a WAV player refuses rate 0.
+    pub const MAX_RATE: u32 = 192_000;
+
+    /// Whether it can be played: a sane rate, at most 8 channels, and at
+    /// least one frame. A mod's bank (untrusted) can say anything.
+    pub fn is_playable(&self) -> bool {
+        (1..=Pcm::MAX_RATE).contains(&self.rate) && (1..=8).contains(&self.channels) && self.frames() > 0
+    }
+
     /// Largest absolute sample, 0..1.
     pub fn peak(&self) -> f32 {
         self.samples.iter().map(|s| i32::from(*s).unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0
     }
 
-    /// A 16-bit PCM WAV file of the samples.
+    /// A 16-bit PCM WAV file of the samples. The rate is clamped to
+    /// 1..=[`Pcm::MAX_RATE`] (a WAV of rate 0 makes the player panic), and
+    /// the data to what a WAV header can count.
     pub fn to_wav(&self) -> Vec<u8> {
         let ch = self.channels.max(1);
-        let data_len = (self.samples.len() * 2) as u32;
+        let rate = self.rate.clamp(1, Pcm::MAX_RATE);
+        let max_samples = (u32::MAX as usize - 36) / 2;
+        let samples = &self.samples[..self.samples.len().min(max_samples)];
+        let data_len = (samples.len() * 2) as u32;
         let mut out = Vec::with_capacity(44 + data_len as usize);
         out.extend_from_slice(b"RIFF");
         out.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -40,13 +54,13 @@ impl Pcm {
         out.extend_from_slice(&16u32.to_le_bytes());
         out.extend_from_slice(&1u16.to_le_bytes()); // PCM
         out.extend_from_slice(&ch.to_le_bytes());
-        out.extend_from_slice(&self.rate.to_le_bytes());
-        out.extend_from_slice(&(self.rate * 2 * u32::from(ch)).to_le_bytes());
-        out.extend_from_slice(&(2 * ch).to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&rate.saturating_mul(2 * u32::from(ch)).to_le_bytes());
+        out.extend_from_slice(&ch.saturating_mul(2).to_le_bytes());
         out.extend_from_slice(&16u16.to_le_bytes());
         out.extend_from_slice(b"data");
         out.extend_from_slice(&data_len.to_le_bytes());
-        for s in &self.samples {
+        for s in samples {
             out.extend_from_slice(&s.to_le_bytes());
         }
         out
@@ -135,5 +149,20 @@ mod tests {
         assert_eq!(quad.fold_to_stereo(1.0).samples, [100, 200]);
         let front = Pcm { rate: 1, channels: 2, samples: vec![1, 2, 3, 4] };
         assert_eq!(front.with_channels_of(&front).samples, [1, 2, 1, 2, 3, 4, 3, 4]);
+    }
+
+    #[test]
+    fn a_clip_without_a_rate_is_not_playable_and_never_writes_rate_0() {
+        // A bank entry without a Frequency tag decodes at rate 0.
+        let bad = Pcm::mono(0, vec![1, 2, 3]);
+        assert!(!bad.is_playable());
+        let w = bad.to_wav();
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 1);
+        assert!(!Pcm::mono(u32::MAX, vec![1]).is_playable());
+        assert!(!Pcm::mono(22050, Vec::new()).is_playable());
+        assert!(Pcm::mono(22050, vec![1]).is_playable());
+        // An absurd rate does not overflow the byte rate.
+        let w = Pcm { rate: u32::MAX, channels: 8, samples: vec![0; 8] }.to_wav();
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), Pcm::MAX_RATE);
     }
 }
