@@ -155,7 +155,8 @@ pub fn write_baseline(path: &Path, b: &Baseline) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let pretty = ron::ser::PrettyConfig::new().depth_limit(3);
+    // LF on every platform (ron's default is CRLF on Windows).
+    let pretty = ron::ser::PrettyConfig::new().depth_limit(3).new_line("\n");
     let mut text = ron::ser::to_string_pretty(b, pretty)?;
     text.push('\n');
     std::fs::write(path, text)?;
@@ -199,6 +200,7 @@ mod tests {
         let path = dir.join("b.ron");
         write_baseline(&path, &b).unwrap();
         assert_eq!(read_baseline(&path).unwrap(), b);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains('\r'), "LF line endings");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
