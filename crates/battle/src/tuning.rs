@@ -264,20 +264,27 @@ pub struct AudioTuning {
     /// Multiplies every sound's `RollOff` exponent (below 1: far sounds
     /// carry further).
     pub roll_off_scale: f32,
-    /// Beyond this distance (metres) a shot or impact plays its distant
-    /// version: duller (low-passed).
+    /// Beyond this distance (metres) a shot plays its distant version:
+    /// duller (low-passed). (The game's impacts are silent from 60 m.)
     pub distant_from: f32,
     /// Cut-off of the distant and occluded versions, Hz.
     pub dull_cutoff: f32,
     /// Volume factor of a sound with a wall between it and the listener
     /// (one ray through the map's collision); it also plays dull.
     pub occluded_gain: f32,
+    /// Volume factor of a sound behind the listener: a front/back cue,
+    /// which the stereo pan alone does not give.
+    pub behind_gain: f32,
+    /// Volume factor of the player's own hurt grunt (the stock lines are
+    /// mastered about 10 dB above the rifle).
+    pub hurt_gain: f32,
     /// Most occlusion rays cast per frame; sounds past that are not tested.
     pub occlusion_rays: u32,
     /// Bots' footsteps are heard within this distance, metres.
     pub footstep_range: f32,
-    /// Chance another soldier's wound line plays on a hit (the game's own
-    /// is 0.85, for one soldier; 56 make a chorus).
+    /// Chance another soldier's wound line plays on a hit; it replaces
+    /// the property's own PlayProbability (0.85, made for one soldier; 56
+    /// make a chorus).
     pub pain_chance: f32,
     /// A team's tickets at or below this share of the start: the
     /// announcer's "defeat / victory imminent" (the mission's 0.1).
@@ -297,6 +304,8 @@ impl Default for AudioTuning {
             distant_from: 60.0,
             dull_cutoff: 1500.0,
             occluded_gain: 0.5,
+            behind_gain: 0.75,
+            hurt_gain: 0.5,
             occlusion_rays: 24,
             footstep_range: 35.0,
             pain_chance: 0.4,

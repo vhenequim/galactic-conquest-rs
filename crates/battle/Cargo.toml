@@ -59,3 +59,6 @@ bevy_egui = { version = "0.43.1", default-features = false, features = ["render"
 [dev-dependencies]
 # The lab, to check that a spectated seed plays the lab's match.
 battle-lab.workspace = true
+# Bevy's audio backend, to test the listener's pan against rodio itself
+# (the version Bevy uses, from Cargo.lock; nothing new is fetched).
+rodio = { version = "=0.22.2", default-features = false }

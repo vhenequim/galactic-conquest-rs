@@ -61,20 +61,26 @@
     same_fire_enemy_pitch: 0.88,
     effects: (
         impact: "imp_weap_ord_exp",           // every bolt's CollisionSound, 21 variants
-        whiz: "com_weap_inf_ord_hum_sm",      // the bolt's OrdnanceSound, played at a near miss
+        whiz: "com_weap_inf_ord_hum_sm",      // the bolt's in-flight loop: baked at load into a short pass-by (falling pitch, decay to silence)
         reload: "com_weap_inf_reload_med",
         dry_fire: "com_weap_inf_ammo_empty",
         captured: "com_blg_commandpost_capture",
         lost: "com_blg_commandpost_lost",
-        neutralized: "com_blg_commandpost_goodie",
+        // Neutralizing an enemy post: the capture stinger, lower. (The game
+        // has no event sound for it; com_blg_commandpost_goodie/baddie are
+        // a held post's looping idle hum, not stingers.)
+        neutralized: "com_blg_commandpost_capture",
+        neutralized_pitch: 0.85,
         alarm: "com_weap_inf_timebomb_timer",
     ),
-    // The game plays one impact for every material. Its 21 variants fall
-    // in families of near ids that measure alike (dull and low: sand;
-    // bright and cracking: stone; a guess, nobody listened): these play
-    // on the ground and on walls. An empty list uses all 21.
-    impact_ground: ["50e063d9", "51e0656c", "52e066ff"],
-    impact_wall: ["5b08b05c", "5c08b1ef", "5a08aec9", "5708aa10", "5808aba3", "6508c01a", "6608c1ad"],
+    // The game plays one impact for every material. Measured, its 21
+    // variants fall in two clusters: five tonal, dull thuds (ground) and
+    // sixteen noisy sizzles (walls). An empty list uses all 21.
+    impact_ground: ["50e063d9", "51e0656c", "52e066ff", "5b08b05c", "5c08b1ef"],
+    impact_wall: [
+        "5a08aec9", "5708aa10", "5808aba3", "6508c01a", "6608c1ad", "b7b2260d", "a9b21003", "690b04fd",
+        "5b0aeef3", "d2035b83", "5d9aae25", "5c9aac92", "579aa4b3", "599aa7d9", "639ab797", "53985fd0",
+    ],
     // The player's side's officer (the mission's own lines).
     announcer: (
         captured: "{v}_off_com_report_captured_commandpost",
@@ -85,19 +91,25 @@
         defeat_near: "{v}_off_defeat_im",
         victory_near: "{v}_off_victory_im",
     ),
-    // Bot callouts (audio::Callout): the soldier's own voice set. The
-    // first entry of a list sets the line's falloff.
+    // Bot callouts: the soldier's own voice set. The bots' callouts
+    // (battle_sim::agents::CalloutKind: contact, taking_fire, man_down,
+    // moving, covering, reloading) play by themselves; the other keys are
+    // for audio::Callout.
     callouts: {
         "contact": ["{v}1_inf_pc_com_hostile", "{v}1_inf_chatter_AcquiredTarget"],
         "taking_fire": ["{v}1_inf_pc_com_backup"],
         "moving": ["{v}1_inf_pc_com_clear_area"],
         "man_down": ["{v}1_inf_chatter_NearbyFriendlySlaughter"],
-        "reloading": ["{v}1_inf_pc_com_ammo"],
+        "covering": ["{v}1_inf_pc_com_defend"],  // "defend this position": the closest stock line
+        "reloading": ["{v}1_inf_pc_com_ammo"],     // "need ammo": no stock reload line
         "grenade": ["{v}1_inf_chatter_Grenade"],
         "need_medic": ["{v}1_inf_pc_com_bacta"],
         "enemy_down": ["{v}1_inf_chatter_NearbyEnemySlaughter", "{v}1_inf_chatter_HeadshotKill"],
         "acknowledge": ["{v}_response_follow"],
     },
+    // A shout heard near the caller, not a radio call: full to 10 m,
+    // silent from 90 m (before roll_off_scale).
+    callout_falloff: (min: 10.0, max: 90.0, roll_off: 2.0),
     // Per voice: the droids answer "Roger roger" when they move out.
     voice_callouts: {
         "cis": {

@@ -1,12 +1,13 @@
 //! The match's events as sounds: shots, impacts, near misses, other
 //! soldiers' footsteps, pain and deaths where they happen; the player's
-//! reload and dry fire; the command post stingers and the announcer.
+//! reload and dry fire; the command post stingers and the announcer; the
+//! bots' callouts (`AgentNote::Callout`) in their own voices.
 
-use battle_sim::TeamId;
 use battle_sim::events::{MatchEvent, NoiseKind, noise};
+use battle_sim::{AgentNote, PostId, TeamId};
 use bevy::prelude::*;
 
-use super::{Sound, SoundKind};
+use super::{Callout, Sound, SoundKind};
 use crate::TuningRes;
 use crate::camera::WorldCamera;
 use crate::game::{MatchRes, MatchRestarted, SimEvent};
@@ -16,12 +17,17 @@ use crate::posts::viewer_team;
 const SHOT_RANGE: f32 = 450.0;
 /// Impacts, pain and deaths farther than this are not heard, metres.
 const NEAR_RANGE: f32 = 120.0;
+/// Callouts farther than this are not heard, metres.
+const CALLOUT_RANGE: f32 = 150.0;
 
 /// What the announcer has said this match.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct AnnounceState {
     /// Each team's low-tickets line was played.
     pub low: [bool; 2],
+    /// The viewer's posts the enemy neutralized (the "lost" stinger has
+    /// played; the enemy's capture of it only gets the announcer's line).
+    pub lost: Vec<PostId>,
 }
 
 /// The kinds a post captured by `team` plays for a viewer of `viewer`:
@@ -48,6 +54,7 @@ pub fn match_sounds(
     tuning: Res<TuningRes>,
     mut state: ResMut<AnnounceState>,
     mut sounds: MessageWriter<Sound>,
+    mut callouts: MessageWriter<Callout>,
     ear: Query<&GlobalTransform, With<WorldCamera>>,
 ) {
     if restarted.read().count() > 0 {
@@ -111,13 +118,20 @@ pub fn match_sounds(
                 };
                 sounds.write(sound);
             }
-            MatchEvent::PostCaptured { team, .. } => {
+            MatchEvent::PostCaptured { post, team, .. } => {
                 let [sting, line] = captured(*team, viewer);
-                sounds.write(Sound::new(sting).volume(0.7));
+                // A post of ours the enemy neutralized already rang "lost".
+                let was_lost = state.lost.iter().position(|p| p == post).map(|i| state.lost.swap_remove(i));
+                if was_lost.is_none() || *team == viewer {
+                    sounds.write(Sound::new(sting).volume(0.7));
+                }
                 sounds.write(Sound::new(line));
             }
-            MatchEvent::PostNeutralized { from, .. } => {
+            MatchEvent::PostNeutralized { post, from, .. } => {
                 if *from == viewer {
+                    if !state.lost.contains(post) {
+                        state.lost.push(*post);
+                    }
                     sounds.write(Sound::new(SoundKind::Lost).volume(0.6));
                     sounds.write(Sound::new(SoundKind::AnnounceLost));
                 } else {
@@ -141,6 +155,14 @@ pub fn match_sounds(
             }
             MatchEvent::DefeatTimer { seconds_left: Some(_), .. } => {
                 sounds.write(Sound::new(SoundKind::Alarm).volume(0.6));
+            }
+            // A bot's callout: its side's line where it stands.
+            MatchEvent::Agent(AgentNote::Callout { soldier, kind }) if Some(*soldier) != me => {
+                if let Some(s) = m.soldier(*soldier)
+                    && near(s.head(), CALLOUT_RANGE)
+                {
+                    callouts.write(Callout { soldier: *soldier, at: s.head(), kind: (*kind).into() });
+                }
             }
             _ => {}
         }

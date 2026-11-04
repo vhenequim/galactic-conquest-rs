@@ -18,21 +18,29 @@
 //! audio pans them (the listener sits on the world camera), and
 //! [`falloff`] fades them with distance by each sound property's own
 //! `MinDistance`, `MaxDistance` and `RollOff`, scaled by the tuning.
-//! Beyond `audio.distant_from` a shot or impact plays its distant copy
-//! (low-passed); a wall between it and the ear (one ray through the
-//! map's collision) makes it quieter and dull too.
+//! Beyond `audio.distant_from` a shot plays its distant copy (low-passed;
+//! the game's impacts are silent from 60 m anyway); a wall between any
+//! sound and the ear (one ray through the map's collision) makes it
+//! quieter and dull too, and a sound behind the listener plays a little
+//! quieter (`audio.behind_gain`), a cue rodio's left/right pan lacks.
+//! Positional sounds are lifted by [`SPATIAL_COMPENSATION`] so a sound
+//! straight ahead is as loud as a non-positional one.
 //!
 //! How much plays. At most a few copies of one sound play at once
 //! ([`SoundKind::voices`]), loudest first: a 56-soldier firefight would
-//! otherwise start hundreds a second. Suppression muffles everything but
+//! otherwise start hundreds a second. The announcer is one voice: a line
+//! that comes while another plays waits its turn. Suppression muffles everything but
 //! the player's own rifle, hits and the shots aimed at them
 //! ([`SoundKind::muffled`]). Volumes are in `tuning.ron` (`audio`:
 //! master, sfx, music, voice, ambience) and reload with it.
 //!
-//! The bot callout hook: write a [`Callout`] (a soldier, where it is,
-//! what it says: [`CalloutKind`]) and the soldier's side's chatter line
-//! plays there (`callouts` in the table; the droids say "Roger roger" when
-//! they move). Nothing in the bots writes one yet.
+//! Callouts: the bots' own (`AgentNote::Callout` from the simulation:
+//! contact, taking fire, man down, moving, covering, reloading) play by
+//! themselves ([`route`]); anything else can write a [`Callout`] (a
+//! soldier, where it is, what it says: [`CalloutKind`]). The soldier's
+//! side's chatter line plays there (`callouts` in the table; the droids
+//! say "Roger roger" when they move), one per soldier every
+//! [`CALLOUT_GAP`] seconds.
 //!
 //! Loading runs on a thread ([`load`]); the synthesized sounds play until
 //! it is done, and for anything the install lacks.
@@ -42,7 +50,7 @@ pub mod music;
 pub mod route;
 pub mod table;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -55,6 +63,11 @@ use bevy::prelude::*;
 use crate::camera::WorldCamera;
 use crate::game::MatchRes;
 use load::{ANY, ClipParams, LoadRequest, LoadedSounds, SetKey, Surface};
+
+/// Positional sounds are multiplied by this: rodio's pan gives a sound
+/// straight ahead 0.75 per channel (1.0 and 0.5 fully to one side), a
+/// non-positional one plays at 1.0.
+pub const SPATIAL_COMPENSATION: f32 = 4.0 / 3.0;
 
 /// Sample rate of the synthesized sounds.
 pub const RATE: u32 = 44_100;
@@ -155,6 +168,18 @@ impl SoundKind {
             k if k.is_announcer() => 1,
             _ => 4,
         }
+    }
+
+    /// The kind its voices are counted under: the announcer's lines share
+    /// one voice (one officer), every other kind has its own.
+    pub fn voice_key(self) -> SoundKind {
+        if self.is_announcer() { SoundKind::AnnounceCaptured } else { self }
+    }
+
+    /// The rifles: the only sounds that carry far enough to play their
+    /// distant copy (the game's impacts are silent from 60 m).
+    pub fn is_fire(self) -> bool {
+        matches!(self, SoundKind::Blaster | SoundKind::FriendBlaster | SoundKind::EnemyBlaster)
     }
 
     /// The volume factor of this sound while suppression muffles the
@@ -267,7 +292,8 @@ impl SoundKind {
     }
 }
 
-/// What a bot calls out.
+/// What a bot calls out: the simulation's callouts
+/// (`battle_sim::agents::CalloutKind`) and a few more lines the table has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CalloutKind {
     /// Enemy spotted.
@@ -275,6 +301,8 @@ pub enum CalloutKind {
     TakingFire,
     Moving,
     ManDown,
+    /// Giving cover fire.
+    Covering,
     Reloading,
     Grenade,
     NeedMedic,
@@ -284,11 +312,12 @@ pub enum CalloutKind {
 }
 
 impl CalloutKind {
-    pub const ALL: [CalloutKind; 9] = [
+    pub const ALL: [CalloutKind; 10] = [
         CalloutKind::Contact,
         CalloutKind::TakingFire,
         CalloutKind::Moving,
         CalloutKind::ManDown,
+        CalloutKind::Covering,
         CalloutKind::Reloading,
         CalloutKind::Grenade,
         CalloutKind::NeedMedic,
@@ -303,11 +332,26 @@ impl CalloutKind {
             CalloutKind::TakingFire => "taking_fire",
             CalloutKind::Moving => "moving",
             CalloutKind::ManDown => "man_down",
+            CalloutKind::Covering => "covering",
             CalloutKind::Reloading => "reloading",
             CalloutKind::Grenade => "grenade",
             CalloutKind::NeedMedic => "need_medic",
             CalloutKind::EnemyDown => "enemy_down",
             CalloutKind::Acknowledge => "acknowledge",
+        }
+    }
+}
+
+impl From<battle_sim::agents::CalloutKind> for CalloutKind {
+    fn from(k: battle_sim::agents::CalloutKind) -> Self {
+        use battle_sim::agents::CalloutKind as Sim;
+        match k {
+            Sim::Contact => CalloutKind::Contact,
+            Sim::TakingFire => CalloutKind::TakingFire,
+            Sim::ManDown => CalloutKind::ManDown,
+            Sim::Moving => CalloutKind::Moving,
+            Sim::Covering => CalloutKind::Covering,
+            Sim::Reloading => CalloutKind::Reloading,
         }
     }
 }
@@ -519,7 +563,7 @@ impl Sound {
 }
 
 /// A bot calls out: its side's chatter line plays where it stands. The
-/// hook for the bots; nothing writes one yet.
+/// bots' own callouts arrive this way from [`route`].
 #[derive(Message, Debug, Clone, Copy)]
 pub struct Callout {
     pub soldier: SoldierId,
@@ -554,6 +598,8 @@ pub struct SoundBank {
     last_pick: HashMap<SetKey, usize>,
     last_played: HashMap<SoundKind, f32>,
     last_callout: HashMap<SoldierId, f32>,
+    /// Announcer lines waiting for the officer to finish, with when they came.
+    announce_queue: VecDeque<(Sound, f32)>,
     stats: PlayStats,
 }
 
@@ -708,7 +754,7 @@ fn receive_sounds(
             return;
         }
     };
-    let mut add = |bytes: Vec<u8>| sources.add(AudioSource { bytes: Arc::from(bytes) });
+    let mut add = |bytes: load::Wav| sources.add(AudioSource { bytes });
     let clips = loaded.clip_count();
     for (key, set) in loaded.sets {
         let clips = set.clips.into_iter().map(|c| (add(c.near), c.far.map(&mut add))).collect();
@@ -746,12 +792,17 @@ fn attach_listener(mut commands: Commands, cams: Query<Entity, (With<WorldCamera
 
 /// One sound to play, before the voices are handed out.
 struct Wanted {
-    kind: SoundKind,
+    sound: Sound,
     key: Option<SetKey>,
     gain: f32,
     at: Option<Vec3>,
     distance: f32,
+    /// The soldier whose callout this is.
+    caller: Option<SoldierId>,
 }
+
+/// Announcer lines wait at most this long for the officer, seconds.
+const ANNOUNCE_WAIT: f32 = 8.0;
 
 #[allow(clippy::too_many_arguments)]
 fn play_sounds(
@@ -773,16 +824,23 @@ fn play_sounds(
     let now = time.elapsed_secs();
     let m = game.as_deref().map(|g| &g.0);
     let viewer = m.map_or(TeamId::ONE, crate::posts::viewer_team);
-    let ear = ear.single().ok().map(|t| t.translation());
+    let (ear, ear_forward) = ear.single().ok().map(|t| (t.translation(), t.forward().as_vec3())).unzip();
     let mut count: HashMap<SoundKind, usize> = HashMap::new();
     for v in &playing {
-        *count.entry(v.0).or_default() += 1;
+        *count.entry(v.0.voice_key()).or_default() += 1;
     }
-    let requests: Vec<(Sound, Option<CalloutKind>)> = sounds
+    let mut requests: Vec<(Sound, Option<CalloutKind>)> = sounds
         .read()
         .map(|s| (*s, None))
         .chain(callouts.read().map(|c| (Sound::at(SoundKind::Callout, c.at, Some(c.soldier)), Some(c.kind))))
         .collect();
+    // The officer is free: the oldest waiting line (if not stale) goes first.
+    bank.announce_queue.retain(|(_, t)| now - t < ANNOUNCE_WAIT);
+    if count.get(&SoundKind::AnnounceCaptured).copied().unwrap_or(0) == 0
+        && let Some((line, _)) = bank.announce_queue.pop_front()
+    {
+        requests.insert(0, (line, None));
+    }
     if master <= 0.0 {
         return;
     }
@@ -796,17 +854,22 @@ fn play_sounds(
             continue;
         }
         let slot = bank.slot(m, soldier, viewer);
-        let key = match callout {
+        let mut key = match callout {
             Some(c) => SetKey::Callout(c, slot),
             None => kind.set_key(slot),
         };
+        // An impact surface without its own variants plays them all.
+        if matches!(key, SetKey::Impact(_)) && !bank.sets.contains_key(&key) {
+            key = SetKey::Impact(Surface::Any);
+        }
         let real = bank.sets.get(&key).map(|s| s.params);
         let params = match real {
             Some(p) => p,
             None if kind.synth_kind().is_some() => synth_params(kind),
             None => continue,
         };
-        if params.probability < 1.0 && bank.random() > params.probability {
+        // Other soldiers' pain already rolled `pain_chance`, which replaces the game's.
+        if kind != SoundKind::Pain && params.probability < 1.0 && bank.random() > params.probability {
             continue;
         }
         let distance = match (at, ear) {
@@ -827,32 +890,56 @@ fn play_sounds(
             Bus::Sfx => a.sfx,
             Bus::Voice => a.voice,
         };
-        let gain = master * bus * volume.clamp(0.0, 4.0) * params.gain * fade * kind.muffled(muffle);
+        let trim = if kind == SoundKind::Hurt { a.hurt_gain } else { 1.0 };
+        let gain = master * bus * volume.clamp(0.0, 4.0) * params.gain * fade * kind.muffled(muffle) * trim;
         if gain < 1e-3 {
             continue;
         }
-        if let (Some(_), Some(s)) = (callout, soldier) {
-            bank.last_callout.insert(s, now);
-        }
-        wanted.push(Wanted { kind, key: real.map(|_| key), gain, at: at.filter(|_| ear.is_some()), distance });
+        wanted.push(Wanted {
+            sound: Sound { kind, volume, at, soldier },
+            key: real.map(|_| key),
+            gain,
+            at: at.filter(|_| ear.is_some()),
+            distance,
+            caller: soldier.filter(|_| callout.is_some()),
+        });
     }
     // Loudest first, so the voices go to the nearest sounds.
     wanted.sort_by(|a, b| b.gain.total_cmp(&a.gain));
     let mut rays = a.occlusion_rays;
     for w in wanted {
-        let c = count.entry(w.kind).or_default();
-        if *c >= w.kind.voices() {
+        let kind = w.sound.kind;
+        let c = count.entry(kind.voice_key()).or_default();
+        if *c >= kind.voices() {
             bank.stats.dropped += 1;
+            // The officer is talking: the line waits its turn (once).
+            if kind.is_announcer()
+                && bank.announce_queue.len() < 3
+                && !bank.announce_queue.iter().any(|(s, _)| s.kind == kind)
+            {
+                bank.announce_queue.push_back((w.sound, now));
+            }
             continue;
         }
-        let cd = w.kind.cooldown();
-        if cd > 0.0 && bank.last_played.get(&w.kind).is_some_and(|t| now - t < cd) {
+        let cd = kind.cooldown();
+        if cd > 0.0 && bank.last_played.get(&kind).is_some_and(|t| now - t < cd) {
             continue;
         }
         *c += 1;
-        bank.last_played.insert(w.kind, now);
+        bank.last_played.insert(kind, now);
+        // The callout gap starts only when the line really plays.
+        if let Some(s) = w.caller {
+            bank.last_callout.insert(s, now);
+        }
         let mut gain = w.gain;
-        let mut dull = w.at.is_some() && w.distance > a.distant_from;
+        let mut dull = w.at.is_some() && kind.is_fire() && w.distance > a.distant_from;
+        if let (Some(p), Some(e), Some(f)) = (w.at, ear, ear_forward) {
+            gain *= SPATIAL_COMPENSATION;
+            // Behind the listener: a little quieter (rodio pans front and back alike).
+            if w.distance > 1.0 && f.dot((p - e) / w.distance) < -0.3 {
+                gain *= a.behind_gain;
+            }
+        }
         if let (Some(p), Some(e), Some(m)) = (w.at, ear, m)
             && rays > 0
             && w.distance > 2.0
@@ -882,7 +969,7 @@ fn play_sounds(
                 (h, (set.params.pitch * (1.0 + set.params.pitch_dev * jitter.1)).clamp(0.25, 4.0))
             }
             None => {
-                let Some(sk) = w.kind.synth_kind() else { continue };
+                let Some(sk) = kind.synth_kind() else { continue };
                 let n = bank.next;
                 bank.next = bank.next.wrapping_add(1);
                 let Some((_, handles)) = bank.synth.iter().find(|(k, _)| *k == sk) else { continue };
@@ -901,9 +988,9 @@ fn play_sounds(
                 AudioPlayer(handle),
                 settings.with_spatial(true).with_spatial_scale(SpatialScale::new(SPATIAL_SCALE)),
                 Transform::from_translation(p),
-                Voice(w.kind),
+                Voice(kind),
             )),
-            None => commands.spawn((AudioPlayer(handle), settings, Voice(w.kind))),
+            None => commands.spawn((AudioPlayer(handle), settings, Voice(kind))),
         };
     }
     if now - bank.stats.since >= 10.0 {
@@ -1007,19 +1094,53 @@ mod tests {
         assert_eq!(SoundKind::Impact.muffled(0.2), 0.2);
     }
 
-    #[test]
-    fn the_listener_pans_by_rodio_s_rule() {
-        // rodio's rule for the left channel; the louder channel is the far ear's.
-        let gain = |ear: Vec3, other: Vec3, src: Vec3| {
-            let gap = ear.distance(other);
-            ((ear.distance(src) - other.distance(src)) / gap + 1.0) / 4.0 + 0.5
-        };
+    /// The first frame (left, right) rodio's own `Spatial` plays for a
+    /// constant mono source at `src` (listener-space metres, scaled as
+    /// the app scales them), with the app's ears.
+    fn rodio_pan(src: Vec3) -> (f32, f32) {
+        use rodio::Source;
         let l = listener();
-        // A sound on the camera's left (-X): the channel fed by the
-        // "left" ear (placed at +X) is the louder.
-        let src = Vec3::new(-10.0, 0.0, 0.0);
-        let left = gain(l.left_ear_offset, l.right_ear_offset, src);
-        let right = gain(l.right_ear_offset, l.left_ear_offset, src);
+        let p = |v: Vec3| (v * SPATIAL_SCALE).to_array();
+        let one = rodio::buffer::SamplesBuffer::new(
+            std::num::NonZero::new(1).unwrap(),
+            std::num::NonZero::new(RATE).unwrap(),
+            vec![1.0; 16],
+        );
+        let mut s = rodio::source::Spatial::new(one, p(src), p(l.left_ear_offset), p(l.right_ear_offset));
+        assert_eq!(s.channels().get(), 2);
+        (s.next().unwrap(), s.next().unwrap())
+    }
+
+    #[test]
+    fn the_listener_pans_by_rodio_s_own_rule() {
+        // A sound on the camera's left (-X) is louder on the left channel:
+        // rodio's Spatial itself, so a rodio fix would fail here.
+        let (left, right) = rodio_pan(Vec3::new(-10.0, 0.0, 0.0));
         assert!(left > right, "{left} {right}");
+        let (left, right) = rodio_pan(Vec3::new(10.0, 0.0, 0.0));
+        assert!(right > left, "{left} {right}");
+        // Straight ahead: 0.75 a channel, which the compensation lifts to 1.
+        let (left, right) = rodio_pan(Vec3::new(0.0, 0.0, -10.0));
+        assert!((left - right).abs() < 1e-4);
+        assert!((left * SPATIAL_COMPENSATION - 1.0).abs() < 0.01, "{left}");
+    }
+
+    #[test]
+    fn the_bots_callouts_and_the_announcer() {
+        use battle_sim::agents::CalloutKind as Sim;
+        // Every callout of the simulation has its sound key.
+        for k in Sim::ALL {
+            let c: CalloutKind = k.into();
+            assert!(CalloutKind::ALL.contains(&c));
+            assert!(!c.key().is_empty());
+        }
+        assert_eq!(CalloutKind::from(Sim::Covering).key(), "covering");
+        // One officer: all the announcer's lines share one voice.
+        let lines: Vec<_> = SoundKind::ALL.into_iter().filter(|k| k.is_announcer()).collect();
+        assert!(lines.len() > 1 && lines.iter().all(|k| k.voice_key() == SoundKind::AnnounceCaptured));
+        assert_eq!(SoundKind::AnnounceVictoryNear.voices(), 1);
+        assert_eq!(SoundKind::Pain.voice_key(), SoundKind::Pain);
+        // Only the rifles turn dull with distance.
+        assert!(SoundKind::EnemyBlaster.is_fire() && !SoundKind::Death.is_fire() && !SoundKind::Impact.is_fire());
     }
 }

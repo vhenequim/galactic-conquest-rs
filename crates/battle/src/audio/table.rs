@@ -54,7 +54,18 @@ pub struct Effects {
     pub captured: Option<String>,
     pub lost: Option<String>,
     pub neutralized: Option<String>,
+    /// Pitch of the neutralized stinger (it reuses the capture one).
+    pub neutralized_pitch: Option<f32>,
     pub alarm: Option<String>,
+}
+
+/// A falloff that replaces a property's own: full to `min` metres, silent
+/// from `max`, `roll_off` the exponent between.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Falloff {
+    pub min: f32,
+    pub max: f32,
+    pub roll_off: f32,
 }
 
 /// The player's side's announcer lines.
@@ -102,6 +113,9 @@ pub struct SoundTable {
     pub announcer: Announcer,
     /// Callout name (`contact`) to properties.
     pub callouts: BTreeMap<String, Vec<String>>,
+    /// The callouts' falloff (`None`: the first line's property's). The
+    /// stock squad-command lines carry at full volume to 64 m.
+    pub callout_falloff: Option<Falloff>,
     /// Per voice prefix, callouts that replace the shared ones.
     pub voice_callouts: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub music: Music,
@@ -215,9 +229,16 @@ mod tests {
         // Callouts: shared lines, and the droids' own.
         assert_eq!(t.callout("rep", CalloutKind::Grenade), ["rep1_inf_chatter_Grenade"]);
         assert_eq!(t.callout("cis", CalloutKind::Moving)[0], "cis_response_follow");
-        for k in CalloutKind::ALL {
-            assert!(!t.callout("imp", k).is_empty(), "{k:?}");
+        for voice in ["imp", "all", "rep", "cis"] {
+            for k in CalloutKind::ALL {
+                assert!(!t.callout(voice, k).is_empty(), "{voice} {k:?}");
+            }
+            // Every callout the bots make has a line.
+            for k in battle_sim::agents::CalloutKind::ALL {
+                assert!(!t.callout(voice, k.into()).is_empty(), "{voice} {k:?}");
+            }
         }
+        assert!(t.callout_falloff.is_some_and(|f| f.min < f.max));
         assert_eq!(fill(t.music.start.as_deref().unwrap(), "rep", "tat"), "rep_tat_amb_start");
         assert!(t.impact_ground.iter().chain(&t.impact_wall).all(|h| sample_id(h).is_some()));
     }

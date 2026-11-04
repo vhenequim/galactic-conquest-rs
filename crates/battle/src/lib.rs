@@ -450,7 +450,10 @@ pub fn run(opts: Options) -> AppExit {
             s.teams[1].tickets,
             s.teams[1].difficulty,
             s.seed,
-            if opts.spectate { "spectating" } else { "the human plays for the Empire" }
+            match s.human {
+                Some(t) if !opts.spectate => format!("the human plays for {}", s.teams[t.slot()].side),
+                _ => "spectating".to_string(),
+            }
         );
         if let Some(e) = brains.profile_error() {
             eprintln!("warning: bot profiles: {e}");
