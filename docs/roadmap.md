@@ -101,7 +101,8 @@ Done (2026-11-03):
 - One rifle (the E-11 with the Imperial rifleman's original numbers): swept
   600 m/s bolts, aim down sights, a deterministic recoil pattern, bloom and
   first-shot accuracy, zoned damage, hit and kill markers, muzzle flash, impact
-  sparks and scorch marks, synthesized sounds.
+  sparks and scorch marks, synthesized sounds (the game's own since the
+  sound pass, below).
 - The game's own first-person arms and rifle, animated by the original clips,
   with procedural sprint, air and landing poses.
 - Rebel riflemen as targets: animated by the original clips, hit through capsules
@@ -219,7 +220,7 @@ Left:
   S2.5 T2.
 - Squads still spread over 30 m or more and walk in single file on the
   corridor graph; crouching makes no measured difference to the bots' hit
-  rate; sounds are not positional; the first-person rifle is lit by the
+  rate; the first-person rifle is lit by the
   world's point lights unless they fade near the camera (a Bevy render
   layer limit, worked around).
 - The sight picture of the scoped E-11 when aiming (the lens covers the
@@ -404,16 +405,57 @@ would simply be deleted. Two practical rules remain:
 - every non-install asset gets a line in the provenance manifest, so it can
   be swapped later.
 
+## Sound pass (built 2026-11-04 on branch `sounds`, merged into master the same day)
+
+- `swbf-assets::sound` reads the PC sound files with seeks: sample banks
+  (PCM16, `common.bnk`), IMA ADPCM streams (`global.lvl`'s voice and
+  music, the map's four-channel ambience) and the `snd_` / `ffx_` configs,
+  and follows a sound property name through its templates to its samples.
+  `gctool sound` exports them to WAV.
+- The battle plays the game's own sounds, per side or class from
+  `crates/battle/assets/sounds.ron`, for both eras: the Galactic Civil War
+  (E-11, A280, imperial and rebel voices) and the Clone Wars (DC-15A, E-5,
+  the B2's wrist blaster, clone and droid foley, droid deaths, clone and
+  droid chatter, the Republic announcer). The mission picks the era.
+- Positional: Bevy's pan (lifted 2.5 dB so a sound ahead matches a
+  non-positional one), the game's own falloff per sound scaled for a
+  300 m map, a duller distant copy of shots, one occlusion ray per sound,
+  a little quieter behind the listener (rodio's pan has no front/back).
+- Bolt impacts by surface (ground or wall, from the hit's normal; the game
+  itself has one impact sound for every material: its 21 variants split
+  by how they measure, all played), a near miss as a short pass-by baked
+  from the bolt's looping hum, the desert ambience, low battle music
+  following the tickets (gapless, a missing mood falls back to the one
+  before) and victory or defeat music at the end, announcer lines for
+  posts, bleeding and low tickets (one officer: lines queue).
+- The bots' callouts (`AgentNote::Callout`, the R1 bots) play in their
+  side's voice, with a shout's falloff (10 to 90 m); `covering` uses the
+  stock "defend" line and `reloading` the "need ammo" one.
+- Review fixes (2026-11-04): clips with no or an absurd sample rate (a
+  mod's bank) are refused at load instead of crashing the player; pain
+  chance no longer applied twice; the callout gap starts only when a line
+  plays; same-rifle detection by sample, not by name; neutralizing an
+  enemy post plays the capture stinger lower (the "goodie" sound it used
+  was a held post's idle hum); a post lost then captured rings "lost"
+  once; decoded clips share their bytes.
+- Not done: menu and galaxy music for `gc-map` (it has no audio yet); a
+  mods folder for sound overrides (nobody has listened to the WSENF bank,
+  so there is no evidence it is better); the cantina's own ambience inside
+  the cantina; per-material footsteps (metal and stone foley exist); a
+  stronger stereo image (rodio caps left/right at 6 dB); the posts' own
+  idle hums (goodie/baddie) as positional loops at each post; nothing yet
+  listened to by ear.
+
 ## S3 Playable battle
 
 Starts from the medic (S2.5 T6): rifleman and engineer-medic first, then
-sniper, rocketeer and officer. Grenades come with smoke; positional sound
-and player squad orders move up.
+sniper, rocketeer and officer. Grenades come with smoke and player squad
+orders move up.
 
 - Classes and weapons from the original data: rifleman, rocketeer, sniper,
   engineer; grenades.
 - Soldiers animated with the original animations.
-- HUD, minimap, kill feed, sound.
+- HUD, minimap, kill feed, sound (the game's own: the sound pass).
 - Battle setup from GC (planet, sides, units bought, bonus played) and the
   winner sent back with `ResolveBattle`.
 - Player squad orders for your fireteam (follow, hold, attack post,
@@ -439,5 +481,5 @@ and player squad orders move up.
 ## M5 Polish
 
 - Localized text from `Locl` chunks in `core.lvl`.
-- Sound and music from the `sound/` levels; this format has not been explored yet.
+- Menu and galaxy music from `shell.lvl` / `gal.lvl` (the format is read since the sound pass).
 - Settings, controller support and a packaged build that finds the install on its own.

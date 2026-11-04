@@ -293,11 +293,38 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   Values left out keep their defaults. The bots' difficulty numbers live in
   `crates/battle-ai/assets/difficulty.ron` and reload the same way.
 - The simulation steps at 120 Hz and everything drawn is interpolated
-  between steps. Sounds are synthesized placeholders (`--mute` silences
-  them): your rifle, friends' and enemies' rifles (they sound different),
-  bolts whizzing past, hits and kills, and stingers when a post is
-  captured, lost or neutralised and when the defeat timer starts. At most
-  ten other rifles play at once. Sounds are not positional yet.
+  between steps.
+- Sound is the game's own, read from your install at start-up (about
+  0.3 s on a thread, nothing copied into the repository; `--mute`
+  silences it). `crates/battle/assets/sounds.ron` says which sound each
+  side or soldier class makes, by the property names the game's ODF and
+  mission files use, and the mission picks the era: on `tat2g_con` the
+  E-11 and the A280, imperial and rebel pain, deaths and footsteps; on the
+  Clone Wars mission `tat2c_con` the clone's DC-15A, the B1's E-5 and the
+  B2's wrist blaster (the game's E-5 sample, played lower), clone steps
+  and droid clank, the droid breaking apart. Every faction's rifle sounds
+  different, so friend and foe stay apart. Other soldiers' shots,
+  footsteps, pain and deaths, bolt impacts (all 21 of the game's
+  variants: five dull ones on the ground, sixteen sizzles on walls) and a
+  short pass-by of the bolt's hum at a near miss come from where they
+  happen: panned, faded with distance by each sound's own range, a shot
+  duller beyond 60 m, any sound quieter and duller behind a wall (one ray
+  through the map per sound) and a little quieter behind you. At most a
+  few copies of a sound play at once, loudest first. Your side's officer
+  announces posts captured and lost, the fight going for or against you
+  and low tickets, one line at a time; your side's battle music plays low
+  (start, middle and end by your tickets, the pieces joined without a
+  gap; victory or defeat at the end) over the desert ambience. Hit ticks,
+  the headshot ding and the kill confirm stay synthesized, as the game has
+  none; so does anything the install lacks. The `audio` block of
+  `tuning.ron` sets the master, effects, music, voice and ambience
+  volumes, the falloff and a few trims (your own hurt grunt, sounds
+  behind you), and reloads with the file.
+  The bots' callouts (contact, taking fire, man down, moving, covering,
+  reloading) play in their side's own voice where the bot stands, one per
+  bot every 4 s; the droids answer "Roger roger" when they move.
+  `audio::Callout` takes a few more (grenade, medic, enemy down,
+  acknowledge) for later callers.
 
 Verification runs render with a fixed 1/60 s per frame after a warm-up (at
 least 6 s of wall-clock time on a map, while its pipelines compile), so they
@@ -416,6 +443,8 @@ cargo run -p gctool -- tree "<install>/GameData/data/_lvl_pc/gal/gal1.lvl" --dep
 cargo run -p gctool -- textures "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
 cargo run -p gctool -- scripts "<install>/GameData/data/_lvl_pc/shell.lvl" --filter freeform
 cargo run -p gctool -- models "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
+# A sound property's parameters and samples, written as WAVs to listen to:
+cargo run --release -p gctool -- sound rep_weap_inf_rifle_fire cis_response_follow --sub tat2cw --out out/sound
 ```
 
 ## Format notes

@@ -44,6 +44,8 @@ enum Cmd {
     Battle(cmd::battle::Args),
     /// Load a soldier class's rig; render its animator scenarios with hitboxes into PNG sheets.
     Soldier(cmd::soldier::Args),
+    /// Show a world's sound properties (fire, voice, music) and export their samples to WAV.
+    Sound(cmd::sound::Args),
 }
 
 fn main() -> Result<()> {
@@ -63,6 +65,7 @@ fn main() -> Result<()> {
         Cmd::Mission(a) => cmd::mission::run(a),
         Cmd::Battle(a) => cmd::battle::run(a),
         Cmd::Soldier(a) => cmd::soldier::run(a),
+        Cmd::Sound(a) => cmd::sound::run(a),
     }
 }
 

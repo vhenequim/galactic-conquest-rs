@@ -337,13 +337,13 @@ pub fn step_match(
             let speed = -track.vertical_speed;
             feel.landed = Some(feel.landed.map_or(speed, |v: f32| v.max(speed)));
             if speed > 4.0 {
-                sounds.write(Sound { kind: SoundKind::Land, volume: (speed / 10.0).min(1.0) });
+                sounds.write(Sound::new(SoundKind::Land).volume((speed / 10.0).min(1.0)));
             }
         }
         if mv.grounded && (track.step_phase * 2.0).floor() != (mv.step_phase * 2.0).floor() && mv.speed() > 0.5 {
             let run = m.classes()[s.class].movement.run_speed.max(0.1);
             let v = (mv.speed() / run).clamp(0.3, 1.2);
-            sounds.write(Sound { kind: SoundKind::Footstep, volume: 0.5 * v });
+            sounds.write(Sound::new(SoundKind::Footstep).volume(0.5 * v));
         }
     }
     track.grounded = mv.grounded;
