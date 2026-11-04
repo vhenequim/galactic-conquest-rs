@@ -21,7 +21,7 @@ one map with infantry only.
 | S0 Battle data | Terrain, world, collision, navigation graph, unit and weapon stats, animations, mission setup | 1 to 2 weeks | Done 2026-11-02 |
 | S1 Shooter core | Walk Mos Eisley in first person: movement, collision, one rifle with modern gunplay, targets | 2 to 3 weeks | Built 2026-11-03; tuning in play-tests |
 | S2 Bots and Conquest | Bots that navigate, fight, take cover and capture command posts; spawning, tickets, win and loss | 3 to 4 weeks | Playable 2026-11-04; tuning in play-tests |
-| S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; downed and revive; lean; careful bot movement (T1 to T5; T6 to T8 alongside S3) | 5 to 7 weeks | T1 and T2 built 2026-11-04 |
+| S2.5 Tactical pass | Crisp, lethal gunplay with fair faction rifles; bots that react to fire; downed and revive; lean; careful bot movement (T1, T2, R1, T3 to T5; T6 to T8 alongside S3) | 7 to 10 weeks | T1 and T2 built 2026-11-04; R1 designed |
 | S3 Playable battle | Starts from the medic (T6): rifleman and engineer-medic, then sniper, rocketeer and officer; animated soldiers, HUD, sound, the result fed back into GC | 2 to 3 weeks | |
 | M2 Galaxy map | 3D galaxy map with the game's planets and ships, menus for buying and moving | 2 to 3 weeks | First version 2026-11-02 |
 | S4 More maps | Every GC ground map, one at a time | 4 to 8 weeks | |
@@ -233,12 +233,27 @@ is playable on its own and measured in the lab before the next.
 | --- | --- | --- |
 | T1 Crisp blasters | Centre-weighted cone, reliable first shot, bloom that recovers between shots, stop to shoot, sight kick that matches the recoil, bot bursts and pauses | Built 2026-11-04 |
 | T2 Lethal and fair | 160 HP riflemen, each faction's rifle in tuning, equal hitboxes, hit flinch, suppression on the player, A280 head aim | Built 2026-11-04 |
+| R1 Reactive bots | Bots move to cover at the first hit instead of standing to trade shots, allies react to a friend being hit or killed, faster callouts, peeks, investigate and push, visible callouts and flinches (`docs/design/reactive-bots.md`) | Designed 2026-11-04 |
 | T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death | |
 | T4 Lean and stance | Q/E lean, eye and head in sync, bots lean-peek | |
 | T5 Careful movement | Smoothed paths, cover and wall hugging, formations, watch sectors, stamina | |
 | T6 Medic | Engineer as medic with the dispenser, cover-revive routine, regeneration capped at 50% | With S3 |
 | T7 Corners, crossings, bounding | Bots clear corners and cross streets like soldiers | With or after S3 |
 | T8 Prone | Player prone, then rare bot prone | Last |
+
+R1 Reactive bots (added 2026-11-04, after your play-test of T1 and T2:
+"better shooting, but the AI is still very lacking ... when I start shooting
+someone, the others around don't care, and they don't look for cover right
+away"). It comes before T3: reacting to fire matters more than revives. The
+diagnosis found that T2's stop-to-shoot rule halts bots on their way to
+cover (they stand still in 49% of those moves), that the goal scores let
+fighting or the objective beat cover, and that nothing tells allies a
+friend was hit. The design (`docs/design/reactive-bots.md`) adds a threat
+level, a contact reaction that sprints to cover within 0.2 to 0.4 s, ally
+hit and death events, faster callouts, a squad contact drill and visible
+tells, with lab gates (victims hidden within 2 s: 60% or more, from about
+15%; allies alerted within 1.5 s: 60% or more) and scripted arena tests.
+Weapon numbers and tickets do not change.
 
 Done (2026-11-04): T1 and T2, then a review pass (four reviewers; the
 fixes are listed in `docs/design/s2-bots.md`, section 13.1).
