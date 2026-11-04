@@ -879,7 +879,8 @@ impl Match {
         for (i, r) in results.into_iter().enumerate() {
             let b = &self.bolts[i];
             for (soldier, point, distance) in r.near {
-                self.events.push(MatchEvent::NearMiss { soldier, shooter: b.shooter, point, distance });
+                let dir = b.bolt.dir;
+                self.events.push(MatchEvent::NearMiss { soldier, shooter: b.shooter, point, distance, dir });
             }
             match r.step {
                 BoltStep::Flying => keep.push(true),

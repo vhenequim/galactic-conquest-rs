@@ -173,6 +173,40 @@ impl<'a> TeamView<'a> {
     }
 }
 
+/// What happened to a soldier of the team.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllyEventKind {
+    Hit,
+    Killed,
+}
+
+/// A team mate hit or killed in the previous tick: who and where (the team
+/// knows where its own soldiers are and who is hurt), never who shot or
+/// from where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AllyEvent {
+    pub victim: SoldierId,
+    /// The victim's chest.
+    pub pos: glam::Vec3,
+    pub kind: AllyEventKind,
+}
+
+impl<'a> TeamView<'a> {
+    /// The previous tick's hits and deaths among this team's soldiers.
+    pub fn ally_events(&self) -> impl Iterator<Item = AllyEvent> + 'a {
+        let team = self.team;
+        let soldiers = self.soldiers;
+        self.events.iter().filter_map(move |e| match *e {
+            MatchEvent::Damaged { target, killed, .. } => {
+                let s = soldiers.get(target.index()).filter(|s| s.team == team)?;
+                let kind = if killed { AllyEventKind::Killed } else { AllyEventKind::Hit };
+                Some(AllyEvent { victim: target, pos: s.chest(), kind })
+            }
+            _ => None,
+        })
+    }
+}
+
 /// Ground truth for perception only.
 #[derive(Clone, Copy)]
 pub struct Sensors<'a> {

@@ -83,6 +83,8 @@ pub enum MatchEvent {
         shooter: SoldierId,
         point: Vec3,
         distance: f32,
+        /// The bolt's unit direction (its line is what the soldier saw and heard pass).
+        dir: Vec3,
     },
     Damaged {
         target: SoldierId,
