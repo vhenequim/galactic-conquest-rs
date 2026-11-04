@@ -147,6 +147,11 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
         });
         let (crouch_hidden, stand_hidden) = if table_open { (false, false) } else { hides(ev.world, p, primary) };
         let high = stand_hidden || cover.is_some_and(|c| c.height == CoverHeight::High && crouch_hidden);
+        // Peek poses: the cover point's left and right ones when it has both.
+        let pk: Vec<Vec3> = match cover.map(|c| c.peek) {
+            Some([Some(l), Some(r), _]) if high => vec![l, r],
+            _ => peeks(p, primary, high),
+        };
         let mut score = 0.0;
         let covered = crouch_hidden;
         let d_threat = p.distance(primary);
@@ -158,11 +163,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
             Purpose::Cover | Purpose::Flank => {
                 if covered {
                     score += 3.0;
-                    // A peek pose that sees the threat.
-                    let pk = match cover.map(|c| c.peek) {
-                        Some(pk) if pk.iter().any(Option::is_some) => pk.iter().flatten().copied().collect(),
-                        _ => peeks(p, primary, high),
-                    };
+                    // A peek pose that sees the threat (the poses the bot will use).
                     if pk.iter().any(|q| ev.world.clear_line(*q + Vec3::Y * STAND_EYE, primary)) {
                         score += 1.5;
                     }
@@ -203,7 +204,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
                 }
             }
         }
-        let pk = if covered { peeks(p, primary, high) } else { Vec::new() };
+        let pk = if covered { pk } else { Vec::new() };
         scored.push(Spot { pos: p, high, peeks: pk, covered, score });
     }
     scored.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -251,6 +252,10 @@ impl ExposureCache {
 
 /// Threats farther than this are not tested for exposure, metres.
 const EXPOSURE_RANGE: f32 = 100.0;
+/// Rays one path search may cast for exposure; past it, untested cells
+/// count as hidden. A long tactical search touched thousands of cells,
+/// with up to four rays each, in one tick.
+pub const EXPOSURE_RAY_BUDGET: u32 = 400;
 
 /// Exposure to remembered threats as a path cost: a cell or corridor edge
 /// a threat can see costs `weight` extra per metre.
@@ -261,6 +266,8 @@ pub struct Tactical<'a> {
     pub threats: &'a [Vec3],
     pub weight: f32,
     cache: RefCell<&'a mut ExposureCache>,
+    /// Rays this search may still cast.
+    budget: std::cell::Cell<u32>,
 }
 
 impl<'a> Tactical<'a> {
@@ -271,7 +278,7 @@ impl<'a> Tactical<'a> {
         weight: f32,
         cache: &'a mut ExposureCache,
     ) -> Tactical<'a> {
-        Tactical { world, nav, threats, weight, cache: RefCell::new(cache) }
+        Tactical { world, nav, threats, weight, cache: RefCell::new(cache), budget: EXPOSURE_RAY_BUDGET.into() }
     }
 
     /// True when some threat sees the chest of a soldier standing at `p`.
@@ -280,12 +287,16 @@ impl<'a> Tactical<'a> {
         if let Some(&e) = self.cache.borrow().cells.get(&key) {
             return e;
         }
+        if self.budget.get() == 0 {
+            return false;
+        }
         let chest = p + Vec3::Y * STAND_CHEST;
         let mut rays = 0;
         let e = self.threats.iter().filter(|t| t.distance(chest) < EXPOSURE_RANGE).any(|t| {
             rays += 1;
             self.world.clear_line(threat_eye(*t), chest)
         });
+        self.budget.set(self.budget.get().saturating_sub(rays as u32));
         let mut c = self.cache.borrow_mut();
         c.rays += rays;
         c.cells.insert(key, e);

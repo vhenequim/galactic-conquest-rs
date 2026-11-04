@@ -13,8 +13,9 @@
 //! lines them up.
 //!
 //! What the minimap shows follows the team's knowledge, never more:
-//! friends always, enemies only while a friendly soldier has a clear line
-//! of sight to them ([`TeamSight`], refreshed 5 times a second).
+//! friends always, enemies only while a friendly bot sees them (its own
+//! perception, view cone included) or the player has them in view with a
+//! clear line ([`TeamSight`], refreshed 5 times a second).
 
 use std::path::Path;
 
@@ -46,6 +47,8 @@ pub const MINIMAP_SPAN: f32 = 170.0;
 pub const MINIMAP_SIZE: f32 = 220.0;
 /// Farthest a friend sees an enemy for the map, metres (the bots' vision range).
 pub const SIGHT_RANGE: f32 = 150.0;
+/// The player's own view counts within about 50 degrees of the camera's forward.
+const HUMAN_SIGHT_COS: f32 = 0.64;
 
 /// Reads the map texture `name` from a world `.lvl` file.
 pub fn load_texture(lvl: &Path, name: &str) -> Result<battle_scene::Texture, String> {
@@ -151,11 +154,15 @@ pub struct TeamSight {
     pub timer: f32,
 }
 
-/// Refreshes [`TeamSight`] 5 times a second with rays against the
-/// bullet-blocking world.
+/// Refreshes [`TeamSight`] 5 times a second: an enemy counts as seen when
+/// a friendly bot sees it now (its perception, so the map shows what the
+/// team's bots know, view cones included) or when it stands in the
+/// camera's view with a clear line (the player's own eyes: at most one
+/// ray per enemy).
 pub fn update_team_sight(
     time: Res<Time<Real>>,
     game: Res<MatchRes>,
+    brains: Option<Res<crate::game::BrainsRes>>,
     view: Res<CameraView>,
     mut sight: ResMut<TeamSight>,
     camera: Query<&Transform, With<crate::camera::WorldCamera>>,
@@ -172,13 +179,32 @@ pub fn update_team_sight(
     let viewer = viewer_team(m);
     let world = m.world();
     let friends: Vec<_> = m.soldiers().iter().filter(|s| s.team == viewer && s.is_alive()).collect();
-    for e in m.soldiers().iter().filter(|s| s.team != viewer && s.is_alive()) {
-        let chest = e.chest();
-        sight.enemy_seen[e.id.index()] =
-            friends.iter().any(|f| f.eye().distance(chest) < SIGHT_RANGE && world.clear_line(f.eye(), chest));
+    if let Some(brains) = &brains {
+        for f in &friends {
+            let Some(p) = brains.0.perception(f.id) else { continue };
+            for c in p.visible() {
+                if let Some(slot) = c.soldier.and_then(|id| sight.enemy_seen.get_mut(id.index())) {
+                    *slot = true;
+                }
+            }
+        }
     }
     let Ok(cam) = camera.single() else { return };
     let eye = cam.translation;
+    let forward = cam.forward().as_vec3();
+    if view.eyes.is_some() {
+        for e in m.soldiers().iter().filter(|s| s.team != viewer && s.is_alive()) {
+            let chest = e.chest();
+            let to = chest - eye;
+            if sight.enemy_seen[e.id.index()]
+                || to.length() > SIGHT_RANGE
+                || to.normalize_or_zero().dot(forward) < HUMAN_SIGHT_COS
+            {
+                continue;
+            }
+            sight.enemy_seen[e.id.index()] = world.clear_line(eye, chest);
+        }
+    }
     for f in &friends {
         if Some(f.id) == view.eyes || f.head().distance(eye) > 40.0 {
             continue;
@@ -230,7 +256,13 @@ pub fn post_icon(painter: &egui::Painter, at: Pos2, r: f32, p: &PostState, viewe
     let charge = p.charge.clamp(0.0, 1.0);
     if charge < 0.999 || p.owner.is_none() {
         let ring = side_color(side_of(ring_team, viewer));
-        painter.circle_stroke(at, r + 3.5, Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 140)));
+        // A wide dark outline so a ring reads on a pip of its own colour.
+        painter.circle_stroke(at, r + 3.5, Stroke::new(5.0, Color32::from_rgba_unmultiplied(0, 0, 0, 200)));
+        // An owned post being drained: the drained part in the other side's colour.
+        if let Some(owner) = p.owner {
+            let other = side_color(side_of(Some(owner.other()), viewer));
+            painter.circle_stroke(at, r + 3.5, Stroke::new(2.5, other));
+        }
         if charge > 0.0 {
             arc(painter, at, r + 3.5, charge, Stroke::new(2.5, ring));
         }

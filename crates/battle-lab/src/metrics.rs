@@ -11,18 +11,24 @@
 //! (footsteps are not modelled: a shot at an enemy only heard walking
 //! still counts).
 //!
-//! Not measured (they need the AI's internal state): engagement length,
-//! time in cover, suppression shots, view tracking without contact.
+//! With the real AI, [`Metrics::observe_bots`] samples every living bot's
+//! goal and action twice a second ([`Behaviour`]): time in the take-cover
+//! goal, peeks with and without a target. Shots whose bolt hits the world
+//! within 2 m of the muzzle count as wall shots; a bot's view turning more
+//! than 120 degrees within a quarter second counts as a snap.
+//!
+//! Not measured: engagement length, view tracking without contact.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
+use battle_ai::BotDebug;
 use battle_sim::agents::AgentNote;
 use battle_sim::collide::CollisionWorld;
 use battle_sim::events::{EndReason, MatchEvent};
 use battle_sim::hitbox::Zone;
 use battle_sim::sim::PhaseTimes;
 use battle_sim::soldier::Control;
-use battle_sim::{Match, SoldierId, TeamId};
+use battle_sim::{BoltId, Match, SoldierId, TeamId};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +56,11 @@ const SAMPLE_TICKS: u64 = 6;
 const OVERLAP_DISTANCE: f32 = 0.6;
 /// A death this soon after spawning is a spawn death, seconds.
 const SPAWN_DEATH_SECONDS: f32 = 3.0;
+/// A bolt that hits the world this close to its muzzle is a wall shot, metres.
+const WALL_SHOT_DISTANCE: f32 = 2.0;
+/// A view turn of more than this many degrees within [`SNAP_SECONDS`] is a snap.
+const SNAP_DEGREES: f32 = 120.0;
+const SNAP_SECONDS: f32 = 0.25;
 
 /// The band of a distance.
 pub fn band(d: f32) -> usize {
@@ -135,6 +146,33 @@ pub struct PathFailAt {
 /// Path failures kept with their positions per match (the count goes on).
 const PATH_FAILS_KEPT: usize = 4000;
 
+/// What the bots were doing, from samples of their goals and actions
+/// (the real AI only).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Behaviour {
+    /// Living bots sampled (one per bot per sample).
+    pub samples: u32,
+    /// Samples by goal.
+    pub take_cover: u32,
+    pub objective: u32,
+    pub engage: u32,
+    pub suppress: u32,
+    pub retreat: u32,
+    /// Samples with a target.
+    pub with_target: u32,
+    /// Samples peeking left or right, and those of them with a target.
+    pub side_peeks: u32,
+    pub side_peeks_with_target: u32,
+}
+
+impl Behaviour {
+    /// Share of the samples, 0..1.
+    pub fn share(&self, n: u32) -> f32 {
+        n as f32 / self.samples.max(1) as f32
+    }
+}
+
 /// A shot the audit flagged.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct AuditHit {
@@ -168,6 +206,14 @@ pub struct Metrics {
     pub stuck_events: Vec<StuckAt>,
     pub warps: u32,
     pub path_failures: u32,
+    /// The most path failures of one soldier (a trapped bot shows here).
+    pub max_path_failures_one: u32,
+    /// Bot behaviour samples.
+    pub behaviour: Behaviour,
+    /// Shots whose bolt hit the world within 2 m of the muzzle.
+    pub wall_shots: u32,
+    /// Bots' view turns of more than 120 degrees in a quarter second.
+    pub snaps: u32,
     /// The first path failures with their positions.
     pub path_failed_at: Vec<PathFailAt>,
     pub kill_zone_deaths: u32,
@@ -224,6 +270,12 @@ struct Tracker {
     ai_ms: Vec<f64>,
     /// Per soldier: when and where it last fired (the audit's hearing).
     last_shot: Vec<Option<(f32, Vec3)>>,
+    /// Muzzles of the bolts in flight.
+    bolts: HashMap<BoltId, Vec3>,
+    /// Path failures per soldier.
+    path_fails: Vec<u32>,
+    /// Per soldier: view yaw and spawn tick at the last snap sample.
+    yaw: Vec<Option<(f32, u64)>>,
 }
 
 impl Metrics {
@@ -242,6 +294,8 @@ impl Metrics {
                 spawned: vec![0; n],
                 first_hit: vec![None; n],
                 last_shot: vec![None; n],
+                path_fails: vec![0; n],
+                yaw: vec![None; n],
                 ..Default::default()
             },
             ..Default::default()
@@ -264,8 +318,9 @@ impl Metrics {
                     self.state.spawned[soldier.index()] = tick;
                     self.state.first_hit[soldier.index()] = None;
                 }
-                MatchEvent::Shot { soldier, origin, dir, .. } => {
+                MatchEvent::Shot { soldier, bolt, origin, dir } => {
                     self.shots += 1;
+                    self.state.bolts.insert(*bolt, *origin);
                     let slot = team_of(*soldier).slot();
                     self.teams[slot].shots += 1;
                     self.band_shot(m, *soldier, *origin, *dir);
@@ -273,6 +328,14 @@ impl Metrics {
                         self.audit(m, *soldier, *origin, *dir);
                     }
                     self.state.last_shot[soldier.index()] = Some((now, *origin));
+                }
+                MatchEvent::Impact { bolt, point, on_target, .. } => {
+                    if let Some(origin) = self.state.bolts.remove(bolt)
+                        && !on_target
+                        && origin.distance(*point) < WALL_SHOT_DISTANCE
+                    {
+                        self.wall_shots += 1;
+                    }
                 }
                 MatchEvent::Damaged { target, shooter, amount, zone, point, from, .. } => {
                     if self.first_damage_s.is_none() {
@@ -331,6 +394,10 @@ impl Metrics {
                     AgentNote::Warped { .. } => self.warps += 1,
                     AgentNote::PathFailed { soldier, to } => {
                         self.path_failures += 1;
+                        if let Some(n) = self.state.path_fails.get_mut(soldier.index()) {
+                            *n += 1;
+                            self.max_path_failures_one = self.max_path_failures_one.max(*n);
+                        }
                         if self.path_failed_at.len() < PATH_FAILS_KEPT {
                             let from = m.soldier(*soldier).map_or(Vec3::ZERO, |s| s.mover.feet);
                             self.path_failed_at.push(PathFailAt {
@@ -364,6 +431,25 @@ impl Metrics {
                 _ => {}
             }
         }
+        let snap_every = ((SNAP_SECONDS / dt).round() as u64).max(1);
+        if tick.is_multiple_of(snap_every) {
+            for s in m.soldiers() {
+                let now_yaw = (s.is_alive() && s.control == Control::Bot).then(|| (s.aim.view_yaw(), s.spawned_at));
+                if let (Some((a, life)), Some((b, was))) = (now_yaw, self.state.yaw[s.id.index()])
+                    && life == was
+                {
+                    let turn = (a - b + 540.0).rem_euclid(360.0) - 180.0;
+                    self.snaps += u32::from(turn.abs() > SNAP_DEGREES);
+                }
+                self.state.yaw[s.id.index()] = now_yaw;
+            }
+        }
+        // Time to kill counts from the first hit since full health.
+        for s in m.soldiers() {
+            if s.is_alive() && s.health >= s.max_health {
+                self.state.first_hit[s.id.index()] = None;
+            }
+        }
         let c = m.conquest();
         for slot in 0..2 {
             if c.bleeding[slot] {
@@ -380,6 +466,33 @@ impl Metrics {
         }
         self.duration_s = now;
         self.post_flips_per_10min = self.post_timeline.len() as f32 / (now / 600.0).max(1e-3);
+    }
+
+    /// One sample of every living bot's goal and action (`debug` is
+    /// `Brains::debug`).
+    pub fn observe_bots(&mut self, m: &Match, debug: impl Fn(SoldierId) -> Option<BotDebug>) {
+        let b = &mut self.behaviour;
+        for s in m.soldiers().iter().filter(|s| s.is_alive() && s.control == Control::Bot) {
+            let Some(d) = debug(s.id) else { continue };
+            b.samples += 1;
+            let goal = d.goal.as_str();
+            if goal == "take cover" {
+                b.take_cover += 1;
+            } else if goal.starts_with("capture") || goal.starts_with("defend") {
+                b.objective += 1;
+            } else if goal.starts_with("engage") {
+                b.engage += 1;
+            } else if goal == "suppress" {
+                b.suppress += 1;
+            } else if goal == "retreat" {
+                b.retreat += 1;
+            }
+            b.with_target += u32::from(d.target.is_some());
+            if d.action == "peek left" || d.action == "peek right" {
+                b.side_peeks += 1;
+                b.side_peeks_with_target += u32::from(d.target.is_some());
+            }
+        }
     }
 
     /// Wall-clock cost of one tick: all of it, the agents' share, and the

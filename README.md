@@ -148,7 +148,17 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   C up and down, Shift faster, the mouse to look; F follows the next
   soldier, G flies again). `--bots off` keeps the bots from thinking and
   spawning. `--no-rig-lod` draws every soldier at full cost (for
-  measurements).
+  measurements). A team needs at least one ticket and one soldier; a
+  smaller value is raised to that.
+- Difficulty changes how fast and how well bots notice, react, aim and
+  decide, never what they can know: every level sees through the same view
+  cone and walls and hears the same sounds. Easy bots notice you in about
+  half a second at close range, react in 0.6 s, aim loosely and rarely
+  flank; elite bots notice in a fifth of a second, react in 0.2 s, lead
+  moving targets, pull their recoil down and flank whenever their squad
+  can. Within 15 m an easy bot hits about 20% of its shots, a normal one
+  about 30%, a hard one 40% and an elite one 55%. All numbers are in `crates/battle-ai/src/profile.rs` and
+  can be overridden in `crates/battle-ai/assets/difficulty.ron`.
 - Controls:
 
   | Input | Action |
@@ -174,26 +184,44 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   soldiers inside; both teams inside contest it. A death costs a ticket;
   holding more posts makes the other team bleed tickets; holding every
   post starts a 20 s defeat timer; a team out of tickets loses. Everyone
-  spawns at an owned post with no enemy inside, 5 s after dying. Friendly
-  fire is off.
-- The spawn screen (at the start and after every death) shows the game's
-  own map of Mos Eisley with the posts on it: click a post you own (or
-  press its number), then Enter or Space; the countdown shows when you can
-  spawn. Bots pick their post themselves.
+  spawns at an owned post with no enemy inside, 5 s after dying, facing
+  the most open direction when the spawn point faces a wall. Friendly fire
+  is off.
+- How to play a match: pick a post on the spawn screen, then go for the
+  posts. The six posts are numbered 1 to 6 everywhere (pips, map, markers,
+  kill feed). Stand inside an enemy post to drain it to neutral, then stay
+  to capture it; more of your team inside goes faster, an enemy inside
+  stops it. Holding more posts than the enemy drains their tickets; your
+  team wins when the enemy runs out of tickets or holds no post for 20 s.
+- The spawn screen (at the start and after every death) says who killed
+  you, with what and from how far, and shows the game's own map of Mos
+  Eisley with the posts on it: click a post you own (or press its number),
+  then Enter or Space; the countdown shows when you can spawn. A choice of
+  a post your team loses meanwhile is dropped, so pick again. Bots pick
+  their post themselves.
 - The HUD: both teams' tickets at the top with an arrow while a team
-  bleeds, a pip per post (blue yours, red the enemy's, white neutral, a ring
-  for the capture progress, flashing while contested), the defeat timer's
-  banner; the kill feed top right (`killer [E-11] victim`, headshots,
-  captures and neutralisations); a minimap bottom right (the game's map,
-  north up, friends as chevrons, enemies only while one of your soldiers
-  sees them, you as the yellow arrow); a chevron over every friend within
-  40 m and the names of those within 25 m you can see; health, ammo and the
-  crosshair (its gap is the true cone of fire); hit markers and damage
-  direction arcs. The end screen shows the winner and why, both teams'
-  ticket curves and the scoreboard (kills, deaths, captures, accuracy).
+  bleeds and a line saying who is losing reinforcements, a pip per post
+  (blue yours, red the enemy's, white neutral, a ring for the capture
+  progress, flashing while contested), the defeat timer's banner (red when
+  your team is about to lose); every post's pip over the post in the world
+  with its number and distance (held at the screen's edge when the post is
+  behind you); the capture bar while you stand in a post (capturing,
+  neutralising, contested or secure, and its progress); the kill feed top
+  right (`killer [E-11] victim`, headshots, captures and neutralisations,
+  your own lines highlighted); a minimap bottom right (the game's map,
+  north up, friends as chevrons, enemies only while a friendly bot sees
+  them or you have them in view, you as the yellow arrow); a chevron over
+  every friend within 40 m and the names of those within 25 m you can see;
+  health, ammo and the crosshair (its gap is the true cone of fire; red
+  over an enemy, blue over a friend, with the name after a quarter second);
+  hit markers, damage direction arcs and a red vignette when hurt. The end
+  screen shows the winner and why, both teams' ticket curves and the
+  scoreboard (kills, deaths, captures, accuracy; your row reads `You`),
+  without the rifle over it.
 - The posts show their owner in the world too: a coloured light column
   (growing with a capture in progress) and light over each post, and the
-  post model tinted the same.
+  post model tinted the same. The world's lights fade out right around the
+  camera, because they would otherwise tint the first-person rifle.
 - The F4 AI debug view draws the navigation's corridor nodes and cover
   points near you, every bot's view direction, and for the selected bot
   (the one under the crosshair) its path, cover spot, target and contacts,
@@ -239,7 +267,10 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   `crates/battle-ai/assets/difficulty.ron` and reload the same way.
 - The simulation steps at 120 Hz and everything drawn is interpolated
   between steps. Sounds are synthesized placeholders (`--mute` silences
-  them).
+  them): your rifle, friends' and enemies' rifles (they sound different),
+  bolts whizzing past, hits and kills, and stingers when a post is
+  captured, lost or neutralised and when the defeat timer starts. At most
+  ten other rifles play at once. Sounds are not positional yet.
 
 Verification runs render with a fixed 1/60 s per frame after a warm-up (at
 least 6 s of wall-clock time on a map, while its pipelines compile), so they
@@ -298,10 +329,14 @@ cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/
 ```
 
 `run` prints one line per match (winner, reason, duration, tickets, kills,
-accuracy, captures, stuck events, the omniscience audit, cost per tick) and
-writes `out/lab/run.json` with everything (ticket curves, the post timeline,
-accuracy by range band, reaction times, first contact, stuck and
-path-failure positions) plus CSV files beside it.
+accuracy, captures, stuck events, the omniscience audit, cost per tick, and
+what the bots were doing: the share of time in the take-cover goal and on
+the objective, side peeks that saw a target, shots into a wall within 2 m,
+the most path failures of one bot) and writes `out/lab/run.json` with
+everything (ticket curves, the post timeline, accuracy by range band,
+reaction times, time to kill from the first hit since full health, first
+contact, stuck and path-failure positions, view snaps) plus CSV files
+beside it.
 
 ## Using gctool
 

@@ -496,3 +496,32 @@ fn a_bot_warps_only_where_it_fits() {
     m.step(&mut agents);
     assert!(m.soldier(bot).unwrap().mover.feet.distance(to) < 0.1);
 }
+
+#[test]
+fn a_human_choice_of_a_post_lost_meanwhile_is_dropped() {
+    let o = MatchOverrides { units: "2".parse().unwrap(), ..Default::default() };
+    let scene = Arc::new(battle_scene::test_arena());
+    let world = Arc::new(SceneWorld::build(&scene));
+    let setup = MatchSetup::from_scene(&scene, &o, true).unwrap();
+    let mut m = Match::new(scene, world, Default::default(), setup, mannequins(), Vec::new());
+    let me = m.human().expect("a human");
+    let mut agents = idle(&m);
+    m.step(&mut agents);
+    m.request_spawn(me, PostId(0)).expect("the team owns post 0");
+    // The post is neutralised before the wait is over.
+    m.debug_set_post(PostId(0), None, 0.0);
+    m.step(&mut agents);
+    assert!(
+        matches!(m.soldier(me).unwrap().life, battle_sim::soldier::Life::Waiting { choice: None, .. }),
+        "the choice of a post the team lost stays"
+    );
+    assert!(m.request_spawn(me, PostId(0)).is_err());
+}
+
+#[test]
+fn zero_tickets_are_raised_to_one() {
+    let o = MatchOverrides { tickets: "all=0".parse().unwrap(), ..Default::default() };
+    let scene = battle_scene::test_arena();
+    let setup = MatchSetup::from_scene(&scene, &o, false).unwrap();
+    assert_eq!(setup.teams[1].tickets, 1);
+}

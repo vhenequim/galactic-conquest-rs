@@ -5,12 +5,14 @@
 //! battle-lab -- --ignored`, several minutes): the tat2 match-quality bands
 //! and the baseline.
 //!
-//! The bands are the ones measured at the S2 integration (2026-11-04), not
-//! all of the design's first guesses: Mos Eisley's posts are close, so the
-//! first contact comes about 9 s in (the design guessed 15 to 90 s), and a
-//! normal bot hits about 12% of all its shots, suppression and shots at
-//! targets ducking out of sight included (the design hoped for 15 to 40%;
-//! within 40 m it is 15 to 33%).
+//! The bands are the ones measured after the S2 review fixes (2026-11-04),
+//! not all of the design's first guesses: Mos Eisley's posts are close, so
+//! the first contact comes about 9 s in (the design guessed 15 to 90 s),
+//! and with bots that fight for the posts instead of hiding a normal match
+//! takes about 6 minutes (4.5 to 9 over 20 seeds). The behaviour bands
+//! guard the review's findings: bots spent 60% of their time in the
+//! take-cover goal, fired 9% of their shots into the wall in front of
+//! them, and one trapped bot failed over 12,000 path searches in a match.
 
 use battle_lab::baseline::{compare, read_baseline};
 use battle_lab::metrics::median;
@@ -57,6 +59,8 @@ fn arena_8v8_matches_finish_with_kills() {
         assert!(m.kills > 0, "seed {}", r.seed);
         assert_eq!((m.warps, m.teamkills, m.omniscience_notes), (0, 0, 0), "seed {}", r.seed);
         assert!(m.omniscience_shots.len() <= 2, "seed {}: {:?}", r.seed, m.omniscience_shots);
+        // A bot on top of the wall once failed 736 path searches in a row.
+        assert!(m.max_path_failures_one <= 50, "seed {}: {} path failures", r.seed, m.max_path_failures_one);
     }
     // The arena's two posts are each team's only spawn, 40 m apart and in
     // sight of each other: most matches end on tickets before either falls.
@@ -85,7 +89,7 @@ fn tat2_normal_matches_have_the_right_shape() {
     }
     let minutes: Vec<f32> = reports.iter().map(|r| r.duration_s / 60.0).collect();
     let med = median(&minutes).unwrap();
-    assert!((6.0..=25.0).contains(&med), "median match {med:.1} min");
+    assert!((4.0..=25.0).contains(&med), "median match {med:.1} min");
     assert!(reports.iter().all(|r| r.metrics.warps <= 2));
     let contact: Vec<f32> = reports
         .iter()
@@ -109,7 +113,28 @@ fn tat2_normal_matches_have_the_right_shape() {
             m.omniscience_shots.len()
         );
         assert!(m.stuck[2] + m.stuck[3] <= 5, "seed {}: stuck {:?}", r.seed, m.stuck);
+        assert!(
+            m.max_path_failures_one <= 50,
+            "seed {}: one bot failed {} path searches",
+            r.seed,
+            m.max_path_failures_one
+        );
+        assert!(m.wall_shots * 100 <= m.shots, "seed {}: {} of {} shots into a wall", r.seed, m.wall_shots, m.shots);
     }
+    let b = reports.iter().fold(battle_lab::metrics::Behaviour::default(), |mut a, r| {
+        let x = &r.metrics.behaviour;
+        a.samples += x.samples;
+        a.take_cover += x.take_cover;
+        a.objective += x.objective;
+        a.side_peeks += x.side_peeks;
+        a.side_peeks_with_target += x.side_peeks_with_target;
+        a
+    });
+    let cover = b.share(b.take_cover);
+    assert!((0.10..=0.35).contains(&cover), "take cover {:.0}% of the time", cover * 100.0);
+    assert!(b.share(b.objective) >= 0.4, "objective {:.0}% of the time", b.share(b.objective) * 100.0);
+    let peeks = b.side_peeks_with_target as f32 / b.side_peeks.max(1) as f32;
+    assert!(peeks >= 0.5, "{:.0}% of side peeks see a target", peeks * 100.0);
 }
 
 #[test]

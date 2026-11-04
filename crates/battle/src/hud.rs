@@ -1,7 +1,8 @@
 //! The soldier's HUD, drawn with egui: a crosshair whose gap is the true
-//! cone of fire, hit markers (body, head, kill), damage direction
-//! indicators, health, ammo and reload, and the F3 debug overlay for
-//! tuning. The Conquest HUD (tickets, posts, the kill feed, the screens)
+//! cone of fire (red over an enemy, blue over a friend, with the name
+//! after a short look), hit markers (body, head, kill), damage direction
+//! indicators, a soft red vignette when hurt, health, ammo and reload,
+//! and the F3 debug overlay for tuning. The Conquest HUD (tickets, posts, the kill feed, the screens)
 //! is [`crate::screens`], the minimap [`crate::minimap`].
 
 use battle_sim::events::MatchEvent;
@@ -38,6 +39,29 @@ pub struct HudState {
     pub kills: u32,
     /// Smoothed frame time, seconds.
     pub frame_time: f32,
+    /// The soldier under the crosshair (nothing in the way), and for how long.
+    pub aim_target: Option<(battle_sim::SoldierId, f32)>,
+}
+
+/// Seconds the crosshair rests on a soldier before its name shows.
+pub const TARGET_NAME_DWELL: f32 = 0.25;
+
+/// The living soldier the player's view ray hits first, if the world does
+/// not stop the ray before it (hitbox capsules, 300 m).
+pub fn aim_target(m: &battle_sim::Match) -> Option<battle_sim::SoldierId> {
+    use battle_sim::collide::CollisionWorld;
+    let me = m.soldier(m.human()?)?;
+    if !me.is_alive() {
+        return None;
+    }
+    let (eye, dir) = (me.eye(), me.view_dir());
+    let reach = m.world().ray(eye, dir, 300.0).map_or(300.0, |h| h.distance);
+    m.soldiers()
+        .iter()
+        .filter(|s| s.is_alive() && s.id != me.id)
+        .filter_map(|s| s.hitboxes.iter().filter_map(|h| h.ray(eye, dir, reach)).reduce(f32::min).map(|d| (s.id, d)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
 }
 
 /// The tuning file's state, shown on the HUD.
@@ -78,6 +102,12 @@ pub fn hud_events(
     let keep = t.damage_indicator_time;
     hud.indicators.retain(|(_, a)| *a < keep);
     hud.hurt = (hud.hurt - dt * 1.5).max(0.0);
+    let target = aim_target(&game.0);
+    hud.aim_target = match (target, hud.aim_target) {
+        (Some(t), Some((was, held))) if t == was => Some((t, held + dt)),
+        (Some(t), _) => Some((t, 0.0)),
+        (None, _) => None,
+    };
     if let Some((_, age)) = &mut status.notice {
         *age += dt;
         if *age > 2.5 {
@@ -251,15 +281,28 @@ pub fn draw_hud(
     let gap = spread_pixels(status.spread, fov, screen.height()).max(t.hud.crosshair_min_gap);
     let lowered = m.sprinting || m.is_mantling() || g.reload.is_some();
     let alpha = (1.0 - g.ads * 1.6).clamp(0.0, 1.0) * if lowered { 0.35 } else { 1.0 };
+    // Over a soldier: red for an enemy, blue for a friend (friendly fire is off).
+    let under = hud.aim_target.and_then(|(id, held)| mt.soldier(id).map(|s| (s, held)));
+    let cross = match under {
+        Some((s, _)) if s.team == soldier.team => Color32::from_rgb(90, 160, 255),
+        Some(_) => Color32::from_rgb(255, 70, 55),
+        None => white,
+    };
     if alpha > 0.0 && !dead {
         let len = t.hud.crosshair_length;
         for d in [egui::vec2(1.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0), egui::vec2(0.0, -1.0)] {
             let a = c + d * gap;
             let b = c + d * (gap + len);
             painter.line_segment([a, b], Stroke::new(3.5, fade(shadow, alpha)));
-            painter.line_segment([a, b], Stroke::new(1.6, fade(white, alpha)));
+            painter.line_segment([a, b], Stroke::new(1.6, fade(cross, alpha)));
         }
-        painter.circle_filled(c, 1.3, fade(white, alpha));
+        painter.circle_filled(c, 1.3, fade(cross, alpha));
+    }
+    if let Some((s, held)) = under
+        && held >= TARGET_NAME_DWELL
+        && !dead
+    {
+        text(&painter, c + egui::vec2(0.0, 34.0), Align2::CENTER_TOP, &s.name, 14.0, cross);
     }
     if g.ads > 0.6 && !dead {
         let a = ((g.ads - 0.6) / 0.4).clamp(0.0, 1.0);
@@ -301,17 +344,7 @@ pub fn draw_hud(
         painter.add(egui::Shape::line(points, Stroke::new(6.0, fade(Color32::from_rgb(230, 40, 30), life))));
     }
     if hud.hurt > 0.0 {
-        let a = (hud.hurt * 90.0) as u8;
-        let edge = 60.0;
-        let red = Color32::from_rgba_unmultiplied(180, 0, 0, a);
-        for rect in [
-            egui::Rect::from_min_max(screen.min, Pos2::new(screen.max.x, screen.min.y + edge)),
-            egui::Rect::from_min_max(Pos2::new(screen.min.x, screen.max.y - edge), screen.max),
-            egui::Rect::from_min_max(screen.min, Pos2::new(screen.min.x + edge, screen.max.y)),
-            egui::Rect::from_min_max(Pos2::new(screen.max.x - edge, screen.min.y), screen.max),
-        ] {
-            painter.rect_filled(rect, 0.0, red);
-        }
+        painter.add(vignette(screen, Color32::from_rgba_unmultiplied(200, 0, 0, (hud.hurt * 110.0) as u8)));
     }
 
     // Health, bottom left.
@@ -396,6 +429,26 @@ pub fn draw_hud(
 }
 
 /// Monospace lines on a dark box.
+/// A soft vignette: `color` at the screen's edge fading to nothing a
+/// quarter of the way in (one mesh, so the corners do not darken twice).
+pub fn vignette(screen: egui::Rect, color: Color32) -> egui::Shape {
+    let inner = screen.shrink2(screen.size() * 0.25);
+    let clear = Color32::TRANSPARENT;
+    let outer = [screen.left_top(), screen.right_top(), screen.right_bottom(), screen.left_bottom()];
+    let inside = [inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()];
+    let mut mesh = egui::Mesh::default();
+    for k in 0..4 {
+        mesh.colored_vertex(outer[k], color);
+        mesh.colored_vertex(inside[k], clear);
+    }
+    for k in 0..4u32 {
+        let (o0, i0, o1, i1) = (2 * k, 2 * k + 1, (2 * k + 2) % 8, (2 * k + 3) % 8);
+        mesh.add_triangle(o0, o1, i1);
+        mesh.add_triangle(o0, i1, i0);
+    }
+    egui::Shape::mesh(mesh)
+}
+
 fn overlay_box(painter: &egui::Painter, pos: Pos2, body: &str, color: Color32) {
     let galley = painter.layout_no_wrap(body.to_string(), FontId::monospace(13.0), color);
     let rect = egui::Rect::from_min_size(pos, galley.size()).expand(6.0);

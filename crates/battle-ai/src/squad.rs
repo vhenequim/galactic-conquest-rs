@@ -5,6 +5,11 @@
 //! the others take cover), `AdvanceCover` (leapfrog toward the objective),
 //! `Flank` (an alternate corridor route that arrives from the side) and
 //! `Regroup`. Out of combat, members follow the leader in loose slots.
+//!
+//! Only a threat makes the squad take cover: a contact within
+//! [`THREAT_RANGE`] of a member that is shooting at the squad (a member
+//! under fire) or has a clear line to a member. Distant callouts leave
+//! the squad on its way to the objective.
 
 use battle_nav::NavMesh;
 use battle_sim::rng::SimRng;
@@ -18,6 +23,10 @@ use crate::util::{angle_between, flat, jitter_disc};
 pub const SQUAD_SIZE: usize = 4;
 /// Seconds between squad updates.
 pub const SQUAD_PERIOD: f32 = 0.5;
+/// A contact this close to a member can make the squad take cover, metres.
+pub const THREAT_RANGE: f32 = 40.0;
+/// Eye height used for the squad's line-of-sight tests, metres.
+const EYE: f32 = 1.6;
 
 /// What the commander wants a squad to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,6 +136,8 @@ pub struct MemberState {
     pub alive: bool,
     pub feet: Vec3,
     pub velocity: Vec3,
+    /// Shot at or hit in the last two seconds.
+    pub under_fire: bool,
 }
 
 /// What a squad update needs.
@@ -249,10 +260,19 @@ impl Squad {
                     }
                 }
             }
+            // A threat: close to a member, and shooting at the squad or in
+            // its line of sight.
+            let close: Vec<usize> =
+                alive.iter().copied().filter(|&i| inp.members[i].feet.distance(c.pos) < THREAT_RANGE).collect();
+            let shot_at = close.iter().any(|&i| inp.members[i].under_fire);
+            let threat = !close.is_empty()
+                && (shot_at || close.iter().any(|&i| (inp.clear)(c.pos, inp.members[i].feet + Vec3::Y * EYE)));
             if !matches!(self.behaviour, Behaviour::Flank { .. }) {
                 let near_objective = inp.objective.is_some_and(|o| leader.feet.distance(o) < 50.0)
                     && inp.objective.is_some_and(|o| c.pos.distance(o) < 35.0);
-                if near_objective && alive.len() >= 3 {
+                if !threat && !near_objective {
+                    self.behaviour = Behaviour::None;
+                } else if near_objective && alive.len() >= 3 {
                     let keep = match self.behaviour {
                         Behaviour::AdvanceCover { phase, until } if now < until => Some(phase),
                         Behaviour::AdvanceCover { phase, .. } => Some(!phase),
@@ -265,7 +285,9 @@ impl Squad {
                     };
                     self.behaviour = Behaviour::AdvanceCover { phase, until };
                 } else {
-                    // The member that saw it most recently suppresses.
+                    // A member with a line of fire suppresses (the one that saw
+                    // the contact most recently among them).
+                    let fire_line = |i: usize| (inp.clear)(inp.members[i].feet + Vec3::Y * EYE, c.pos);
                     let suppressor = (0..inp.members.len())
                         .filter(|&i| inp.members[i].alive)
                         .max_by(|&a, &b| {
@@ -276,7 +298,9 @@ impl Squad {
                                     .map(|k| k.last)
                                     .fold(f32::NEG_INFINITY, f32::max)
                             };
-                            t(a).total_cmp(&t(b)).then(b.cmp(&a))
+                            let k = |i: usize| (inp.members[i].feet.distance(c.pos) < 80.0 && fire_line(i), t(i));
+                            let (x, y) = (k(a), k(b));
+                            x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)).then(b.cmp(&a))
                         })
                         .map_or(leader.id, |i| inp.members[i].id);
                     self.behaviour = Behaviour::GetToCover { suppressor };
@@ -352,6 +376,10 @@ pub struct FlankRoute {
     pub direct_length: f32,
 }
 
+/// Corridor nodes farther than this from a flanked contact are not tested
+/// for its sight, metres.
+const FLANK_SIGHT_RANGE: f32 = 60.0;
+
 /// Length of a node route.
 fn route_length(nav: &NavMesh, route: &[u32]) -> f32 {
     route.windows(2).map(|w| nav.node_pos(w[0]).distance(nav.node_pos(w[1]))).sum()
@@ -371,7 +399,10 @@ pub fn flank_route(nav: &NavMesh, from: Vec3, contact: Vec3, sees: &dyn Fn(Vec3)
     }
     let primary = nav.node_route(a, b, &|_, _| 0.0)?;
     let on_primary = |u: u32, v: u32| primary.windows(2).any(|w| (w[0] == u && w[1] == v) || (w[0] == v && w[1] == u));
-    let seen: Vec<bool> = (0..nav.node_count() as u32).map(|n| sees(nav.node_pos(n))).collect();
+    // Only nodes near the contact can matter for the approach: no rays for the rest.
+    let seen: Vec<bool> = (0..nav.node_count() as u32)
+        .map(|n| nav.node_pos(n).distance(contact) <= FLANK_SIGHT_RANGE && sees(nav.node_pos(n)))
+        .collect();
     // Edges in front of the contact (an end or the middle within 45 degrees
     // of the squad's bearing, on the contact's half of the way): a dense
     // corridor graph offers routes beside the primary one that still come
@@ -465,6 +496,7 @@ mod tests {
                 alive: true,
                 feet: Vec3::new(20.0 + k as f32, 0.0, 8.0),
                 velocity: Vec3::ZERO,
+                under_fire: k == 0,
             })
             .collect();
         let clear = |a: Vec3, b: Vec3| world.clear_line(a, b);
@@ -493,5 +525,50 @@ mod tests {
         }
         assert!(flanked, "a contact static for 4 s is flanked");
         assert_eq!(squad.leader, Some(SoldierId(0)));
+    }
+
+    #[test]
+    fn distant_callouts_leave_the_squad_on_its_way() {
+        let scene = battle_scene::test_arena();
+        let world = SceneWorld::build(&scene);
+        let nav = NavMesh::build(&scene, &world, &Default::default());
+        let ids: Vec<SoldierId> = (0..4).map(SoldierId).collect();
+        let members: Vec<MemberState> = ids
+            .iter()
+            .enumerate()
+            .map(|(k, &id)| MemberState {
+                id,
+                alive: true,
+                feet: Vec3::new(-20.0 + k as f32, 0.0, -20.0),
+                velocity: Vec3::ZERO,
+                under_fire: false,
+            })
+            .collect();
+        let clear = |a: Vec3, b: Vec3| world.clear_line(a, b);
+        let run = |contact: Vec3, under_fire: bool| {
+            let mut squad = Squad::new(TeamId::ONE, ids.clone(), SimRng::new(1), 0.0);
+            let mut members = members.clone();
+            members[0].under_fire = under_fire;
+            let c = [contact_at(9, contact, 0.0)];
+            let seen: Vec<&[Contact]> = vec![&c, &[], &[], &[]];
+            let inp = SquadInputs {
+                now: 0.5,
+                members: &members,
+                contacts: &seen,
+                nav: &nav,
+                clear: &clear,
+                objective: None,
+                flank_chance: 0.0,
+            };
+            let mut orders = vec![MemberOrder::None; 4];
+            squad.update(&inp, &mut orders);
+            orders
+        };
+        // 60 m away across the arena: the squad keeps following its leader.
+        let far = run(Vec3::new(20.0, 1.2, 25.0), false);
+        assert!(far.iter().all(|o| !matches!(o, MemberOrder::TakeCover(_))), "{far:?}");
+        // 20 m away and shooting at the squad: cover.
+        let near = run(Vec3::new(-5.0, 1.2, -8.0), true);
+        assert!(near.iter().any(|o| matches!(o, MemberOrder::TakeCover(_))), "{near:?}");
     }
 }

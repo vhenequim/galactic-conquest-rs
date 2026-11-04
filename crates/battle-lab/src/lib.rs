@@ -178,6 +178,9 @@ pub struct MatchReport {
     pub metrics: Metrics,
 }
 
+/// Seconds between samples of the bots' behaviour.
+const BEHAVIOUR_SECONDS: f32 = 0.5;
+
 /// Times the agents' share of a tick.
 struct Timed<'a> {
     inner: &'a mut dyn Agents,
@@ -217,21 +220,32 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
         run.config.clone(),
         classes,
     );
-    let mut agents: Box<dyn Agents> = match run.agents {
-        AgentKind::Brains => Box::new(Brains::new(&m.view(), lab.nav.clone(), AiSettings::from_setup(&setup))),
+    let mut brains = (run.agents == AgentKind::Brains)
+        .then(|| Brains::new(&m.view(), lab.nav.clone(), AiSettings::from_setup(&setup)));
+    let mut scripted: Box<dyn Agents> = match run.agents {
         AgentKind::Rush => Box::new(Rush::new(seed)),
         AgentKind::Walkers => Box::new(Walkers),
-        AgentKind::Idle => Box::new(NoAgents),
+        AgentKind::Brains | AgentKind::Idle => Box::new(NoAgents),
     };
     let mut metrics = Metrics::new(&m);
     let cap = (run.minutes.max(0.0) * 60.0 / m.dt()).ceil() as u64;
+    let behaviour_every = ((BEHAVIOUR_SECONDS / m.dt()).round() as u64).max(1);
     while m.outcome().is_none() && m.tick() < cap {
-        let mut timed = Timed { inner: agents.as_mut(), ms: 0.0 };
+        let agents: &mut dyn Agents = match brains.as_mut() {
+            Some(b) => b,
+            None => scripted.as_mut(),
+        };
+        let mut timed = Timed { inner: agents, ms: 0.0 };
         let t = Instant::now();
         m.step(&mut timed);
         let step_ms = t.elapsed().as_secs_f64() * 1e3;
         metrics.observe_cost(step_ms, timed.ms, m.phase_times());
         metrics.observe(&m);
+        if let Some(b) = &brains
+            && m.tick().is_multiple_of(behaviour_every)
+        {
+            metrics.observe_bots(&m, |id| b.debug(id));
+        }
     }
     metrics.finish();
     let wall_s = start.elapsed().as_secs_f64();

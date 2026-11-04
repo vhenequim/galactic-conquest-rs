@@ -279,6 +279,21 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                      weapons {:.3}, bolts {:.3}, rules {:.3}",
                     p.think, p.spawn, p.movement, p.separation, p.pose, p.weapons, p.bolts, p.rules
                 );
+                let b = &m.behaviour;
+                if b.samples > 0 {
+                    println!(
+                        "           bots: take cover {:.0}%, objective {:.0}%, engage {:.0}%, suppress {:.0}%, with a \
+                         target {:.0}%, side peeks with a target {:.0}%; wall shots {}, most path failures of one {}",
+                        100.0 * b.share(b.take_cover),
+                        100.0 * b.share(b.objective),
+                        100.0 * b.share(b.engage),
+                        100.0 * b.share(b.suppress),
+                        100.0 * b.share(b.with_target),
+                        100.0 * b.side_peeks_with_target as f32 / b.side_peeks.max(1) as f32,
+                        m.wall_shots,
+                        m.max_path_failures_one
+                    );
+                }
             }
             for path in write_reports(&out, &reports)? {
                 println!("wrote {}", path.display());

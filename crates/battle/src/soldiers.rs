@@ -247,6 +247,17 @@ fn reload_time(scene: &BattleScene, class: &str) -> f32 {
     scene.unit(class).and_then(|u| u.primary()).map_or(1.5, |w| w.reload_time)
 }
 
+/// A soldier this close to the camera (horizontally, at body height) is
+/// not drawn, metres.
+pub const LENS_CLEARANCE: f32 = 0.55;
+
+/// True when a soldier standing at `feet` (eye at `top`) is within
+/// [`LENS_CLEARANCE`] of the camera at `eye`.
+pub fn near_lens(eye: Vec3, feet: Vec3, top: Vec3) -> bool {
+    let flat = Vec2::new(eye.x - feet.x, eye.z - feet.z).length();
+    flat < LENS_CLEARANCE && eye.y > feet.y - 0.2 && eye.y < top.y + 0.4
+}
+
 /// Places, turns and poses every drawn soldier, every rendered frame.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_soldiers(
@@ -279,11 +290,16 @@ pub fn draw_soldiers(
     if muzzles.0.len() != m.soldiers().len() {
         muzzles.0 = vec![None; m.soldiers().len()];
     }
+    let eyes_team = view.eyes.and_then(|id| m.soldier(id)).map(|s| s.team);
     for (mut v, parts, mut root, mut vis) in &mut views {
         let id = v.id;
         let Some(s) = m.soldier(id) else { continue };
         let waiting = matches!(s.life, Life::Waiting { .. });
-        let hidden = waiting || view.eyes == Some(v.id);
+        // A friend right against the first-person camera fills the screen
+        // with armour (or passes through the lens): not drawn. Enemies
+        // always are.
+        let at_lens = eyes_team == Some(s.team) && s.is_alive() && near_lens(eye, s.mover.feet, s.eye());
+        let hidden = waiting || view.eyes == Some(v.id) || at_lens;
         let want = if hidden { Visibility::Hidden } else { Visibility::Inherited };
         if *vis != want {
             *vis = want;

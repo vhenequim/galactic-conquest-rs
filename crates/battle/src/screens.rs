@@ -1,17 +1,28 @@
 //! The Conquest HUD and the match's screens, drawn with egui:
 //!
 //! * the top bar: both teams' tickets with a bleed arrow, a pip per post
-//!   (owner colour, charge ring, flashing when contested) and the defeat
-//!   timer's banner;
+//!   (owner colour, charge ring, flashing when contested), a line saying
+//!   which team is losing reinforcements, and the defeat timer's banner
+//!   (red when the viewer's team is about to lose);
+//! * post markers in the world: each post's pip with its number and
+//!   distance over the post, held at the screen's edge when off screen;
+//! * the capture bar while the player stands in a post: its state
+//!   (capturing, neutralising, contested, secure) and progress;
 //! * the kill feed (five lines for five seconds: `killer [E-11] victim`,
-//!   headshots, captures and neutralisations);
+//!   headshots, captures and neutralisations; the player's own lines on
+//!   a lighter backing);
 //! * friendly markers: a chevron over every friend within 40 m and the
-//!   name of those within 25 m the camera sees;
-//! * the spawn screen at the start and after death: the large map, owned
-//!   posts to click (or keys 1 to 6), the countdown, Enter or Space;
+//!   name of those within 25 m the camera sees, nearest first without
+//!   overlapping;
+//! * the spawn screen at the start and after death: who killed you, the
+//!   large map, owned posts to click (or keys 1 to 6), the countdown,
+//!   Enter or Space;
 //! * the end screen: the winner and why, both teams' ticket curves, the
 //!   scoreboard; Enter plays again, Esc quits. Tab shows the scoreboard
 //!   during the match.
+//!
+//! Posts are called by their pip number everywhere (`Post 6`), never by
+//! the map's internal names (`cp8`).
 
 use battle_scene::VolumeShape;
 use battle_sim::events::{EndReason, MatchEvent};
@@ -21,6 +32,8 @@ use battle_sim::{Match, PostId, SoldierId, TeamId};
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Stroke};
 use bevy_egui::{EguiContexts, EguiTextureHandle};
+
+use battle_sim::conquest::{PostState, in_capture_region};
 
 use crate::camera::{CameraView, WorldCamera};
 use crate::game::{ForcedEnd, GameCommand, GameCommands, MatchRes, MatchRestarted, SimEvent, TicketCurve, team_name};
@@ -37,6 +50,8 @@ pub const FEED_TIME: f32 = 5.0;
 pub struct FeedLine {
     pub parts: Vec<(String, Color32)>,
     pub age: f32,
+    /// The player killed or died.
+    pub mine: bool,
 }
 
 /// The kill feed.
@@ -47,7 +62,11 @@ pub struct KillFeed {
 
 impl KillFeed {
     pub fn push(&mut self, parts: Vec<(String, Color32)>) {
-        self.lines.push(FeedLine { parts, age: 0.0 });
+        self.push_line(parts, false);
+    }
+
+    pub fn push_line(&mut self, parts: Vec<(String, Color32)>, mine: bool) {
+        self.lines.push(FeedLine { parts, age: 0.0, mine });
         if self.lines.len() > FEED_LINES {
             self.lines.remove(0);
         }
@@ -64,6 +83,34 @@ impl KillFeed {
 const WHITE: Color32 = Color32::from_rgb(240, 240, 235);
 const HEADSHOT: Color32 = Color32::from_rgb(255, 210, 60);
 
+/// How the player last died, for the death and spawn screens.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct LastDeath {
+    /// Killer's name and weapon, or `None` for the world.
+    pub killer: Option<(String, String)>,
+    pub distance: f32,
+    pub headshot: bool,
+}
+
+impl LastDeath {
+    /// `Killed by ALL-04 (A280, 12 m, headshot)`.
+    pub fn line(&self) -> String {
+        match &self.killer {
+            Some((name, weapon)) => format!(
+                "Killed by {name} ({weapon}, {:.0} m{})",
+                self.distance,
+                if self.headshot { ", headshot" } else { "" }
+            ),
+            None => "Killed by the world".into(),
+        }
+    }
+}
+
+/// A post's name on the HUD: its pip number (`Post 6`).
+pub fn post_label(p: PostId) -> String {
+    format!("Post {}", p.index() + 1)
+}
+
 /// The short name of a soldier's rifle (`E-11`).
 pub fn weapon_short(m: &Match, id: SoldierId) -> String {
     let name = m.soldier(id).map_or("", |s| m.classes()[s.class].weapon.name.as_str());
@@ -78,7 +125,7 @@ pub fn feed_line(m: &Match, e: &MatchEvent) -> Option<Vec<(String, Color32)>> {
         Some((s.name.clone(), side_color(side_of(Some(s.team), viewer))))
     };
     let team = |t: TeamId| (team_name(m, t), side_color(side_of(Some(t), viewer)));
-    let post = |p: PostId| m.scene().command_posts.get(p.index()).map_or_else(|| "a post".into(), |c| c.name.clone());
+    let post = post_label;
     match e {
         MatchEvent::Killed { victim, killer, zone, .. } => {
             let victim = who(*victim)?;
@@ -116,17 +163,41 @@ pub fn update_feed(
     mut events: MessageReader<SimEvent>,
     mut restarted: MessageReader<MatchRestarted>,
     mut feed: ResMut<KillFeed>,
+    mut death: ResMut<LastDeathRes>,
 ) {
     if restarted.read().count() > 0 {
         *feed = KillFeed::default();
+        *death = LastDeathRes::default();
     }
     feed.age(time.delta_secs());
+    let m = &game.0;
+    let me = m.human();
     for SimEvent(e) in events.read() {
-        if let Some(parts) = feed_line(&game.0, e) {
-            feed.push(parts);
+        let mine = match e {
+            MatchEvent::Killed { victim, killer, zone, distance } => {
+                if Some(*victim) == me {
+                    death.0 = LastDeath {
+                        killer: killer.filter(|k| Some(*k) != me).and_then(|k| {
+                            let s = m.soldier(k)?;
+                            Some((s.name.clone(), weapon_short(m, k)))
+                        }),
+                        distance: *distance,
+                        headshot: *zone == Some(Zone::Head),
+                    };
+                }
+                me.is_some() && (Some(*victim) == me || *killer == me)
+            }
+            _ => false,
+        };
+        if let Some(parts) = feed_line(m, e) {
+            feed.push_line(parts, mine);
         }
     }
 }
+
+/// [`LastDeath`] as a resource.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct LastDeathRes(pub LastDeath);
 
 /// Text with a drop shadow; returns its rectangle.
 pub fn text(painter: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -> egui::Rect {
@@ -141,8 +212,17 @@ pub fn text(painter: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f3
     painter.text(pos, align, s, font, color)
 }
 
-/// Coloured pieces of text in a row ending at `right` (vertical centre `y`).
-fn text_row(painter: &egui::Painter, right: f32, y: f32, parts: &[(String, Color32)], size: f32, alpha: f32) {
+/// Coloured pieces of text in a row ending at `right` (vertical centre
+/// `y`), on a dark backing (a light one when `mine`).
+fn text_row(
+    painter: &egui::Painter,
+    right: f32,
+    y: f32,
+    parts: &[(String, Color32)],
+    size: f32,
+    alpha: f32,
+    mine: bool,
+) {
     let galleys: Vec<_> = parts
         .iter()
         .map(|(s, c)| {
@@ -153,11 +233,20 @@ fn text_row(painter: &egui::Painter, right: f32, y: f32, parts: &[(String, Color
     let width: f32 = galleys.iter().map(|g| g.size().x).sum();
     let height = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max);
     let bg = egui::Rect::from_min_size(Pos2::new(right - width, y - height * 0.5), egui::vec2(width, height));
-    painter.rect_filled(
-        bg.expand2(egui::vec2(6.0, 2.0)),
-        3.0,
-        Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * alpha) as u8),
-    );
+    let backing = if mine {
+        Color32::from_rgba_unmultiplied(120, 110, 60, (170.0 * alpha) as u8)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * alpha) as u8)
+    };
+    painter.rect_filled(bg.expand2(egui::vec2(6.0, 2.0)), 3.0, backing);
+    if mine {
+        painter.rect_stroke(
+            bg.expand2(egui::vec2(6.0, 2.0)),
+            3.0,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 225, 90, (200.0 * alpha) as u8)),
+            egui::StrokeKind::Outside,
+        );
+    }
     let mut x = right - width;
     for g in galleys {
         let w = g.size().x;
@@ -223,12 +312,31 @@ pub fn draw_match_hud(
             bleed_arrow(&painter, Pos2::new(ax, top), 7.0, Color32::from_rgb(255, 80, 60));
         }
     }
+    // Who is losing reinforcements, in words.
+    let mut below = bar.max.y + 18.0;
+    for (team, ours) in [(viewer, true), (viewer.other(), false)] {
+        if !c.bleeding[team.slot()] {
+            continue;
+        }
+        let (msg, color) = if ours {
+            ("The enemy holds more posts: your team is losing reinforcements", minimap::ENEMY)
+        } else {
+            ("Your team holds more posts: the enemy is losing reinforcements", minimap::FRIENDLY)
+        };
+        text(&painter, Pos2::new(mid, below), Align2::CENTER_CENTER, msg, 14.0, color);
+        below += 20.0;
+    }
     if let Some((loser, secs)) = c.defeat {
-        let winner = team_name(m, loser.other());
-        let color = side_color(side_of(Some(loser), viewer));
-        let banner =
-            format!("{} hold every post: {} lose in {:.0} s", winner, team_name(m, loser), secs.max(0.0).ceil());
-        let at = Pos2::new(mid, bar.max.y + 18.0);
+        // Red when the viewer's team is about to lose, blue when the enemy is.
+        let lose = loser == viewer;
+        let color = if lose { minimap::ENEMY } else { minimap::FRIENDLY };
+        let secs = secs.max(0.0).ceil();
+        let banner = if lose {
+            format!("Your team holds no posts: defeat in {secs:.0} s")
+        } else {
+            format!("The enemy holds no posts: victory in {secs:.0} s")
+        };
+        let at = Pos2::new(mid, below + 6.0);
         let r = painter.layout_no_wrap(banner.clone(), FontId::proportional(18.0), WHITE).size();
         painter.rect_filled(
             egui::Rect::from_center_size(at, r + egui::vec2(24.0, 8.0)),
@@ -241,7 +349,15 @@ pub fn draw_match_hud(
     // Kill feed, top right.
     for (i, l) in feed.lines.iter().enumerate() {
         let alpha = ((FEED_TIME - l.age) / 0.5).clamp(0.0, 1.0);
-        text_row(&painter, screen.max.x - 24.0, screen.min.y + 30.0 + 24.0 * i as f32, &l.parts, 15.0, alpha);
+        text_row(&painter, screen.max.x - 24.0, screen.min.y + 30.0 + 24.0 * i as f32, &l.parts, 15.0, alpha, l.mine);
+    }
+
+    // The capture bar while the player stands in a post.
+    if let Some(me) = m.human().and_then(|id| m.soldier(id)).filter(|s| s.is_alive() && view.is_human(m)) {
+        let inside = (0..n).find(|&i| in_capture_region(m.scene(), PostId(i as u8), me.mover.feet));
+        if let Some(i) = inside {
+            capture_bar(&painter, Pos2::new(mid, screen.max.y - 150.0), PostId(i as u8), &c.posts[i], viewer, flash);
+        }
     }
 
     // Friendly markers over heads.
@@ -250,6 +366,8 @@ pub fn draw_match_hud(
     }
     let Ok((cam, cam_t)) = camera.single() else { return Ok(()) };
     let eye = cam_t.translation();
+    post_markers(&painter, screen, cam, cam_t, m, viewer, flash);
+    let mut labels: Vec<(f32, Pos2, f32, &str)> = Vec::new();
     for s in m.soldiers().iter().filter(|s| s.team == viewer && s.is_alive() && Some(s.id) != view.eyes) {
         let head = s.head() + Vec3::Y * 0.55;
         let d = eye.distance(head);
@@ -264,10 +382,116 @@ pub fn draw_match_hud(
         let size = (9.0 * (12.0 / d.max(6.0))).clamp(4.0, 9.0);
         chevron(&painter, at, egui::vec2(0.0, 1.0), size, minimap::FRIENDLY);
         if d < 25.0 && sight.friend_visible.get(s.id.index()).copied().unwrap_or(false) {
-            text(&painter, at - egui::vec2(0.0, size + 2.0), Align2::CENTER_BOTTOM, &s.name, 12.0, minimap::FRIENDLY);
+            labels.push((d, at, size, &s.name));
         }
     }
+    // Names nearest first; one that would overlap a nearer one is left out.
+    labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut drawn: Vec<egui::Rect> = Vec::new();
+    for (_, at, size, name) in labels {
+        let galley = painter.layout_no_wrap(name.to_string(), FontId::proportional(12.0), minimap::FRIENDLY);
+        let r = Align2::CENTER_BOTTOM.anchor_size(at - egui::vec2(0.0, size + 2.0), galley.size()).expand(2.0);
+        if drawn.iter().any(|d| d.intersects(r)) {
+            continue;
+        }
+        drawn.push(r);
+        text(&painter, at - egui::vec2(0.0, size + 2.0), Align2::CENTER_BOTTOM, name, 12.0, minimap::FRIENDLY);
+    }
     Ok(())
+}
+
+/// The capture bar: the post, what is happening to it, and its progress.
+fn capture_bar(painter: &egui::Painter, centre: Pos2, post: PostId, p: &PostState, viewer: TeamId, flash: bool) {
+    let charge = p.charge.clamp(0.0, 1.0);
+    let enemy = viewer.other();
+    let (state, team) = if p.contested {
+        ("CONTESTED", p.owner.or(p.charging))
+    } else {
+        match p.owner {
+            Some(t) if t == viewer && charge < 0.999 => ("SECURING", Some(viewer)),
+            Some(t) if t == viewer => ("SECURE", Some(viewer)),
+            Some(_) => ("NEUTRALISING", Some(enemy)),
+            None if p.charging == Some(enemy) => ("NEUTRALISING", Some(enemy)),
+            None => ("CAPTURING", Some(viewer)),
+        }
+    };
+    let color = side_color(side_of(team, viewer));
+    let size = egui::vec2(320.0, 16.0);
+    let bar = egui::Rect::from_center_size(centre, size);
+    painter.rect_filled(bar.expand2(egui::vec2(10.0, 30.0)).translate(egui::vec2(0.0, -12.0)), 6.0, {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 140)
+    });
+    let label = format!("{}  {}", post_label(post), state);
+    let tc = if p.contested && flash { WHITE } else { color };
+    text(painter, Pos2::new(centre.x, bar.min.y - 6.0), Align2::CENTER_BOTTOM, &label, 18.0, tc);
+    painter.rect_filled(bar, 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 30));
+    let fill = egui::Rect::from_min_size(bar.min, egui::vec2(size.x * charge, size.y));
+    painter.rect_filled(fill, 3.0, color);
+    painter.rect_stroke(bar, 3.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
+    let ours = p.present[viewer.slot()];
+    if ours > 0 {
+        let who = if ours == 1 { "you".to_string() } else { format!("{ours} of your team") };
+        text(
+            painter,
+            Pos2::new(centre.x, bar.max.y + 4.0),
+            Align2::CENTER_TOP,
+            &format!("{who} inside"),
+            12.0,
+            Color32::from_gray(210),
+        );
+    }
+}
+
+/// Where a world point lands on screen, held inside the screen's margin
+/// when it is off screen or behind the camera; true when it was on screen.
+fn marker_point(screen: egui::Rect, cam: &Camera, cam_t: &GlobalTransform, p: Vec3, margin: f32) -> (Pos2, bool) {
+    let local = cam_t.affine().inverse().transform_point3(p);
+    let inner = screen.shrink(margin);
+    if local.z < -0.1
+        && let Ok(v) = cam.world_to_viewport(cam_t, p)
+    {
+        let at = Pos2::new(v.x, v.y);
+        if inner.contains(at) {
+            return (at, true);
+        }
+    }
+    // Off screen: along the direction from the centre, at the margin.
+    let mut dir = egui::vec2(local.x, -local.y);
+    if dir.length() < 1e-3 {
+        dir = egui::vec2(0.0, 1.0);
+    }
+    let dir = dir.normalized();
+    let half = inner.size() * 0.5;
+    let k = (half.x / dir.x.abs().max(1e-3)).min(half.y / dir.y.abs().max(1e-3));
+    (inner.center() + dir * k, false)
+}
+
+/// Every post's pip over the post, with its number and distance; off
+/// screen at the edge, faded out when close.
+fn post_markers(
+    painter: &egui::Painter,
+    screen: egui::Rect,
+    cam: &Camera,
+    cam_t: &GlobalTransform,
+    m: &Match,
+    viewer: TeamId,
+    flash: bool,
+) {
+    let eye = cam_t.translation();
+    for (i, (cp, p)) in m.scene().command_posts.iter().zip(&m.conquest().posts).enumerate() {
+        let base = cp.capture.as_ref().map_or(Vec3::from(cp.pose.translation), |v| Vec3::from(v.pose.translation));
+        let top = Vec3::new(base.x, Vec3::from(cp.pose.translation).y + 3.0, base.z);
+        let d = eye.distance(top);
+        let (at, on_screen) = marker_point(screen, cam, cam_t, top, 48.0);
+        let fade = if on_screen { ((d - 6.0) / 8.0).clamp(0.0, 1.0) } else { 1.0 };
+        if fade <= 0.05 {
+            continue;
+        }
+        let mut layer = painter.clone();
+        layer.set_opacity(0.85 * fade);
+        post_icon(&layer, at, 11.0, p, viewer, &(i + 1).to_string(), flash);
+        text(&layer, at + egui::vec2(0.0, 16.0), Align2::CENTER_TOP, &format!("{d:.0} m"), 11.0, WHITE);
+    }
 }
 
 /// The post the human picked on the spawn screen.
@@ -326,6 +550,7 @@ pub fn draw_spawn_screen(
     sight: Res<TeamSight>,
     overlay: Res<DebugOverlay>,
     mut select: ResMut<SpawnSelect>,
+    death: Res<LastDeathRes>,
 ) -> Result {
     let Some(assets) = assets else { return Ok(()) };
     let texture = assets.image.as_ref().map(|h| contexts.add_image(EguiTextureHandle::Strong(h.clone())));
@@ -349,6 +574,14 @@ pub fn draw_spawn_screen(
                 34.0,
                 minimap::ENEMY,
             );
+            text(
+                &painter,
+                screen.center() - egui::vec2(0.0, 28.0),
+                Align2::CENTER_CENTER,
+                &death.0.line(),
+                18.0,
+                WHITE,
+            );
             return Ok(());
         }
         Life::Alive => return Ok(()),
@@ -368,11 +601,12 @@ pub fn draw_spawn_screen(
         WHITE,
     );
     let team = team_name(m, s.team);
+    let killed = if s.score.deaths > 0 { format!("   {}", death.0.line()) } else { String::new() };
     text(
         &painter,
         Pos2::new(rect.center().x, rect.min.y - 16.0),
         Align2::CENTER_BOTTOM,
-        &format!("{team}: {} tickets", m.conquest().tickets_of(s.team)),
+        &format!("{team}: {} tickets{killed}", m.conquest().tickets_of(s.team)),
         15.0,
         Color32::from_gray(210),
     );
@@ -396,7 +630,8 @@ pub fn draw_spawn_screen(
             painter.circle_stroke(at, 22.0, Stroke::new(1.5, Color32::from_gray(230)));
         }
         post_icon(&painter, at, 15.0, p, viewer, &(i + 1).to_string(), flash);
-        text(&painter, at + egui::vec2(0.0, 22.0), Align2::CENTER_TOP, &cp.name, 13.0, WHITE);
+        let _ = cp;
+        text(&painter, at + egui::vec2(0.0, 22.0), Align2::CENTER_TOP, &post_label(id), 13.0, WHITE);
         if clicked && usable && pointer.is_some_and(|q| q.distance(at) < 24.0) {
             double = select.0 == Some(id);
             select.0 = Some(id);
@@ -425,8 +660,8 @@ pub fn draw_spawn_screen(
     Ok(())
 }
 
-fn post_name(m: &Match, p: PostId) -> String {
-    m.scene().command_posts.get(p.index()).map_or_else(|| "?".into(), |c| c.name.clone())
+fn post_name(_m: &Match, p: PostId) -> String {
+    post_label(p)
 }
 
 /// The map calibration overlay: the AI graph's hubs (they follow the
@@ -624,13 +859,32 @@ fn scoreboard(painter: &egui::Painter, m: &Match, top_centre: Pos2, viewer: Team
             } else {
                 "-".into()
             };
-            text(painter, Pos2::new(x0, y), Align2::LEFT_TOP, &s.name, 12.0, c);
+            let name = if me { format!("You ({})", s.name) } else { s.name.clone() };
+            text(painter, Pos2::new(x0, y), Align2::LEFT_TOP, &name, 12.0, c);
             let vals = [s.score.kills.to_string(), s.score.deaths.to_string(), s.score.captures.to_string(), acc];
             for ((_, x), v) in cols.iter().zip(vals) {
                 text(painter, Pos2::new(x0 + x, y), Align2::RIGHT_TOP, &v, 12.0, c);
             }
         }
     }
+}
+
+/// Lays out every glyph the HUD uses at every size it uses, invisibly, in
+/// the first frames: egui adds a glyph to its font atlas the first time it
+/// is laid out and the atlas reaches the GPU a frame later, so a number
+/// seen for the first time would otherwise be missing for one frame.
+pub fn warm_fonts(mut contexts: EguiContexts, mut frames: Local<u32>) -> Result {
+    if *frames >= 3 {
+        return Ok(());
+    }
+    *frames += 1;
+    let ctx = contexts.ctx_mut()?;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("warm")));
+    let glyphs = "0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz []()%.,:;/-+!?'";
+    for size in [11.0, 12.0, 13.0, 14.0, 15.0, 17.0, 18.0, 20.0, 26.0, 28.0, 34.0, 46.0] {
+        painter.text(Pos2::ZERO, Align2::LEFT_TOP, glyphs, FontId::proportional(size), Color32::TRANSPARENT);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -657,10 +911,10 @@ mod tests {
         assert_eq!(line, ["IMP-01", " [E-11] ", "ALL-02", "  HEADSHOT"]);
         let e = MatchEvent::PostCaptured { post: PostId(1), team: TeamId::ONE, by: vec![] };
         let line: String = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(line, "Empire captured cp2");
+        assert_eq!(line, "Empire captured Post 2");
         let e = MatchEvent::PostNeutralized { post: PostId(0), from: TeamId::ONE, by: vec![] };
         let line: String = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(line, "cp1 neutralised by Rebels");
+        assert_eq!(line, "Post 1 neutralised by Rebels");
         assert!(feed_line(&m, &MatchEvent::Reload { soldier: SoldierId(0) }).is_none());
     }
 
@@ -683,5 +937,14 @@ mod tests {
     fn the_human_spawns_at_owned_posts_only() {
         let m = arena();
         assert_eq!(spawnable(&m), vec![PostId(0)]);
+    }
+
+    #[test]
+    fn the_death_line_names_killer_weapon_and_distance() {
+        let d = LastDeath { killer: Some(("ALL-04".into(), "A280".into())), distance: 12.3, headshot: true };
+        assert_eq!(d.line(), "Killed by ALL-04 (A280, 12 m, headshot)");
+        assert_eq!(LastDeath::default().line(), "Killed by the world");
+        let m = arena();
+        assert_eq!(weapon_short(&m, SoldierId(9)), "A280", "rebels carry their own rifle");
     }
 }

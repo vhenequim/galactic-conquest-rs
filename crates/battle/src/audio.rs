@@ -1,6 +1,12 @@
 //! Placeholder sounds, synthesized at start-up (no sound assets exist yet):
 //! the blaster shot, hit tick, headshot ding, kill confirm, footsteps,
-//! landing, reload, dry fire, the dummies' shots and being hit.
+//! landing, reload, dry fire, other soldiers' shots (friends and enemies
+//! sound different), being hit, bolts whizzing past, and the Conquest
+//! stingers: a post captured, lost or neutralised, and the defeat timer.
+//!
+//! At most a few copies of one sound play at once ([`SoundKind::voices`]):
+//! a 56-soldier firefight would otherwise start hundreds of players a
+//! second. Sounds are not positional yet (volume falls with distance).
 //!
 //! [`synth`] and [`wav`] are pure; [`SoundPlugin`] turns them into
 //! [`AudioSource`]s and plays a [`Sound`] message. Replace the
@@ -28,10 +34,16 @@ pub enum SoundKind {
     Reload,
     DryFire,
     Hurt,
+    FriendBlaster,
+    Whiz,
+    Captured,
+    Lost,
+    Neutralized,
+    Alarm,
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 10] = [
+    pub const ALL: [SoundKind; 16] = [
         SoundKind::Blaster,
         SoundKind::EnemyBlaster,
         SoundKind::HitTick,
@@ -42,7 +54,23 @@ impl SoundKind {
         SoundKind::Reload,
         SoundKind::DryFire,
         SoundKind::Hurt,
+        SoundKind::FriendBlaster,
+        SoundKind::Whiz,
+        SoundKind::Captured,
+        SoundKind::Lost,
+        SoundKind::Neutralized,
+        SoundKind::Alarm,
     ];
+
+    /// Most copies playing at once; more are dropped.
+    pub fn voices(self) -> usize {
+        match self {
+            SoundKind::EnemyBlaster | SoundKind::FriendBlaster => 10,
+            SoundKind::Blaster | SoundKind::Footstep => 6,
+            SoundKind::Whiz => 3,
+            _ => 4,
+        }
+    }
 
     /// How many variations are made (picked in turn to avoid repetition).
     pub fn variants(self) -> u32 {
@@ -59,9 +87,13 @@ pub fn synth(kind: SoundKind, variant: u32) -> Vec<f32> {
     let mut noise = Noise(0x2545_f491_4f6c_dd1d ^ (u64::from(variant) + 1).wrapping_mul(0x9e37_79b9));
     let v = variant as f32;
     match kind {
-        SoundKind::Blaster | SoundKind::EnemyBlaster => {
+        SoundKind::Blaster | SoundKind::EnemyBlaster | SoundKind::FriendBlaster => {
             let enemy = kind == SoundKind::EnemyBlaster;
-            let (f0, f1) = if enemy { (1100.0, 180.0) } else { (1900.0 + 60.0 * v, 260.0) };
+            let (f0, f1) = match kind {
+                SoundKind::EnemyBlaster => (1100.0, 180.0),
+                SoundKind::FriendBlaster => (1600.0, 320.0),
+                _ => (1900.0 + 60.0 * v, 260.0),
+            };
             let len = if enemy { 0.24 } else { 0.2 };
             let mut phase = 0.0f32;
             render(len, |t, _| {
@@ -118,6 +150,35 @@ pub fn synth(kind: SoundKind, variant: u32) -> Vec<f32> {
         SoundKind::Hurt => render(0.18, |t, _| {
             let env = (t * 500.0).min(1.0) * (-t * 16.0).exp();
             ((TAU * 110.0 * t).sin().signum() * 0.3 + noise.next() * 0.3) * env
+        }),
+        SoundKind::Whiz => {
+            // A falling hiss: a bolt passing close.
+            let mut low = 0.0f32;
+            render(0.25, |t, _| {
+                low += (noise.next() - low) * (0.5 - t);
+                let env = (t * 40.0).min(1.0) * (-((t - 0.08) * 18.0).powi(2)).exp();
+                (low * 1.4 + (TAU * (900.0 - 1800.0 * t) * t).sin() * 0.2) * env
+            })
+        }
+        SoundKind::Captured | SoundKind::Lost | SoundKind::Neutralized => {
+            // Three notes: rising (captured), falling (lost), flat (neutralised).
+            let notes: [f32; 3] = match kind {
+                SoundKind::Captured => [660.0, 880.0, 1320.0],
+                SoundKind::Lost => [880.0, 660.0, 440.0],
+                _ => [660.0, 660.0, 880.0],
+            };
+            render(0.55, |t, _| {
+                let k = ((t / 0.15) as usize).min(2);
+                let local = t - 0.15 * k as f32;
+                let env = (local * 800.0).min(1.0) * (-local * 7.0).exp();
+                let f = notes[k];
+                ((TAU * f * t).sin() + 0.3 * (TAU * 2.0 * f * t).sin()) * 0.4 * env
+            })
+        }
+        SoundKind::Alarm => render(0.6, |t, _| {
+            let on = ((t * 5.0) as u32).is_multiple_of(2);
+            let env = if on { (-(t % 0.2) * 6.0).exp() } else { 0.0 };
+            (TAU * 520.0 * t).sin().signum() * 0.25 * env
         }),
     }
 }
@@ -176,6 +237,10 @@ impl Sound {
     }
 }
 
+/// A playing sound, counted against its kind's voices.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Voice(pub SoundKind);
+
 /// The synthesized sounds.
 #[derive(Resource, Default)]
 pub struct SoundBank {
@@ -212,9 +277,24 @@ fn play_sounds(
     mut sounds: MessageReader<Sound>,
     mut bank: ResMut<SoundBank>,
     tuning: Res<crate::TuningRes>,
+    playing: Query<&Voice>,
 ) {
     let master = tuning.0.audio.volume;
-    for s in sounds.read() {
+    let mut count: Vec<(SoundKind, usize)> = SoundKind::ALL.iter().map(|&k| (k, 0)).collect();
+    for v in &playing {
+        if let Some(c) = count.iter_mut().find(|(k, _)| *k == v.0) {
+            c.1 += 1;
+        }
+    }
+    // Loudest first, so the voices go to the nearest sounds.
+    let mut wanted: Vec<Sound> = sounds.read().copied().collect();
+    wanted.sort_by(|a, b| b.volume.total_cmp(&a.volume));
+    for s in &wanted {
+        let Some(c) = count.iter_mut().find(|(k, _)| *k == s.kind) else { continue };
+        if c.1 >= s.kind.voices() {
+            continue;
+        }
+        c.1 += 1;
         let n = bank.next;
         bank.next = bank.next.wrapping_add(1);
         let Some((_, handles)) = bank.clips.iter().find(|(k, _)| *k == s.kind) else { continue };
@@ -225,6 +305,7 @@ fn play_sounds(
         commands.spawn((
             AudioPlayer(handle),
             PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * s.volume.clamp(0.0, 4.0))),
+            Voice(s.kind),
         ));
     }
 }

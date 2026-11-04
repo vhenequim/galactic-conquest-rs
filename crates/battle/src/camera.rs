@@ -241,6 +241,7 @@ pub fn update_camera(
     >,
     mut light: Query<&mut PointLight, With<MuzzleLight>>,
     real: Query<&crate::fpview::FpRig>,
+    forced: Res<crate::game::ForcedEnd>,
 ) {
     let Ok((mut cam_t, mut proj, mut feel)) = cams.single_mut() else { return };
     let t = &tuning.0;
@@ -254,7 +255,9 @@ pub fn update_camera(
     let human_view = target.is_some() && target == m.human();
     if let Ok((_, mut vis)) = vm_root.single_mut() {
         let alive = target.and_then(|id| m.soldier(id)).is_some_and(|s| s.is_alive());
-        let want = if human_view && alive { Visibility::Inherited } else { Visibility::Hidden };
+        // No rifle over the end screen.
+        let over = forced.outcome(m).is_some();
+        let want = if human_view && alive && !over { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }

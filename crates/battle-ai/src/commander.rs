@@ -1,10 +1,13 @@
 //! The team commander (design 5.7): every 2 s, from public information
-//! (post owners) and the team's knowledge (its bots' contacts, decayed by
-//! age), it gives each squad an objective. Threatened posts get a
-//! defending squad first, at least one squad defends while the team holds
-//! three or more posts, the rest attack the posts worth most; at most
-//! three squads per post; an assignment lasts 20 s unless its post
-//! changes hands.
+//! (post owners, and whether an owned post is being drained or contested,
+//! as the HUD shows) and the team's knowledge (its bots' contacts,
+//! decayed by age), it gives each squad an objective. Threatened posts
+//! get a defending squad first (a post under capture counts as
+//! threatened even when nobody saw the capturers), at least one squad
+//! defends while the team holds three or more posts, the rest attack the
+//! posts worth most: the front line (enemy posts near the team's own)
+//! before distant empty ones. At most three squads per post; an
+//! assignment lasts 20 s unless its post changes hands.
 
 use battle_sim::{PostId, TeamId};
 use glam::Vec3;
@@ -25,6 +28,8 @@ pub const MAX_SQUADS_PER_POST: usize = 3;
 pub struct PostInfo {
     pub owner: Option<TeamId>,
     pub centre: Vec3,
+    /// The owner's hold is draining or the post is contested (public).
+    pub attacked: bool,
 }
 
 /// A squad as the commander sees it.
@@ -58,8 +63,16 @@ pub struct CommanderInputs<'a> {
     pub aggressiveness: Option<f32>,
 }
 
-/// Threat on a post: the weight of known enemies within 40 m.
+/// Threat on a post: the weight of known enemies within 40 m, plus 1 while
+/// the post is being captured.
 pub fn threat(inp: &CommanderInputs<'_>, post: usize) -> f32 {
+    let p = &inp.posts[post];
+    let known: f32 = inp.enemies.iter().filter(|e| e.pos.distance(p.centre) <= THREAT_RADIUS).map(|e| e.weight).sum();
+    known + if p.attacked && p.owner == Some(inp.team) { 1.0 } else { 0.0 }
+}
+
+/// Known enemies near a post the team does not hold.
+fn defenders(inp: &CommanderInputs<'_>, post: usize) -> f32 {
     let c = inp.posts[post].centre;
     inp.enemies.iter().filter(|e| e.pos.distance(c) <= THREAT_RADIUS).map(|e| e.weight).sum()
 }
@@ -81,14 +94,27 @@ pub fn defend_value(inp: &CommanderInputs<'_>, post: usize) -> f32 {
 }
 
 /// Attack value of a post the team does not hold, for a squad at `from`
-/// with `assigned` squads already sent.
+/// with `assigned` squads already sent: more for a post that tips the
+/// bleed, near the squad, and on the front line (near a post the team
+/// holds); less for each squad already sent and for known defenders
+/// beyond a squad's worth.
 pub fn attack_value(inp: &CommanderInputs<'_>, post: usize, from: Vec3, assigned: usize) -> f32 {
     let team = inp.team;
     let held = inp.posts.iter().filter(|p| p.owner == Some(team)).count();
     let bleeds = (held + 1) as f32 > inp.posts.len() as f32 / 2.0;
     let d = (inp.distance)(from, post);
-    let defenders = threat(inp, post);
-    let v = 1.0 + if bleeds { 1.5 } else { 0.0 } + 1.0 / (1.0 + d / 100.0) - 0.3 * defenders - 0.4 * assigned as f32;
+    let centre = inp.posts[post].centre;
+    let own = inp
+        .posts
+        .iter()
+        .filter(|p| p.owner == Some(team))
+        .map(|p| p.centre.distance(centre))
+        .fold(f32::INFINITY, f32::min);
+    let front = if own.is_finite() { 1.0 / (1.0 + own / 60.0) } else { 0.5 };
+    let defended = (defenders(inp, post) - 2.0).max(0.0);
+    let v = 1.0 + if bleeds { 1.5 } else { 0.0 } + 1.0 / (1.0 + d / 100.0) + front
+        - 0.15 * defended
+        - 0.4 * assigned as f32;
     v * inp.aggressiveness.unwrap_or(1.0)
 }
 
@@ -194,7 +220,11 @@ mod tests {
 
     fn posts() -> Vec<PostInfo> {
         // Three of ours in the west, three of theirs in the east.
-        let at = |x: f32, z: f32, owner: u8| PostInfo { owner: Some(TeamId(owner)), centre: Vec3::new(x, 0.0, z) };
+        let at = |x: f32, z: f32, owner: u8| PostInfo {
+            owner: Some(TeamId(owner)),
+            centre: Vec3::new(x, 0.0, z),
+            attacked: false,
+        };
         vec![
             at(-100.0, 0.0, 1),
             at(-60.0, 50.0, 1),
@@ -269,5 +299,33 @@ mod tests {
         assert_ne!(run(&posts, &squads, 25.0)[0], SquadOrder::Attack(PostId(5)), "re-planned after 20 s");
         posts[5].owner = Some(TeamId::ONE);
         assert_ne!(run(&posts, &squads, 10.0)[0], SquadOrder::Attack(PostId(5)), "the post changed hands");
+    }
+
+    #[test]
+    fn a_post_under_capture_is_defended_and_front_posts_come_first() {
+        let mut posts = posts();
+        // Post 2 (ours, far west) is being drained by enemies nobody saw.
+        posts[2].attacked = true;
+        let squads = squads(7);
+        let dist = |p: Vec3, post: usize| p.distance(posts[post].centre);
+        let inp = CommanderInputs {
+            team: TeamId::ONE,
+            now: 10.0,
+            posts: &posts,
+            squads: &squads,
+            enemies: &[],
+            distance: &dist,
+            aggressiveness: None,
+        };
+        let orders = plan(&inp);
+        assert!(orders.contains(&SquadOrder::Defend(PostId(2))), "{orders:?}");
+        // A front post (near ours) is worth more than an equally far rear one.
+        let mut line = posts.clone();
+        line[3].centre = Vec3::new(-20.0, 0.0, 50.0);
+        line[4].centre = Vec3::new(100.0, 0.0, 50.0);
+        let from = Vec3::new(40.0, 0.0, 50.0);
+        let flat = |p: Vec3, post: usize| p.distance(line[post].centre).min(60.0);
+        let inp = CommanderInputs { posts: &line, distance: &flat, ..inp };
+        assert!(attack_value(&inp, 3, from, 0) > attack_value(&inp, 4, from, 0));
     }
 }

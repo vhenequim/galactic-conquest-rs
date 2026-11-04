@@ -3,7 +3,9 @@
 //! for the viewer's side, red for the enemy, white for neutral). A post
 //! being captured grows its column with the capturing side's colour; a
 //! contested post flashes. The game's hologram (`CommandPost::holo_model`)
-//! is drawn instead of the column once battle-scene loads it.
+//! is drawn instead of the column once battle-scene loads it. A post's
+//! light fades out within 8 to 18 m of the camera, or it would tint the
+//! first-person rifle (see [`crate::viewmodel::near_camera_dim`]).
 
 use battle_sim::conquest::PostState;
 use battle_sim::{Match, TeamId};
@@ -15,6 +17,8 @@ use crate::scenery::SceneryInstance;
 
 /// Height of a full light column, metres.
 const COLUMN_HEIGHT: f32 = 30.0;
+/// Intensity of the coloured light over a post, lumens.
+const POST_LIGHT: f32 = 120_000.0;
 
 /// The colours of the viewer's side, the enemy and neutral (linear).
 pub const FRIENDLY: [f32; 3] = [0.2, 0.5, 1.0];
@@ -95,7 +99,7 @@ pub fn spawn_posts(
         let at = Vec3::from(cp.pose.translation);
         commands.spawn((
             PostLight(i),
-            PointLight { intensity: 120_000.0, range: 16.0, shadow_maps_enabled: false, ..default() },
+            PointLight { intensity: POST_LIGHT, range: 16.0, shadow_maps_enabled: false, ..default() },
             Transform::from_translation(at + Vec3::Y * 2.5),
         ));
         if let Some(model) = cp.holo_model.as_ref().and_then(|k| scene.render.models.get(k)) {
@@ -173,9 +177,11 @@ pub fn update_posts(
     game: Res<MatchRes>,
     assets: Option<Res<PostAssets>>,
     mut columns: Query<(&PostColumn, &mut MeshMaterial3d<StandardMaterial>, &mut Transform), Without<PostTint>>,
-    mut lights: Query<(&PostLight, &mut PointLight)>,
+    mut lights: Query<(&PostLight, &mut PointLight, &Transform), (Without<PostColumn>, Without<PostTint>)>,
     mut tints: Query<(&PostTint, &mut MeshMaterial3d<StandardMaterial>), Without<PostColumn>>,
+    camera: Query<&GlobalTransform, With<crate::camera::WorldCamera>>,
 ) {
+    let eye = camera.single().map(|c| c.translation()).ok();
     let Some(assets) = assets else { return };
     let m = &game.0;
     let viewer = viewer_team(m);
@@ -200,10 +206,13 @@ pub fn update_posts(
         t.scale.y = h;
         t.translation.y = base + h * 0.5;
     }
-    for (l, mut light) in &mut lights {
+    for (l, mut light, t) in &mut lights {
         let Some((side, _)) = look(l.0) else { continue };
         let c = [FRIENDLY, ENEMY, NEUTRAL][side];
         light.color = Color::LinearRgba(color(c));
+        // Faded out around the camera, which carries the rifle and arms.
+        let dim = eye.map_or(1.0, |e| crate::viewmodel::near_camera_dim(e.distance(t.translation), 8.0, 10.0));
+        light.intensity = POST_LIGHT * dim;
     }
     for (tint, mut mat) in &mut tints {
         let Some((side, _)) = look(tint.post) else { continue };

@@ -192,7 +192,8 @@ impl MatchSetup {
                 name: t.name.clone().unwrap_or_else(|| side.clone()),
                 class,
                 units: o.units.get(&side, id).unwrap_or(clamp(t.units, 16)).max(1),
-                tickets: o.tickets.get(&side, id).unwrap_or(clamp(t.tickets, 100)),
+                // A team with no tickets would play on until its first death.
+                tickets: o.tickets.get(&side, id).unwrap_or(clamp(t.tickets, 100)).max(1),
                 difficulty: o.difficulty.get(&side, id).unwrap_or_default(),
                 aggressiveness: t.aggressiveness,
                 side,

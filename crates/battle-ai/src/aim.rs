@@ -20,6 +20,10 @@ use glam::{Vec2, Vec3};
 use crate::profile::BotProfile;
 use crate::util::{angle_delta, angles_to, gauss2};
 
+/// Fastest turn while looking around without a target, deg/s (an elite's
+/// 600 deg/s flicks are for fights).
+pub const RELAXED_TURN_RATE: f32 = 200.0;
+
 /// OU time constant, seconds.
 pub const THETA: f32 = 0.30;
 /// Vertical error is this fraction of horizontal.
@@ -149,7 +153,8 @@ impl AimModel {
         let wn = p.omega_n * gain;
         let a = err * wn * wn + (pursuit - self.w) * (2.0 * p.zeta * wn);
         self.w += a * dt;
-        let max = p.max_turn_rate;
+        // Relaxed looking around (no target) turns at most this fast.
+        let max = if gain < 0.7 { p.max_turn_rate.min(RELAXED_TURN_RATE) } else { p.max_turn_rate };
         if self.w.length() > max {
             self.w = self.w.normalize() * max;
         }

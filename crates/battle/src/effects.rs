@@ -259,9 +259,11 @@ pub fn age_effects(
     mut commands: Commands,
     time: Res<Time>,
     mut sparks: Query<(Entity, &mut Spark, &mut Transform)>,
-    mut flashes: Query<(Entity, &mut Flash, &mut PointLight)>,
+    mut flashes: Query<(Entity, &mut Flash, &mut PointLight, &GlobalTransform)>,
+    camera: Query<&GlobalTransform, With<crate::camera::WorldCamera>>,
 ) {
     let dt = time.delta_secs();
+    let eye = camera.single().map(|c| c.translation()).ok();
     for (e, mut s, mut t) in &mut sparks {
         s.life -= dt;
         if s.life <= 0.0 {
@@ -272,13 +274,14 @@ pub fn age_effects(
         t.translation += s.velocity * dt;
         t.scale = Vec3::splat((s.life / s.max_life).clamp(0.05, 1.0));
     }
-    for (e, mut f, mut light) in &mut flashes {
+    for (e, mut f, mut light, t) in &mut flashes {
         f.life -= dt;
         if f.life <= 0.0 {
             commands.entity(e).despawn();
             continue;
         }
-        light.intensity = f.intensity * (f.life / f.max_life);
+        let dim = eye.map_or(1.0, |c| crate::viewmodel::near_camera_dim(c.distance(t.translation()), 1.5, 3.0));
+        light.intensity = f.intensity * (f.life / f.max_life) * dim;
     }
 }
 

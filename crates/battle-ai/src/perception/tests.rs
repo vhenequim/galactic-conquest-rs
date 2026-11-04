@@ -180,3 +180,31 @@ fn walls_hide_targets() {
     let (mut m, mut s) = duo(Vec3::new(-20.0, 0.0, 14.0), Vec3::new(-2.0, 1.2, 0.0), &east);
     assert!(watch(&mut m, &mut s, 3.0).is_some(), "past the block");
 }
+
+#[test]
+fn dead_enemies_stay_forgotten() {
+    // The bot (0) sees the target (1) 12 m ahead and spots it.
+    let bot = Vec3::new(-24.0, 0.0, -20.0);
+    let ahead = Vec3::new(-12.0, 0.0, -20.0);
+    let (mut m, mut s) = duo(bot, ahead + Vec3::Y * 1.2, &[ahead]);
+    let p = BotProfile::for_difficulty(Difficulty::Elite);
+    let mut per = Perception::default();
+    for _ in 0..120 {
+        m.step(&mut s);
+        per.update(SoldierId(0), &m.view(), &p);
+    }
+    let seen = *per.contact(SoldierId(1)).expect("spotted");
+    // The target dies: the lagged snapshots still show it alive for a while.
+    m.debug_soldier_mut(SoldierId(1)).unwrap().life = battle_sim::soldier::Life::Dead { at: m.tick() };
+    for _ in 0..60 {
+        m.step(&mut s);
+        per.update(SoldierId(0), &m.view(), &p);
+        assert!(per.contact(SoldierId(1)).is_none(), "re-spotted from the lagged snapshot");
+        assert_eq!(per.awareness_of(SoldierId(1)), 0.0);
+    }
+    // A squad mate's callout from before the death arrives late.
+    per.tell(Contact { last: m.time() - 0.5, ..seen });
+    m.step(&mut s);
+    per.update(SoldierId(0), &m.view(), &p);
+    assert!(per.contact(SoldierId(1)).is_none(), "a late callout brought a dead enemy back");
+}

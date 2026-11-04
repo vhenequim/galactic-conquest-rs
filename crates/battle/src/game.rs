@@ -507,7 +507,8 @@ mod tests {
                 .insert_resource(MatchRes(m))
                 .insert_resource(BrainsRes(b))
                 .insert_resource(GameFlags { bots, ..Default::default() })
-                .init_resource::<GodMode>()
+                // The bots now shoot the human walking at them in the open.
+                .insert_resource(GodMode(true))
                 .init_resource::<ForcedEnd>()
                 .init_resource::<PlayerIntent>()
                 .init_resource::<HumanTrack>()
@@ -528,7 +529,7 @@ mod tests {
             let m = &app.world().resource::<MatchRes>().0;
             let s = m.soldier(me).unwrap();
             let post = Vec3::new(-20.0, 0.0, -20.0);
-            assert!(s.is_alive());
+            assert!(s.is_alive(), "bots {bots}: {:?} deaths {}", s.life, s.score.deaths);
             assert!(s.mover.feet.distance(post) > 8.0, "the human walked: {}", s.mover.feet);
             (spawned, m.soldiers().iter().filter(|s| s.is_alive()).count())
         };

@@ -160,37 +160,64 @@ game's own minimap, kill feed, friendly markers) and the end screen.
   navigation soaks, baselines. A spectated seed in the app replays the
   lab's match exactly.
 
-Measured (`battle-lab run`, Mos Eisley, 28 v 28, 150 tickets):
+Review fixes (2026-11-04, `docs/design/s2-bots.md` section 12): three
+reviews (code, AI, playing it) found bots hiding in the take-cover goal
+60% of the time, firing 9% of their shots into the wall in front of them,
+peeking at walls, sometimes trapped for minutes, and remembering enemies
+already dead; and a HUD that never said you were capturing. Fixed: cover
+only for a threat within 40 m that shoots at the squad or sees it, lines
+of fire checked before shooting, peeks only to a side that sees the
+threat, trapped bots warp or walk out, dead enemies forgotten, a commander
+that defends posts under capture and attacks the front line; on the HUD
+post markers in the world, a capture bar, the crosshair coloured over
+enemies and friends, who killed you, bleed and defeat warnings in words,
+posts numbered 1 to 6 everywhere, sound stingers for post changes.
 
-| Matches | Length (median, range) | Wins Empire / Rebels | K/D Empire | Accuracy Empire / Rebels | Captures per match | Stuck give-ups / warps per match |
-| --- | --- | --- | --- | --- | --- | --- |
-| 20 normal | 9.6 min (6.0 to 16.4) | 5 / 15 | 1.09 | 13.2% / 10.3% | 4 | 0.95 / 0.3 |
-| 5 easy | 8.5 min (8.0 to 11.8) | 3 / 2 | 0.98 | 11.8% / 9.0% | 5 | 0.4 / 0.2 |
-| 5 hard | 8.6 min (6.8 to 16.0) | 2 / 3 | 1.00 | 13.6% / 10.9% | 3 | 0.2 / 0 |
-| 5 elite | 12.2 min (5.6 to 14.3) | 5 / 0 | 1.18 | 14.9% / 11.2% | 2 | 1.2 / 0.4 |
-| 5 hard Empire v easy Rebels | 5.5 min (4.3 to 8.0) | 5 / 0 | 7.08 | 19.4% / 7.1% | 3 | 1.4 / 0.6 |
+Measured (`battle-lab run`, Mos Eisley, 28 v 28, 150 tickets, before and
+after the review fixes, the same seeds):
 
-Every match ended on tickets. Within 15 m the bots hit 19% (easy), 29%
-(normal), 41% (hard) and 53% (elite) of their shots; reaction (spotting
-to first shot) is 0.73, 0.55, 0.42 and 0.31 s; first contact comes about
-9 s in. A full match runs 6 to 7 times faster than real time on one
-core. The app runs at 228 fps on average with all 56 soldiers on the
-field (1% low 145; `--bench 20` at 1600x900 on the RTX 3050 laptop); the
-map loads in 0.27 s and the navigation in 8 ms from its cache (0.4 s to
-build it the first time).
+| Matches | Length (median, range) | Wins Empire / Rebels | K/D Empire | Accuracy Empire / Rebels | Within 15 m | Captures per match | Take cover / objective (share of time) | Wall shots per match |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 40 normal, before | 9.6 min (6.0 to 16.4) | 14 / 26 | 1.09 | 13.2% / 10.3% | 29% | 4 | 60% / 30% | 1,325 |
+| 40 normal, after | 6.3 min (4.7 to 8.1) | 18 / 22 | 1.01 | 20.1% / 15.8% | 29% | 5 | 25% / 62% | 9 |
+| 10 easy, after | 6.6 min (4.8 to 9.3) | 5 / 5 | 0.94 | 15.6% / 12.9% | 20% | 6 | 24% / 59% | 10 |
+| 10 hard, after | 5.7 min (4.4 to 6.7) | 4 / 6 | 1.14 | 23.3% / 18.1% | 41% | 2 | 25% / 64% | 8 |
+| 10 elite, after | 4.7 min (3.3 to 5.4) | 5 / 5 | 1.01 | 28.7% / 21.6% | 55% | 3 | 23% / 66% | 6 |
+| 5 hard Empire v easy Rebels, after | 3.1 min (2.9 to 4.4) | 5 / 0 | 5.88 | 28.2% / 12.7% | 33% | 3 | 18% / 66% | 4 |
+
+Before the fixes elite bots fired 1,451 shots per match from 80 m and
+beyond (now 51) and the Empire won 9 of 10 elite matches; one trapped bot
+could fail over 12,000 path searches in a match (now at most 12 by one
+bot); the omniscience audit flagged a median of 1 shot per match (now 0,
+at most 2). Every match ended (one on posts, the rest on tickets).
+Reaction from spotting to the first shot is 0.77, 0.61, 0.46 and 0.33 s
+from easy to elite; first contact comes about 9 s in. A full match runs
+3.5 times faster than real time with 18 matches at once (about 9 times on
+one free core). The app runs at 213 fps on average over 120 s of a normal
+match with all 56 soldiers (1% low 165, worst frame 9 ms; before 200, 121
+and 43 ms) and 199 fps at elite (1% low 147, worst 30 ms; before 188, 114
+and 94 ms), `--bench 120 --seed 3` at 1600x900 on the RTX 3050 laptop.
 
 Left:
 
-- Play-testing and tuning: the Rebels win three normal matches in four
-  (they hold more posts, so the Empire bleeds while out-killing them);
-  accuracy over all shots is below the design's hope (15 to 40%) because
-  bots fire much at range and at targets ducking away; posts change hands
-  about four times a match.
-- Bots briefly stuck in crowds (stage 1 and 2 recoveries, about 40 per
-  match-minute over all 56 soldiers) are common; real give-ups are about
-  one per match and end in a hidden warp.
+- Play-testing by hand: nothing of S2 has been played with a mouse and
+  keyboard yet; every check so far is scripted or headless.
+- Pace: with bots fighting for the posts instead of hiding, a normal match
+  takes about 6 minutes and an elite one under 5 (about 200 deaths). Longer
+  matches would need more tickets, slower kills or a different respawn
+  rule; a decision for play-testing.
+- Hit volumes: the capsules follow the models, so the stormtrooper's
+  helmet is a larger target than a rebel's head and the rebel's chest
+  capsule covers his backpack. The Empire hits about 4 points more often
+  and the Rebels land twice the headshot share with the same AI. Evening
+  them out is a gunplay choice.
+- Squads still spread over 30 m or more and walk in single file on the
+  corridor graph; crouching makes no measured difference to the bots' hit
+  rate; sounds are not positional; the first-person rifle is lit by the
+  world's point lights unless they fade near the camera (a Bevy render
+  layer limit, worked around).
 - The sight picture of the scoped E-11 when aiming (the lens covers the
-  aim point), a player squad, grenades (S3).
+  area under the aim point), a player squad, grenades (S3).
 
 ## S3 Playable battle
 

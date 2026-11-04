@@ -50,7 +50,7 @@ use soldier::{Animator, AnimatorConfig, SoldierMotion, Xform};
 use crate::agents::{AgentNote, Agents};
 use crate::ballistics::{Bolt, BoltStep, damage};
 use crate::classes::ClassSpec;
-use crate::collide::Body;
+use crate::collide::{Body, CollisionWorld};
 use crate::conquest::{ConquestState, PostPresence};
 use crate::events::{MatchEvent, NoiseKind, Outcome, noise};
 use crate::history::{History, Snapshot, SoldierSnap};
@@ -68,8 +68,8 @@ use crate::world::SceneWorld;
 /// Seconds of soldier history kept for perception lag.
 pub const HISTORY_SECONDS: f32 = 0.5;
 
-/// Ticks a shot counts as "firing" in snapshots (muzzle flash).
-const FIRING_TICKS: Tick = 60;
+/// Seconds a shot counts as "firing" in snapshots (muzzle flash).
+const FIRING_SECONDS: f32 = 0.25;
 
 /// Seconds a dead soldier lies in its death clip before it waits to spawn.
 pub const DEATH_CLIP_SECONDS: f32 = 1.5;
@@ -346,6 +346,21 @@ impl Match {
         // 1. History.
         let snap = self.snapshot();
         self.history.push(snap);
+
+        // A human's choice of a post the team can no longer spawn at is
+        // dropped (the spawn screen asks again).
+        for (s, ex) in self.soldiers.iter_mut().zip(&mut self.extra) {
+            if s.is_bot() {
+                continue;
+            }
+            let team = s.team;
+            let usable = |p: &PostId| self.conquest.can_spawn(team, *p);
+            match &mut s.life {
+                Life::Waiting { choice, .. } if choice.as_ref().is_some_and(|p| !usable(p)) => *choice = None,
+                Life::Dead { .. } if ex.spawn_request.as_ref().is_some_and(|p| !usable(p)) => ex.spawn_request = None,
+                _ => {}
+            }
+        }
 
         // 2. Bots think on last tick's state and events.
         for (input, s) in self.inputs.iter_mut().zip(&self.soldiers) {
@@ -1038,10 +1053,12 @@ impl Match {
         let point = cp.spawns[k];
         let feet = Vec3::from(point.position) + Vec3::Y * 0.02;
         let config = animator_config(class);
+        // A scene heading (0 faces +Z) as a view yaw (0 looks along -Z);
+        // a spawn point facing a wall turns to the most open direction.
+        let yaw = open_yaw(&self.world, feet + Vec3::Y * class.movement.eye_stand, point.yaw.to_degrees() + 180.0);
         let s = &mut self.soldiers[id.index()];
         s.mover = MoveState::new(feet, &class.movement);
-        // A scene heading (0 faces +Z) as a view yaw (0 looks along -Z).
-        s.aim = Aim { yaw: (point.yaw.to_degrees() + 180.0).rem_euclid(360.0), pitch: 0.0, recoil: Vec2::ZERO };
+        s.aim = Aim { yaw: yaw.rem_euclid(360.0), pitch: 0.0, recoil: Vec2::ZERO };
         s.gun = WeaponState::new(
             &class.weapon,
             SimRng::stream(self.setup.seed, tag::WEAPON, self.tick ^ (u64::from(id.0) << 32)).next_u64(),
@@ -1104,7 +1121,7 @@ impl Match {
                 view_dir: s.view_dir(),
                 crouched: s.mover.crouched,
                 sprinting: s.mover.sprinting,
-                firing: s.fired_at.is_some_and(|t| self.tick.saturating_sub(t) < FIRING_TICKS / 2),
+                firing: s.fired_at.is_some_and(|t| (self.tick.saturating_sub(t) as f32) * self.dt() < FIRING_SECONDS),
             })
             .collect();
         Snapshot { tick: self.tick, soldiers }
@@ -1383,6 +1400,29 @@ impl Fnv {
         self.f32(v.y);
         self.f32(v.z);
     }
+}
+
+/// Metres of free view a spawn heading needs before it is turned.
+const SPAWN_VIEW_CLEAR: f32 = 3.0;
+
+/// `yaw` (degrees, 0 looks along -Z) when the view from `eye` is free for
+/// 3 m, else the heading of 16 around it that sees farthest (nearest to
+/// `yaw` on ties).
+fn open_yaw(world: &SceneWorld, eye: Vec3, yaw: f32) -> f32 {
+    let reach = |y: f32| world.ray(eye, crate::soldier::view_dir(y, 0.0), 30.0).map_or(30.0, |h| h.distance);
+    if reach(yaw) >= SPAWN_VIEW_CLEAR {
+        return yaw;
+    }
+    (0..16)
+        .map(|k| {
+            let off = [
+                0.0, 22.5, -22.5, 45.0, -45.0, 67.5, -67.5, 90.0, -90.0, 112.5, -112.5, 135.0, -135.0, 157.5, -157.5,
+                180.0,
+            ][k];
+            (yaw + off, reach(yaw + off))
+        })
+        .fold((yaw, -1.0), |best, c| if c.1 > best.1 + 0.01 { c } else { best })
+        .0
 }
 
 #[cfg(test)]

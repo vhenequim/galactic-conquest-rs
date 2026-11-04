@@ -21,6 +21,7 @@ use crate::camera::{CameraView, WorldCamera, view_rotation, viewmodel_fov, world
 use crate::effects::EffectAssets;
 use crate::fpview::ViewmodelMuzzle;
 use crate::game::{MatchRes, MatchRestarted, SimEvent};
+use crate::posts::viewer_team;
 use crate::soldiers::SoldierMuzzles;
 use crate::viewmodel::{carry_over, muzzle_in_view};
 
@@ -133,7 +134,9 @@ pub fn route_events(
                 } else if let Some(ear) = ear {
                     let d = ear.distance(*origin);
                     if d < 150.0 {
-                        sounds.write(Sound { kind: SoundKind::EnemyBlaster, volume: (8.0 / d.max(8.0)).max(0.12) });
+                        let kind =
+                            if s.team == viewer_team(m) { SoundKind::FriendBlaster } else { SoundKind::EnemyBlaster };
+                        sounds.write(Sound { kind, volume: (8.0 / d.max(8.0)).max(0.12) });
                     }
                 }
             }
@@ -150,6 +153,20 @@ pub fn route_events(
             }
             MatchEvent::DryFire { soldier } if Some(*soldier) == me => {
                 sounds.write(Sound::new(SoundKind::DryFire));
+            }
+            MatchEvent::NearMiss { soldier, .. } if Some(*soldier) == me => {
+                sounds.write(Sound { kind: SoundKind::Whiz, volume: 0.8 });
+            }
+            MatchEvent::PostCaptured { team, .. } => {
+                let kind = if *team == viewer_team(m) { SoundKind::Captured } else { SoundKind::Lost };
+                sounds.write(Sound { kind, volume: 0.7 });
+            }
+            MatchEvent::PostNeutralized { from, .. } => {
+                let kind = if *from == viewer_team(m) { SoundKind::Lost } else { SoundKind::Neutralized };
+                sounds.write(Sound { kind, volume: 0.6 });
+            }
+            MatchEvent::DefeatTimer { seconds_left: Some(_), .. } => {
+                sounds.write(Sound { kind: SoundKind::Alarm, volume: 0.6 });
             }
             _ => {}
         }

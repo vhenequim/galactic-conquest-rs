@@ -405,6 +405,17 @@ impl ConquestState {
     }
 }
 
+/// True when a soldier standing at `feet` counts as inside `post`'s
+/// capture region: its feet or its chest (1.2 m up) inside, the test the
+/// match uses for presence.
+pub fn in_capture_region(scene: &BattleScene, post: PostId, feet: glam::Vec3) -> bool {
+    scene
+        .command_posts
+        .get(post.index())
+        .and_then(|c| c.capture.as_ref())
+        .is_some_and(|v| v.contains(feet.to_array()) || v.contains((feet + glam::Vec3::Y * 1.2).to_array()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

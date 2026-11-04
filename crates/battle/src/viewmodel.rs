@@ -13,6 +13,16 @@ use bevy::prelude::*;
 /// The render layer of the viewmodel.
 pub const VIEWMODEL_LAYER: usize = 1;
 
+/// Scale for a world light `d` metres from the camera: 0 within `near`,
+/// rising to 1 at `near + span`. The world's point lights also light the
+/// rifle and arms, which sit at the camera, whatever their render layers
+/// (tried in Bevy 0.20: an enemy post's light turned them pink and passing
+/// bolts' flashes green while the world around stayed white), so lights
+/// fade out near the camera instead.
+pub fn near_camera_dim(d: f32, near: f32, span: f32) -> f32 {
+    ((d - near) / span.max(1e-3)).clamp(0.0, 1.0)
+}
+
 /// Height of the sight line above the rifle's origin.
 pub const SIGHT_Y: f32 = 0.05;
 /// The muzzle in the rifle's own space (-Z forward).

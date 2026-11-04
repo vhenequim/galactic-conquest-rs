@@ -43,6 +43,13 @@ pub const GUNSHOT_RANGE: f32 = 100.0;
 pub const LANDING_RANGE: f32 = 15.0;
 /// A lost contact is extrapolated for at most this long, seconds.
 pub const EXTRAPOLATE: f32 = 1.0;
+/// Within this distance an enemy in plain view is noticed quickly even in
+/// the periphery or crouched, metres.
+pub const CLOSE_RANGE: f32 = 15.0;
+/// An enemy within this angle of where the last hit or near miss came
+/// from is noticed 3x faster for [`ALERT_SECONDS`], degrees.
+pub const ALERT_ANGLE: f32 = 25.0;
+pub const ALERT_SECONDS: f32 = 2.0;
 
 /// Where a contact's knowledge came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +141,11 @@ pub struct Perception {
     rng: SimRng,
     /// When each enemy was last called out.
     called: Vec<(SoldierId, f32)>,
+    /// Where the last hit or near miss seemed to come from (a direction
+    /// from the eye), and when.
+    alert: Option<(Vec3, f32)>,
+    /// The eye at the last update.
+    eye: Vec3,
 }
 
 impl Default for Perception {
@@ -182,14 +194,21 @@ fn pelvis(s: &SoldierSnap) -> Vec3 {
     s.feet + Vec3::Y * if s.crouched { 0.6 } else { 0.9 }
 }
 
+/// Which soldiers are alive now, by index (public: the scoreboard shows it).
+fn alive_now(view: &MatchView<'_>) -> Vec<bool> {
+    view.roster().map(|r| r.alive).collect()
+}
+
 /// Enemies inside the viewer's range and cone in its lagged snapshot, with
-/// distance and whether they are peripheral (no rays yet).
-fn candidates(view: &MatchView<'_>, v: &Viewer) -> Vec<(SoldierSnap, f32, bool)> {
+/// distance and whether they are peripheral (no rays yet). An enemy dead
+/// now is skipped although the lagged snapshot still shows it alive: the
+/// kill feed has already told everyone.
+fn candidates(view: &MatchView<'_>, v: &Viewer, alive: &[bool]) -> Vec<(SoldierSnap, f32, bool)> {
     let sensors = view.sensors();
     let Some(snap) = sensors.history().ago(v.lag) else { return Vec::new() };
     snap.soldiers
         .iter()
-        .filter(|s| s.alive && s.team != v.team)
+        .filter(|s| s.alive && s.team != v.team && alive.get(s.id.index()).copied().unwrap_or(false))
         .filter_map(|s| {
             let to = s.chest - v.eye;
             let d = to.length();
@@ -219,7 +238,7 @@ fn line_of_sight(view: &MatchView<'_>, eye: Vec3, s: &SoldierSnap) -> (f32, Vec3
 
 /// Sight checks for one viewer, without the shared cache.
 pub fn look(view: &MatchView<'_>, v: &Viewer) -> Vec<SightResult> {
-    candidates(view, v)
+    candidates(view, v, &alive_now(view))
         .into_iter()
         .map(|(snap, distance, peripheral)| {
             let (visible, point) = line_of_sight(view, v.eye, &snap);
@@ -247,10 +266,11 @@ impl SightCache {
     pub fn look_all(&mut self, view: &MatchView<'_>, viewers: &[Viewer]) -> Vec<Vec<SightResult>> {
         let tick = view.tick();
         let period = sight_period(view);
+        let alive = alive_now(view);
         let cands: Vec<Vec<(SoldierSnap, f32, bool)>> = if self.parallel {
-            viewers.par_iter().map(|v| candidates(view, v)).collect()
+            viewers.par_iter().map(|v| candidates(view, v, &alive)).collect()
         } else {
-            viewers.iter().map(|v| candidates(view, v)).collect()
+            viewers.iter().map(|v| candidates(view, v, &alive)).collect()
         };
         // Which pairs need rays, in viewer order; the first viewer of a pair
         // this tick computes it.
@@ -344,6 +364,8 @@ impl Perception {
             last_sight: None,
             rng,
             called: Vec::new(),
+            alert: None,
+            eye: Vec3::ZERO,
         }
     }
 
@@ -377,14 +399,14 @@ impl Perception {
         let tv = view.team(team);
         let Some(meself) = tv.get(me).filter(|s| s.is_alive()) else { return };
         let eye = meself.eye();
+        self.eye = eye;
 
-        // The kill feed: dead enemies are forgotten.
-        for e in view.public_events() {
-            if let MatchEvent::Killed { victim, .. } = e {
-                self.contacts.retain(|c| c.soldier != Some(*victim));
-                self.awareness.retain(|(s, _)| s != victim);
-            }
-        }
+        // The kill feed: dead enemies are forgotten, every tick, so a callout
+        // still on its way when the enemy died brings nothing back.
+        let alive = alive_now(view);
+        let lives = |id: SoldierId| alive.get(id.index()).copied().unwrap_or(false);
+        self.contacts.retain(|c| c.soldier.is_none_or(lives));
+        self.awareness.retain(|(s, _)| lives(*s));
 
         self.suppression = (self.suppression - 0.5 * dt).max(0.0);
         self.track(view, profile);
@@ -449,10 +471,21 @@ impl Perception {
             let f_stance = if s.crouched { 1.3 } else { 1.0 };
             let mut t_notice =
                 profile.notice_time * (1.0 + r.distance / 35.0) * f_periph * f_stance * f_motion / r.visible.max(1e-3);
-            // A remembered enemy showing up where it was expected is noticed sooner.
-            if let Some(c) = self.contacts.iter().find(|c| c.soldier == Some(r.enemy))
-                && c.predicted(now).distance(s.chest) < 6.0
-            {
+            // Close and in plain view: noticed quickly wherever in the cone.
+            if r.distance < CLOSE_RANGE && r.visible >= 0.5 {
+                t_notice = t_notice.min(profile.notice_time * (1.0 + r.distance / CLOSE_RANGE));
+            }
+            // A remembered enemy showing up where it was expected, or where
+            // the last shots came from, is noticed sooner.
+            let expected = self
+                .contacts
+                .iter()
+                .find(|c| c.soldier == Some(r.enemy))
+                .is_some_and(|c| c.predicted(now).distance(s.chest) < 6.0);
+            let alerted = self.alert.is_some_and(|(dir, t)| {
+                now - t <= ALERT_SECONDS && angle_between(dir, s.chest - self.eye) < ALERT_ANGLE
+            });
+            if expected || alerted {
                 t_notice *= 0.3;
             }
             let a = match self.awareness.iter_mut().find(|(id, _)| *id == r.enemy) {
@@ -559,6 +592,7 @@ impl Perception {
                     let to = flat(s.eye() - eye);
                     let d = to.length().max(1.0);
                     let dir = rotate_y(to / d, self.rng.range(-10.0, 10.0));
+                    self.alert = Some((dir, now));
                     let guess = eye + dir * d * self.rng.range(0.7, 1.3);
                     self.note_unknown(guess, now, Source::Hit, 0.4, 0.35 * d);
                 }
@@ -568,6 +602,7 @@ impl Perception {
                     self.hits += 1;
                     let to = flat(from - eye);
                     let dir = rotate_y(to.normalize_or(Vec3::Z), self.rng.range(-15.0, 15.0));
+                    self.alert = Some((dir, now));
                     let guess = eye + dir * 30.0;
                     self.note_unknown(guess, now, Source::Hit, 0.4, 12.0);
                 }

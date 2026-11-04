@@ -99,6 +99,24 @@ pub fn summarize(reports: &[MatchReport]) -> BTreeMap<String, f32> {
     out.insert("spawn_deaths_per_match".into(), per_match(&|r| r.metrics.spawn_deaths as f32));
     out.insert("overlap_s_per_match".into(), per_match(&|r| r.metrics.overlap_s));
     out.insert("kill_zone_deaths_per_match".into(), per_match(&|r| r.metrics.kill_zone_deaths as f32));
+    let samples: u32 = reports.iter().map(|r| r.metrics.behaviour.samples).sum();
+    if samples > 0 {
+        let share = |f: &dyn Fn(&MatchReport) -> u32| reports.iter().map(f).sum::<u32>() as f32 / samples as f32;
+        out.insert("take_cover_share".into(), share(&|r| r.metrics.behaviour.take_cover));
+        out.insert("objective_share".into(), share(&|r| r.metrics.behaviour.objective));
+    }
+    let shots: u32 = reports.iter().map(|r| r.metrics.shots).sum();
+    if shots > 0 {
+        out.insert(
+            "wall_shot_share".into(),
+            reports.iter().map(|r| r.metrics.wall_shots).sum::<u32>() as f32 / shots as f32,
+        );
+    }
+    out.insert(
+        "max_path_failures_one".into(),
+        reports.iter().map(|r| r.metrics.max_path_failures_one).max().unwrap_or(0) as f32,
+    );
+    out.insert("snaps_per_match".into(), per_match(&|r| r.metrics.snaps as f32));
     out
 }
 

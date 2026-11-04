@@ -975,3 +975,104 @@ of all shots 10 to 14% (hoped 15 to 40%; 29% within 15 m, 20% at 15 to
 more). The lab's tat2 bands were set to the measured numbers. The
 Rebels win about three matches in four: they hold more posts, so the
 Empire bleeds, although the Empire kills more.
+
+## 12. Review fixes (2026-11-04)
+
+Three reviews (code, AI behaviour, playing it) found the bots hiding,
+shooting walls and sometimes trapped, and the HUD leaving the player to
+guess. What changed, and where the build now differs from sections 4 to 7:
+
+- **Cover only for a real threat (5.6, 5.7).** A squad ordered
+  `GetToCover` for any contact under 3 s old at any distance, so with 56
+  soldiers some squad was always in cover: bots spent 60% of their time
+  in the take-cover goal, ducking and peeking at nothing. Now only a
+  threat does it: a contact within 40 m of a member that is shooting at
+  the squad (a member under fire) or has a clear line to a member. A bot
+  not under fire itself weighs the squad's cover order below its
+  objective, a visible enemy within 25 m is fought rather than ducked
+  from (unless the bot is hurt), and the take-cover goal ends after 3 s
+  without a visible enemy, a near miss or a shot of its own (12 s at
+  most). Take cover is now about 25% of the time and the objective 62%
+  (was 30%).
+- **Lines of fire (5.5).** Before each burst and each shot of a burst a
+  bot casts one ray along its own aim and holds fire when the world stops
+  it within 85% of the distance (it sees its own line). Suppression needs
+  that line to the suppressed spot too, the squad picks a suppressor with
+  a line, and a suppressor without one gives up after 1 s. Shots into a
+  wall within 2 m of the muzzle fell from 9% of all shots (1,325 per
+  match, mostly suppression from behind cover) to 0.1%.
+- **Peeks that see (5.6).** A spot's peek poses are now the same ones its
+  score was given for (the cover point's left and right poses when it has
+  both), and a bot peeks only to a side whose standing eye has a clear line
+  to the threat's last known position; with none it picks another spot.
+  Side peeks with a target: 10% before, 91% now.
+- **Trapped bots (4.4).** A bot standing off the navigation data (under
+  cp7's deck, on a roof, on the arena wall) failed every path search, went
+  idle and never reached the stuck stages, which only run while walking:
+  one bot failed 12,323 searches in one match. After three failures from
+  the same spot it now warps to the nearest walkable floor within 12 m
+  where nobody sees either end, or else walks (drops) straight there. The
+  most failures by one bot in a match: 12.
+- **Ghost contacts (5.2).** A callout still on its way when its enemy died,
+  or a sighting from the lagged snapshot of the moment before the death,
+  brought dead enemies back as contacts for up to 20 s (300 bot-and-ghost
+  pairs in 4 minutes). Perception now drops every contact whose soldier the
+  public roster shows dead, every tick, and sight skips enemies dead now.
+- **Noticing (5.2, 5.3).** Within 15 m an enemy at least half visible is
+  noticed within `notice_time x (1 + d / 15)` wherever it is in the cone,
+  and enemies near the direction the last hit or near miss came from are
+  noticed 3x faster for 2 s. The snapshot's `firing` flag lasts 0.25 s
+  whatever the tick rate (it counted ticks).
+- **Turning (5.4).** Looking around without a target turns at most
+  200 deg/s (elite bots flicked 600 deg/s at sounds and waypoints); fights
+  keep the profile's rate.
+- **Fight movement (5.6, 5.8).** `counter_strafe` is now a chance per fight
+  (0.3, 0.6, 0.85, 1.0 from easy to elite) of stopping to shoot beyond
+  12 m, and `max_engage_range` is 45, 55, 65 and 75 m (was up to 100 m:
+  elite bots fought at range and captured half as much).
+- **Commander (5.7).** An owned post that is being drained or contested
+  (public: the HUD shows it) counts as threatened even when nobody saw the
+  capturers, so back-capping draws a defender; an enemy post near the
+  team's own (the front line) is worth more than a distant empty one, and
+  known defenders count only beyond a squad's worth.
+- **Cost.** Tactical paths only weigh threats within 60 m of either end,
+  and one search casts at most 400 exposure rays. Without that the more
+  mobile bots raised the AI's share of a tick by 40% and the step's 99th
+  percentile from 4 to 6 ms; with it both are back where they were.
+- **Rules.** A human's spawn choice of a post the team can no longer spawn
+  at is dropped (the spawn screen said "Spawning at cp1..." forever and
+  the benchmark's auto-spawn stalled). Tickets of 0 are raised to 1. A
+  spawn point facing a wall within 3 m turns to the most open of 16
+  headings.
+- **HUD (6.3).** Posts are "Post 1" to "Post 6" everywhere; markers over
+  the posts in the world (pip, number, distance, held at the screen's
+  edge); a capture bar while standing in a post; the bleed and defeat
+  messages in words, red when your team is losing; the crosshair red over
+  an enemy and blue over a friend, with the name after a quarter second;
+  who killed you on the death and spawn screens; your feed lines
+  highlighted; friendly names nearest first without overlap; a soft hurt
+  vignette; the minimap's enemies from the friendly bots' own perception
+  plus the player's view (no more up to 784 rays in one frame); no rifle
+  over the end screen; friends right against the camera not drawn; the
+  font atlas warmed at start; rebel kills show the A280. The world's point
+  lights fade out near the camera: they lit the first-person rifle pink at
+  an enemy post and green in firefights whatever their render layers.
+- **Sound.** Friends' and enemies' rifles sound different, bolts passing
+  close whiz, posts captured, lost or neutralised and the defeat timer
+  have stingers, and at most ten other rifles play at once.
+
+The lab measures what the reviews measured: `Metrics::behaviour` samples
+every bot's goal and action twice a second, `wall_shots`, `snaps` (view
+turns over 120 degrees in 0.25 s) and `max_path_failures_one` are counted,
+and time to kill now counts from the first hit since full health (it
+counted from the first hit since spawning: about 30 s). The tat2 regression
+test bands take cover to 10 to 35% of the time, the objective to at least
+40%, side peeks to at least half with a target, wall shots to 1% and path
+failures by one bot to 50 per match.
+
+Not changed, by decision: the hitbox capsules. They follow the models (95%
+of each part's vertices inside), so the stormtrooper's helmet is a 0.21 m
+sphere against the rebel's 0.15 m head and the rebel's chest capsule
+covers his backpack. The Rebels land about twice the Empire's headshot
+share and the Empire about 4 points more accuracy with the same AI. Evening
+them out is a gunplay decision for play-testing.

@@ -299,8 +299,13 @@ impl Brains {
 
     /// Delivers callouts, updates the squads that are due.
     fn update_squads(&mut self, view: &MatchView<'_>, now: f32) {
+        let alive: Vec<bool> = view.roster().map(|r| r.alive).collect();
         for s in &mut self.squads {
             for call in s.due_callouts(now) {
+                // The enemy died while the callout was on its way (the kill feed).
+                if call.contact.soldier.is_some_and(|id| !alive.get(id.index()).copied().unwrap_or(false)) {
+                    continue;
+                }
                 for m in &s.members {
                     if *m != call.from
                         && let Some(Some(bot)) = self.bots.get_mut(m.index())
@@ -320,9 +325,18 @@ impl Brains {
             let members: Vec<MemberState> = squad
                 .members
                 .iter()
-                .map(|&id| match tv.get(id) {
-                    Some(s) => MemberState { id, alive: s.is_alive(), feet: s.mover.feet, velocity: s.mover.velocity },
-                    None => MemberState { id, alive: false, feet: Vec3::ZERO, velocity: Vec3::ZERO },
+                .map(|&id| {
+                    let under_fire = self.bots[id.index()].as_ref().is_some_and(|b| b.perception.under_fire(now, 2.0));
+                    match tv.get(id) {
+                        Some(s) => MemberState {
+                            id,
+                            alive: s.is_alive(),
+                            feet: s.mover.feet,
+                            velocity: s.mover.velocity,
+                            under_fire,
+                        },
+                        None => MemberState { id, alive: false, feet: Vec3::ZERO, velocity: Vec3::ZERO, under_fire },
+                    }
                 })
                 .collect();
             let contacts: Vec<&[Contact]> = squad
@@ -383,7 +397,14 @@ impl Brains {
         let conquest = view.conquest();
         let scene = view.scene();
         let posts: Vec<PostInfo> = (0..conquest.posts.len())
-            .map(|i| PostInfo { owner: conquest.posts[i].owner, centre: post_centre(scene, i) })
+            .map(|i| {
+                let p = &conquest.posts[i];
+                PostInfo {
+                    owner: p.owner,
+                    centre: post_centre(scene, i),
+                    attacked: p.owner.is_some() && (p.contested || p.charge < 0.98),
+                }
+            })
             .collect();
         for slot in 0..2 {
             if now < self.commanders[slot].next_plan || posts.is_empty() {

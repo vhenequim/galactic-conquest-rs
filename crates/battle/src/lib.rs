@@ -165,6 +165,7 @@ impl Plugin for BattlePlugin {
             .init_resource::<minimap::TeamSight>()
             .init_resource::<screens::KillFeed>()
             .init_resource::<screens::SpawnSelect>()
+            .init_resource::<screens::LastDeathRes>()
             .init_resource::<aidebug::AiDebugView>()
             .add_message::<SimEvent>()
             .add_message::<MatchRestarted>()
@@ -229,6 +230,7 @@ impl Plugin for BattlePlugin {
             .add_systems(
                 EguiPrimaryContextPass,
                 (
+                    screens::warm_fonts,
                     hud::draw_hud,
                     screens::draw_match_hud,
                     minimap::draw_minimap,

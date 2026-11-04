@@ -89,8 +89,8 @@ pub struct BotProfile {
     pub retreat_health: f32,
     /// Chance of crouching in a static fight beyond 20 m out of cover.
     pub crouch_chance: f32,
-    /// Stops strafing during bursts beyond 20 m.
-    pub counter_strafe: bool,
+    /// Chance per fight of stopping to shoot beyond 12 m (strafing between bursts).
+    pub counter_strafe: f32,
     /// May jump when hurt at close range.
     pub combat_jump: bool,
 }
@@ -126,7 +126,7 @@ impl BotProfile {
             ads_min_range: pick([25.0, 15.0, 12.0, 10.0]),
             ads_chance: pick([0.4, 1.0, 1.0, 1.0]),
             head_chance: pick([0.0, 0.05, 0.15, 0.30]),
-            max_engage_range: pick([45.0, 60.0, 80.0, 100.0]),
+            max_engage_range: pick([45.0, 55.0, 65.0, 75.0]),
             think_period: pick([0.6, 0.4, 0.3, 0.25]),
             position_temperature: pick([0.35, 0.2, 0.1, 0.05]),
             cover_radius: pick([8.0, 12.0, 15.0, 18.0]),
@@ -136,7 +136,7 @@ impl BotProfile {
             flank_chance: pick([0.0, 0.5, 1.0, 1.0]),
             retreat_health: pick([0.2, 0.35, 0.4, 0.45]),
             crouch_chance: pick([0.1, 0.3, 0.6, 0.6]),
-            counter_strafe: matches!(d, Difficulty::Hard | Difficulty::Elite),
+            counter_strafe: pick([0.3, 0.6, 0.85, 1.0]),
             combat_jump: d == Difficulty::Elite,
         }
     }

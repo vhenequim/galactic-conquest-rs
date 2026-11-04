@@ -52,6 +52,18 @@ impl ClassSpec {
     }
 }
 
+/// The display name of an original rifle class (the game's own names
+/// live in its localisation data, which is not read yet).
+pub fn weapon_name(class: &str) -> Option<&'static str> {
+    Some(match class.to_ascii_lowercase().as_str() {
+        "imp_weap_inf_rifle" => "E-11 blaster rifle",
+        "all_weap_inf_rifle" => "A280 blaster rifle",
+        "rep_weap_inf_rifle" => "DC-15A blaster rifle",
+        "cis_weap_inf_rifle" => "E-5 blaster rifle",
+        _ => return None,
+    })
+}
+
 /// The original numbers of a soldier class and its primary weapon: fire
 /// rate, clip, reload time, damage per hit, health, run and strafe speed,
 /// jump height and eye heights. Everything else (sprint, ADS, recoil,
@@ -67,6 +79,9 @@ pub fn apply_unit(
     let s = &unit.soldier;
     let ok = |v: f32| v.is_finite() && v > 0.0;
     if let Some(w) = unit.primary() {
+        if let Some(name) = weapon_name(&w.class) {
+            weapon.name = name.to_string();
+        }
         if ok(w.fire_rate) {
             weapon.rounds_per_second = w.fire_rate;
         }
