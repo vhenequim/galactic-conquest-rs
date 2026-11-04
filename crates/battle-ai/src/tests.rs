@@ -331,3 +331,142 @@ fn ai_time_by_threads() {
         });
     }
 }
+
+/// One trial of a scripted shooter (that cannot die, perfect aim, a tap
+/// every 0.45 s) opening fire on a squad of four bots from 25 m at
+/// `bearing` degrees from the victim's view, on the test arena. Times are
+/// seconds after the first shot: the victim's first reaction (moving over
+/// 2 m/s in a cover or reaction goal, hidden, crouched, or targeting the
+/// shooter: the arena has little cover, so many fight), each other squad member's
+/// response (faced within 45 degrees of the shooter and switched to a
+/// fight or cover goal, or targets it) and the squad's first shot passing
+/// within 3 m of the shooter.
+struct ShooterTrial {
+    first_move: Option<f32>,
+    responses: Vec<Option<f32>>,
+    return_fire: Option<f32>,
+}
+
+fn shooter_trial(seed: u64, bearing: f32) -> Option<ShooterTrial> {
+    use battle_sim::scripted::look_toward;
+    use battle_sim::soldier::yaw_pitch_of;
+    let scene = Arc::new(battle_scene::test_arena());
+    let world = Arc::new(SceneWorld::build(&scene));
+    let o = MatchOverrides { units: "imp=1,all=4".parse().unwrap(), seed: Some(seed), ..Default::default() };
+    let setup = MatchSetup::from_scene(&scene, &o, true).unwrap();
+    let nav = Arc::new(NavMesh::build(&scene, &world, &battle_nav::NavConfig::default()));
+    let config = MatchConfig { hitboxes: battle_sim::setup::HitboxMode::Mannequin, ..Default::default() };
+    let mut m = Match::new(scene, world.clone(), Default::default(), setup.clone(), config, Vec::new());
+    let mut brains = Brains::new(&m.view(), nav.clone(), AiSettings::from_setup(&setup));
+    let shooter = m.human()?;
+    let bots: Vec<SoldierId> = m.soldiers().iter().filter(|s| s.is_bot()).map(|s| s.id).collect();
+    while m.time() < 6.0 + (seed % 5) as f32 * 0.7 {
+        m.step(&mut brains);
+    }
+    let alive: Vec<SoldierId> = bots.iter().copied().filter(|&b| m.soldier(b).is_some_and(|s| s.is_alive())).collect();
+    let victim = *alive.first()?;
+    let v = m.soldier(victim)?.clone();
+    let fwd = Vec3::new(v.view_dir().x, 0.0, v.view_dir().z).normalize_or(Vec3::NEG_Z);
+    let spot = (0..=12).flat_map(|k| [k as f32 * 5.0, -(k as f32) * 5.0]).find_map(|off| {
+        let (s, c) = (bearing + off).to_radians().sin_cos();
+        let dir = Vec3::new(fwd.x * c + fwd.z * s, 0.0, -fwd.x * s + fwd.z * c);
+        let q = nav.nearest_walkable(v.mover.feet + dir * 25.0, 3.0)?;
+        world.clear_line(q + Vec3::Y * 1.6, v.chest()).then_some(q)
+    })?;
+    let (yaw, pitch) = yaw_pitch_of(v.chest() - (spot + Vec3::Y * 1.6));
+    m.debug_place(shooter, spot, yaw, pitch);
+    let others: Vec<SoldierId> = alive.iter().copied().filter(|&b| b != victim).collect();
+    let goal0: Vec<&'static str> = others.iter().map(|&b| brains.brief(b).map_or("", |x| x.goal)).collect();
+    let (mut turned, mut acted) = (vec![None::<f32>; others.len()], vec![None::<f32>; others.len()]);
+    let mut trial = ShooterTrial { first_move: None, responses: Vec::new(), return_fire: None };
+    let t0 = m.time();
+    let start = m.tick();
+    let tap = (0.45 / m.dt()).round() as u64;
+    let angle =
+        |a: Vec3, b: Vec3| a.normalize_or_zero().dot(b.normalize_or_zero()).clamp(-1.0, 1.0).acos().to_degrees();
+    while m.time() < t0 + 4.0 {
+        let me = m.soldier(shooter)?.clone();
+        let target = m.soldier(victim).filter(|s| s.is_alive()).map(|s| s.chest());
+        if let Some(c) = target {
+            m.look(shooter, look_toward(me.aim.view_yaw(), me.aim.view_pitch(), c - me.eye(), 90.0));
+        }
+        let fire = target.is_some() && (m.tick() - start).is_multiple_of(tap);
+        m.set_input(shooter, SoldierInput { fire, ..Default::default() });
+        if let Some(s) = m.debug_soldier_mut(shooter) {
+            s.health = 1.0e6;
+        }
+        let events = m.step(&mut brains).to_vec();
+        let rel = m.time() - t0;
+        let sh = m.soldier(shooter)?.clone();
+        for e in &events {
+            if let MatchEvent::Shot { soldier, origin, dir, .. } = e
+                && *soldier != shooter
+                && trial.return_fire.is_none()
+            {
+                let along = (sh.chest() - *origin).dot(*dir);
+                if along > 0.0 && (*origin + *dir * along).distance(sh.chest()) <= 3.0 {
+                    trial.return_fire = Some(rel);
+                }
+            }
+        }
+        if let Some(s) = m.soldier(victim).filter(|s| s.is_alive()) {
+            let hidden = !world.clear_line(sh.eye(), s.chest()) && !world.clear_line(sh.eye(), s.head());
+            let brief = brains.brief(victim);
+            let covering = brief.is_some_and(|b| ["take cover", "react", "retreat"].contains(&b.goal));
+            let fighting = brief.is_some_and(|b| b.target == Some(shooter));
+            let speed = Vec3::new(s.mover.velocity.x, 0.0, s.mover.velocity.z).length();
+            if trial.first_move.is_none() && ((covering && speed > 2.0) || hidden || s.mover.crouched || fighting) {
+                trial.first_move = Some(rel);
+            }
+        }
+        for (k, &b) in others.iter().enumerate() {
+            let Some(s) = m.soldier(b).filter(|s| s.is_alive()) else { continue };
+            if angle(s.view_dir(), sh.chest() - s.eye()) < 45.0 {
+                turned[k].get_or_insert(rel);
+            }
+            if let Some(x) = brains.brief(b) {
+                let acts = ["take cover", "retreat", "react", "engage", "suppress", "investigate", "eyes on", "flank"];
+                if (x.goal != goal0[k] && acts.contains(&x.goal)) || x.target == Some(shooter) {
+                    acted[k].get_or_insert(rel);
+                }
+            }
+        }
+    }
+    trial.responses = turned.iter().zip(&acted).map(|(t, a)| Some(t.as_ref()?.max(*a.as_ref()?))).collect();
+    Some(trial)
+}
+
+/// R1 (design A1, A2 and the player-shaped gate): when a shooter opens
+/// fire on a squad, the bot hit reacts at once, its friends turn to the
+/// shooter and act within 1.5 s (not all on the same tick), and the squad
+/// fires back.
+#[test]
+fn a_squad_shot_at_reacts_and_fires_back() {
+    let trials: Vec<ShooterTrial> =
+        [(1, 0.0), (2, 90.0), (3, 180.0), (4, 0.0), (5, 90.0), (6, 180.0), (7, 0.0), (8, 90.0)]
+            .into_par_iter()
+            .filter_map(|(seed, bearing)| shooter_trial(seed, bearing))
+            .collect();
+    let n = trials.len();
+    assert!(n >= 6, "only {n} trials found a firing spot");
+    let moved = trials.iter().filter(|t| t.first_move.is_some_and(|x| x <= 0.6)).count();
+    let resp: Vec<Option<f32>> = trials.iter().flat_map(|t| t.responses.iter().copied()).collect();
+    let quick = resp.iter().filter(|r| r.is_some_and(|x| x <= 1.5)).count();
+    let fired = trials.iter().filter(|t| t.return_fire.is_some_and(|x| x <= 3.0)).count();
+    let lockstep = trials
+        .iter()
+        .filter(|t| {
+            let r: Vec<f32> = t.responses.iter().flatten().copied().collect();
+            r.len() >= 2 && r.iter().all(|&x| (x - r[0]).abs() < 1e-4)
+        })
+        .count();
+    println!(
+        "{n} trials: victim reacting within 0.6 s {moved}, allies responding within 1.5 s {quick} of {}, return fire \
+         within 3 s {fired}, lockstep squads {lockstep}",
+        resp.len()
+    );
+    assert!(moved * 10 >= n * 6, "victims reacting within 0.6 s: {moved} of {n}");
+    assert!(quick * 10 >= resp.len() * 5, "allies responding within 1.5 s: {quick} of {}", resp.len());
+    assert!(fired * 10 >= n * 6, "squads firing back within 3 s: {fired} of {n}");
+    assert!(lockstep * 10 <= n * 2, "squads responding on one tick: {lockstep} of {n}");
+}

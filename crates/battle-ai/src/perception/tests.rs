@@ -208,3 +208,62 @@ fn dead_enemies_stay_forgotten() {
     per.update(SoldierId(0), &m.view(), &p);
     assert!(per.contact(SoldierId(1)).is_none(), "a late callout brought a dead enemy back");
 }
+
+/// R1: threat alone (heard battle noise) can make a bot alert, never put
+/// it in danger: that needs a personal stimulus (a hit, a near miss, a
+/// friend hit beside it). Levels keep their hysteresis.
+#[test]
+fn danger_needs_a_personal_stimulus_and_levels_have_hysteresis() {
+    let p = BotProfile::for_difficulty(Difficulty::Normal);
+    let mut per = Perception { threat: 1.0, ..Default::default() };
+    per.update_level(10.0, &p);
+    assert_eq!(per.level, Level::Alert, "threat without a personal stimulus");
+    per.personal_at = Some(9.8);
+    per.update_level(10.0, &p);
+    assert_eq!(per.level, Level::Danger);
+    // Between the leave and enter thresholds the level holds.
+    per.personal_at = None;
+    per.threat = 0.5 * (p.danger_at[0] + p.danger_at[1]);
+    per.update_level(20.0, &p);
+    assert_eq!(per.level, Level::Danger);
+    per.threat = 0.5 * (p.alert_at[1] + p.danger_at[1]);
+    per.update_level(21.0, &p);
+    assert_eq!(per.level, Level::Alert);
+    per.threat = 0.5 * (p.alert_at[0] + p.alert_at[1]);
+    per.update_level(22.0, &p);
+    assert_eq!(per.level, Level::Alert);
+    per.threat = 0.5 * p.alert_at[1];
+    per.update_level(23.0, &p);
+    assert_eq!(per.level, Level::Calm);
+    // The hearing cap sits below danger on every level.
+    for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Elite] {
+        let q = BotProfile::for_difficulty(d);
+        assert!(q.threat_heard_cap < q.danger_at[0], "{d:?}");
+    }
+}
+
+/// R1 (design A8): a team mate's callout gives the caller's estimate as an
+/// anonymous told contact (never who shot), points the bot's alert at it,
+/// and reaches the brain as a cue after the bot's own alert delay.
+#[test]
+fn a_callout_gives_an_anonymous_told_contact_and_a_late_cue() {
+    let p = BotProfile::for_difficulty(Difficulty::Normal);
+    let mut per = Perception::default();
+    let estimate = Vec3::new(20.0, 1.2, 0.0);
+    per.hear_callout(CalloutKind::TakingFire, SoldierId(3), Vec3::new(5.0, 1.2, 0.0), Some(estimate), 1.0, &p);
+    let told: Vec<&Contact> = per.contacts.iter().filter(|c| c.source == Source::Told).collect();
+    assert_eq!(told.len(), 1, "{:?}", per.contacts);
+    assert_eq!(told[0].soldier, None, "a callout never says who");
+    assert!(told[0].pos.distance(estimate) < 1e-3);
+    let dir = per.alert_dir(1.0, 0.5).expect("alerted");
+    assert!(dir.dot(Vec3::X) > 0.99, "{dir}");
+    assert!(per.cues.is_empty(), "the cue waits for the alert delay");
+    assert_eq!(per.pending.len(), 1);
+    let (_, cue) = per.pending[0];
+    assert_eq!((cue.about, cue.estimate, cue.killed), (SoldierId(3), Some(estimate), false));
+    // A callout from far away tells, but adds no threat.
+    let mut far = Perception::default();
+    far.hear_callout(CalloutKind::ManDown, SoldierId(4), Vec3::new(200.0, 1.2, 0.0), None, 1.0, &p);
+    assert_eq!(far.threat, 0.0);
+    assert!(far.contacts.is_empty());
+}
