@@ -57,6 +57,8 @@ pub struct Tuning {
     pub map: MapTuning,
     /// Being hit and shot at: the view flinch and suppression.
     pub feedback: FeedbackTuning,
+    /// What bots show of their reactions: callout labels and the flinch.
+    pub tells: TellsTuning,
     /// Per-class blocks (the factions' rifles) over the original unit
     /// numbers; see [`battle_sim::tuning::ClassTuning`].
     pub classes: BTreeMap<String, ClassTuning>,
@@ -77,6 +79,7 @@ impl Default for Tuning {
             viewmodel: ViewmodelTuning::default(),
             map: MapTuning::default(),
             feedback: FeedbackTuning::default(),
+            tells: TellsTuning::default(),
             classes: battle_sim::tuning::default_classes(),
         }
     }
@@ -124,6 +127,38 @@ impl Default for FeedbackTuning {
             suppression_sway_deg: 0.3,
             suppression_sway_hz: 1.1,
             suppression_muffle: 0.6,
+        }
+    }
+}
+
+/// What bots show of their reactions (drawing only: the match is not
+/// changed). Callouts are text over the caller's head; a hit bot flinches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TellsTuning {
+    /// Callout labels: on or off, seconds shown, and the farthest caller
+    /// shown (with a clear line from the camera), metres.
+    pub callouts: bool,
+    pub callout_time: f32,
+    pub callout_range: f32,
+    /// A bot's flinch when hit: seconds, how far the body dips (metres),
+    /// leans along the bolt and twists away from it (degrees).
+    pub flinch_time: f32,
+    pub flinch_dip: f32,
+    pub flinch_lean_deg: f32,
+    pub flinch_twist_deg: f32,
+}
+
+impl Default for TellsTuning {
+    fn default() -> Self {
+        TellsTuning {
+            callouts: true,
+            callout_time: 1.5,
+            callout_range: 35.0,
+            flinch_time: 0.3,
+            flinch_dip: 0.06,
+            flinch_lean_deg: 9.0,
+            flinch_twist_deg: 12.0,
         }
     }
 }
@@ -444,6 +479,13 @@ impl Tuning {
         c(&mut f.suppression_sway_deg, 0.0, 5.0);
         c(&mut f.suppression_sway_hz, 0.0, 10.0);
         c(&mut f.suppression_muffle, 0.0, 1.0);
+        let t = &mut self.tells;
+        c(&mut t.callout_time, 0.0, 10.0);
+        c(&mut t.callout_range, 0.0, 200.0);
+        c(&mut t.flinch_time, 0.0, 2.0);
+        c(&mut t.flinch_dip, 0.0, 0.5);
+        c(&mut t.flinch_lean_deg, 0.0, 45.0);
+        c(&mut t.flinch_twist_deg, 0.0, 45.0);
         // Class blocks: their values clamped as the shared ones are.
         for b in self.classes.values_mut() {
             if let Some(h) = &mut b.health {

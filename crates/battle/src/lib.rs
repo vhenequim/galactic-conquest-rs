@@ -45,6 +45,7 @@ pub mod screens;
 pub mod script;
 pub mod shot;
 pub mod soldiers;
+pub mod tells;
 pub mod terrain;
 pub mod tuning;
 pub mod viewmodel;
@@ -151,6 +152,7 @@ impl Plugin for BattlePlugin {
             .init_resource::<ShowScores>()
             .init_resource::<Captures>()
             .init_resource::<HudState>()
+            .init_resource::<tells::Callouts>()
             .init_resource::<feedback::Suppression>()
             .init_resource::<feedback::Flinch>()
             .init_resource::<effects::FxRng>()
@@ -222,6 +224,7 @@ impl Plugin for BattlePlugin {
                     posts::update_posts,
                     hud::human_status,
                     hud::hud_events,
+                    tells::callout_events,
                     screens::update_feed,
                     minimap::update_team_sight,
                     aidebug::select_bot,
@@ -235,6 +238,7 @@ impl Plugin for BattlePlugin {
                 EguiPrimaryContextPass,
                 (
                     screens::warm_fonts,
+                    tells::draw_callouts,
                     hud::draw_hud,
                     screens::draw_match_hud,
                     minimap::draw_minimap,

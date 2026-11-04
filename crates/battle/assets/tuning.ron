@@ -175,6 +175,15 @@
         suppression_sway_hz: 1.1,
         suppression_muffle: 0.6,   // other sounds this much quieter at full suppression
     ),
+    tells: (                       // what bots show of their reactions (drawing only)
+        callouts: true,            // "Taking fire!", "Man down!"... over the caller's head
+        callout_time: 1.5,
+        callout_range: 35.0,       // callers farther away, or out of sight, are not shown
+        flinch_time: 0.3,          // a hit bot dips, leans along the bolt and twists away
+        flinch_dip: 0.06,
+        flinch_lean_deg: 9.0,
+        flinch_twist_deg: 12.0,
+    ),
     // Each faction's rifle over the shared numbers above (only what differs),
     // applied after the original unit numbers so they always win. The CS2
     // AK/M4 counter-balance: the E-11 lands more bolts and kills fastest on

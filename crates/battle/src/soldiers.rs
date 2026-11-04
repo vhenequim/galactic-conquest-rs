@@ -25,11 +25,13 @@ use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use soldier::{Animator, AnimatorConfig, HitboxRig, SoldierAsset, SoldierMotion, Xform};
 
+use crate::TuningRes;
 use crate::camera::{CameraView, WorldCamera};
 use crate::fpview::AIR_DELAY;
 use crate::game::{MatchRes, SimEvent};
 use crate::level::Map;
 use crate::rig::{self, RigMeshes};
+use crate::tuning::TellsTuning;
 
 /// Height of the standing mannequin.
 const MANNEQUIN_HEIGHT: f32 = 1.9;
@@ -64,6 +66,8 @@ pub struct SoldierView {
     pub last_fired: Option<Tick>,
     /// A hit to react to: the shot's direction in the soldier's frame.
     pub hit: Option<[f32; 3]>,
+    /// A bot's flinch: seconds since the hit and the bolt's world direction.
+    pub flinch: Option<(f32, Vec3)>,
     pub shadows: bool,
     /// Frames since the draw-only animator last updated, and the time it missed.
     pub skipped: u32,
@@ -234,7 +238,16 @@ pub fn spawn_soldier_views(
             }
         }
         commands.entity(root).insert((
-            SoldierView { id: s.id, animator, last_fired: None, hit: None, shadows: true, skipped: 0, pending: 0.0 },
+            SoldierView {
+                id: s.id,
+                animator,
+                last_fired: None,
+                hit: None,
+                flinch: None,
+                shadows: true,
+                skipped: 0,
+                pending: 0.0,
+            },
             view_parts,
         ));
     }
@@ -258,6 +271,27 @@ pub fn near_lens(eye: Vec3, feet: Vec3, top: Vec3) -> bool {
     flat < LENS_CLEARANCE && eye.y > feet.y - 0.2 && eye.y < top.y + 0.4
 }
 
+/// A bot's flinch `age` seconds after a bolt travelling along `dir` hit it
+/// (the drawn body facing `heading`): how far the body dips and its tilt,
+/// rising and falling over `flinch_time`; `None` once over.
+pub fn flinch_offset(t: &TellsTuning, age: f32, dir: Vec3, heading: f32) -> Option<(f32, Quat)> {
+    if age >= t.flinch_time || t.flinch_time <= 0.0 {
+        return None;
+    }
+    let k = (std::f32::consts::PI * age / t.flinch_time).sin();
+    let along = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+    // Lean: the top of the body goes the way the bolt travelled.
+    let lean = match Vec3::Y.cross(along).try_normalize() {
+        Some(axis) => Quat::from_axis_angle(axis, (t.flinch_lean_deg * k).to_radians()),
+        None => Quat::IDENTITY,
+    };
+    // Twist away: the shoulder hit turns with the bolt.
+    let facing = Vec3::new(heading.sin(), 0.0, heading.cos());
+    let side = facing.cross(along).y.signum();
+    let twist = Quat::from_rotation_y(-side * (t.flinch_twist_deg * k).to_radians());
+    Some((t.flinch_dip * k, lean * twist))
+}
+
 /// Places, turns and poses every drawn soldier, every rendered frame.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_soldiers(
@@ -268,6 +302,7 @@ pub fn draw_soldiers(
     map: Option<Res<Map>>,
     view: Res<CameraView>,
     lod: Res<RigLod>,
+    tuning: Res<TuningRes>,
     mut events: MessageReader<SimEvent>,
     mut muzzles: ResMut<SoldierMuzzles>,
     camera: Query<&Transform, (With<WorldCamera>, Without<SoldierView>)>,
@@ -278,6 +313,7 @@ pub fn draw_soldiers(
     let m = &game.0;
     let map = map.as_deref();
     let dt = time.delta_secs();
+    let tells = tuning.0.tells.clone();
     let alpha = fixed.overstep_fraction();
     let eye = camera.single().map(|c| c.translation).unwrap_or(Vec3::ZERO);
     let hits: Vec<(SoldierId, Vec3)> = events
@@ -317,6 +353,20 @@ pub fn draw_soldiers(
         let dist = eye.distance(feet);
         for (_, dir) in hits.iter().filter(|(who, _)| *who == id) {
             v.hit = Some((Quat::from_rotation_y(-h) * *dir).to_array());
+            if s.is_bot() && s.is_alive() {
+                v.flinch = Some((0.0, *dir));
+            }
+        }
+        // A hit bot dips, leans along the bolt and twists away from it.
+        if let Some((age, dir)) = &mut v.flinch {
+            *age += dt;
+            match flinch_offset(&tells, *age, *dir, h) {
+                Some((dy, tilt)) if s.is_alive() => {
+                    root.translation.y -= dy;
+                    root.rotation = tilt * root.rotation;
+                }
+                _ => v.flinch = None,
+            }
         }
         let shots = u32::from(s.fired_at.is_some() && s.fired_at != v.last_fired);
         v.last_fired = s.fired_at;
@@ -393,6 +443,19 @@ pub fn draw_soldiers(
 mod tests {
     use super::*;
     use soldier::{Capsule, Joint, Skeleton};
+
+    #[test]
+    fn a_hit_bot_flinches_along_the_bolt_and_recovers() {
+        let t = TellsTuning::default();
+        // Facing +Z, a bolt travelling +X (from its left).
+        let (dy, tilt) = flinch_offset(&t, t.flinch_time / 2.0, Vec3::X, 0.0).unwrap();
+        assert!((dy - t.flinch_dip).abs() < 1e-4, "{dy}");
+        // The head goes the way the bolt travelled.
+        let head = tilt * Vec3::Y;
+        assert!(head.x > 0.1, "{head}");
+        assert!(flinch_offset(&t, 0.0, Vec3::X, 0.0).unwrap().0.abs() < 1e-6);
+        assert!(flinch_offset(&t, t.flinch_time, Vec3::X, 0.0).is_none());
+    }
 
     /// A two-joint skeleton: a root and a head joint 1.6 m up.
     fn skeleton() -> Skeleton {
