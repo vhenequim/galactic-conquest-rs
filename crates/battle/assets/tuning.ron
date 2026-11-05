@@ -31,6 +31,7 @@
         view_punch_return: 22.0,
         ads_kick_cut: 0.85,        // aimed, the rifle model kicks 85% less: the sight moves like the real recoil
         slide_roll_deg: 2.5,
+        third_person: None,        // Some((right, up, back)) metres: a camera beside you to check animations
     ),
     movement: (
         run_speed: 7.0,            // original rifleman
@@ -172,6 +173,36 @@
         eye_relief: 0.2,           // eye to that point when aimed, metres
         hip_offset: (0.0, 0.0, 0.0),
         fov_deg: 55.0,             // the real arms' own camera (the box rifle uses camera.viewmodel_fov_deg)
+    ),
+    // The same per first-person weapon model, whole; a weapon not listed
+    // (the E-11) uses `viewmodel` above. Tuned by eye with ADS screenshots:
+    // the sight on the crosshair at 10 and 50 m.
+    viewmodels: {
+        "rep_1st_weap_inf_rifle": (    // the DC-15A
+            sight: (0.0, 0.172, -0.14),
+            eye_relief: 0.2,
+            hip_offset: (0.0, 0.0, 0.0),
+            fov_deg: 55.0,
+        ),
+    },
+    // Bolts in the Clone Wars (coloured by the shooter's ordnance: the
+    // DC-15A blue, the E-5 and the wrist blaster red), per weapon class:
+    // length and thickness times `bolt`'s, streaks side by side. The match
+    // fires one bolt either way. The GCW keeps its team colours.
+    bolt_shapes: {
+        "rep_weap_inf_rifle": (length: 1.4, thickness: 0.75, streaks: 1, spacing: 0.0),          // long and thin
+        "cis_weap_inf_rifle": (length: 0.55, thickness: 1.8, streaks: 1, spacing: 0.0),          // short and fat
+        "cis_weap_inf_wrist_blaster": (length: 0.8, thickness: 1.1, streaks: 2, spacing: 0.06),  // doubled
+    },
+    wrecks: (                      // a destroyed droid breaks into its ODF's chunks (drawing only)
+        life: 8.0,                 // seconds the pieces lie...
+        fade: 1.0,                 // ...then they sink away over this
+        speed_scale: 0.5,          // times the ODF's ChunkSpeed (8 m/s)
+        head_pop: 6.5,             // a B1 killed by a headshot: its head flies up first, m/s
+        pop_lead: 0.08,            // seconds before the other pieces follow
+        arm_chance: 0.4,           // limb kills where the arm flies off first
+        scale: {"cis_inf_rifleman": 1.3}, // the B2 has no pieces of its own: the B1's, larger...
+        tint: {"cis_inf_rifleman": (0.3, 0.33, 0.4)}, // ...and darkened from tan to its gunmetal
     ),
     map: (
         // On a real map the class's original numbers replace the ones above:

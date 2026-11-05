@@ -1,6 +1,8 @@
-//! Every soldier of the match, drawn: the class's rig (both teams'
-//! classes, animated by the soldier crate's [`Animator`]) on a map, capsule
-//! mannequins in the arena or when a class did not load.
+//! Every soldier of the match, drawn: its class's rig (one per class of
+//! the match: the clone, the B1 and the B2 in the Clone Wars; animated by
+//! the soldier crate's [`Animator`]) on a map, capsule mannequins in team
+//! colours in the arena or when a class did not load. A droid that dies
+//! breaks into pieces ([`crate::wrecks`]); its rig is hidden.
 //!
 //! Each frame a soldier's root goes between its last two fixed-step feet
 //! and turns with its view. Its joints come from the match's own animator
@@ -85,10 +87,11 @@ pub struct SoldierParts {
     pub body: Option<Entity>,
 }
 
-/// The rig of each team slot's class, when it loaded.
+/// The rig of each class of the match (`Soldier::class` indexes it), when
+/// it loaded.
 #[derive(Resource, Clone, Default)]
 pub struct ClassDraw {
-    pub rigs: [Option<RigMeshes>; 2],
+    pub rigs: Vec<Option<RigMeshes>>,
 }
 
 /// The class asset a soldier is drawn with.
@@ -114,11 +117,16 @@ pub fn posed_hitboxes(rig: &HitboxRig, model_pose: &[Xform], feet: Vec3, heading
         .collect()
 }
 
-/// The weapon's muzzle in the world for a pose, if the rig has a weapon.
+/// The weapon's muzzle in the world for a pose: the weapon model's fire
+/// point, or for a class whose gun is part of its body (the B2's wrist
+/// blaster: no weapon model) the body's fire point on the posed skeleton
+/// (`bone_r_forearm`, past the wrist). `None` when the rig has neither.
 pub fn muzzle_world(asset: &SoldierAsset, model_pose: &[Xform], root: &Xform) -> Option<Vec3> {
-    let w = asset.weapon.as_ref()?;
-    let m = w.muzzle()?;
-    let p = root.then(&w.placement(model_pose)).then(&m).translation;
+    let p = match (asset.weapon.as_ref(), asset.body_fire_point.as_ref()) {
+        (Some(w), _) => root.then(&w.placement(model_pose)).then(&w.muzzle()?).translation,
+        (None, Some(fp)) => root.then(&fp.placement(model_pose)).translation,
+        (None, None) => return None,
+    };
     let v = Vec3::from(p);
     v.is_finite().then_some(v)
 }
@@ -189,10 +197,10 @@ pub fn spawn_soldier_views(
 ) {
     let m = &game.0;
     let map = map.as_deref();
-    let mut draw = ClassDraw::default();
-    for (slot, class) in m.classes().iter().enumerate().take(2) {
+    let mut draw = ClassDraw { rigs: vec![None; m.classes().len()] };
+    for (i, class) in m.classes().iter().enumerate() {
         if let Some(asset) = class_asset(map, &class.class) {
-            draw.rigs[slot] = Some(rig::build(
+            draw.rigs[i] = Some(rig::build(
                 &asset.model,
                 &asset.rig.skeleton,
                 asset.weapon.as_ref(),
@@ -207,7 +215,6 @@ pub fn spawn_soldier_views(
     let (parts, mats) = mannequin_parts(&mut meshes, &mut materials);
     let opts = rig::DrawOptions { bounds: Some(rig::soldier_bounds()), ..default() };
     for s in m.soldiers() {
-        let slot = s.class.min(1);
         let class = &m.classes()[s.class];
         let asset = class_asset(map, &class.class);
         let root = commands
@@ -215,7 +222,7 @@ pub fn spawn_soldier_views(
             .id();
         let mut view_parts = SoldierParts::default();
         let mut animator = None;
-        match (asset, &draw.rigs[slot]) {
+        match (asset, draw.rigs.get(s.class).and_then(Option::as_ref)) {
             (Some(asset), Some(rig_meshes)) => {
                 let bind: Vec<Xform> = asset.rig.skeleton.joints.iter().map(|j| j.bind_model).collect();
                 let e = rig::spawn(&mut commands, root, rig_meshes, &bind, &opts);
@@ -313,6 +320,7 @@ pub fn draw_soldiers(
     tuning: Res<TuningRes>,
     mut events: MessageReader<SimEvent>,
     mut muzzles: ResMut<SoldierMuzzles>,
+    wrecked: Res<crate::wrecks::Wrecked>,
     camera: Query<&Transform, (With<WorldCamera>, Without<SoldierView>)>,
     mut views: Query<(&mut SoldierView, &SoldierParts, &mut Transform, &mut Visibility), Without<WorldCamera>>,
     seen: Query<&ViewVisibility>,
@@ -343,7 +351,9 @@ pub fn draw_soldiers(
         // with armour (or passes through the lens): not drawn. Enemies
         // always are.
         let at_lens = eyes_team == Some(s.team) && s.is_alive() && near_lens(eye, s.mover.feet, s.eye());
-        let hidden = waiting || view.eyes == Some(v.id) || at_lens;
+        // A droid in pieces: its wreck is drawn instead.
+        let wrecked = wrecked.0.get(id.index()).copied().unwrap_or(false);
+        let hidden = waiting || view.eyes == Some(v.id) || at_lens || wrecked;
         let want = if hidden { Visibility::Hidden } else { Visibility::Inherited };
         if *vis != want {
             *vis = want;
@@ -359,9 +369,14 @@ pub fn draw_soldiers(
         root.rotation = Quat::from_rotation_y(h);
         let root_x = rig::xform(root.rotation, feet);
         let dist = eye.distance(feet);
+        // Droids (flinch 0) neither play a hit reaction nor flinch, as in
+        // the match: they look as steady as they aim.
+        let flinches = m.classes()[s.class].flinch > 0.0;
         for (_, dir) in hits.iter().filter(|(who, _)| *who == id) {
-            v.hit = Some((Quat::from_rotation_y(-h) * *dir).to_array());
-            if s.is_bot() && s.is_alive() {
+            if flinches {
+                v.hit = Some((Quat::from_rotation_y(-h) * *dir).to_array());
+            }
+            if s.is_bot() && s.is_alive() && flinches {
                 v.flinch = Some((0.0, *dir));
             }
         }
@@ -518,6 +533,34 @@ mod tests {
         assert!(boxes[0].b.abs_diff_eq(place(Vec3::new(0.0, 0.2, 0.05)), 1e-5));
         let own = rig.pose(&pose, &rig::xform(Quat::from_rotation_y(heading), feet));
         assert!(boxes[0].b.abs_diff_eq(Vec3::from(own.capsules[0].b), 1e-6));
+    }
+
+    /// The B2 has no weapon model: its bolts leave its right wrist, the
+    /// fire point on its posed forearm. Skips without the install.
+    #[test]
+    fn the_b2_fires_from_its_right_wrist() {
+        let Some(root) = swbf_assets::install::find() else {
+            eprintln!("skipped: no Battlefront II install");
+            return;
+        };
+        let asset = soldier::load_soldier(&swbf_assets::install::lvl_dir(&root), "cis_inf_rifleman").expect("loads");
+        assert!(asset.weapon.is_none());
+        let fp = asset.body_fire_point.as_ref().expect("a body fire point");
+        let mut anim = Animator::default();
+        let motion = SoldierMotion { aiming: true, ..Default::default() };
+        for _ in 0..60 {
+            anim.update(&asset.rig, 1.0 / 120.0, &motion);
+        }
+        let pose = anim.model_pose();
+        let (feet, heading) = (Vec3::new(3.0, 1.0, -2.0), 0.6);
+        let root_x = rig::xform(Quat::from_rotation_y(heading), feet);
+        let muzzle = muzzle_world(&asset, pose, &root_x).expect("a muzzle");
+        let wrist = asset.rig.skeleton.find("bone_r_hand").or(asset.rig.skeleton.find("bone_r_forearm")).unwrap();
+        let wrist = Vec3::from(root_x.then(&pose[wrist]).translation);
+        let forearm = Vec3::from(root_x.then(&pose[fp.joint]).translation);
+        assert!(muzzle.distance(wrist) < 0.2, "muzzle {muzzle} wrist {wrist}");
+        assert!(muzzle.distance(forearm) > 0.3, "past the elbow: {muzzle} {forearm}");
+        assert!(muzzle.y > feet.y + 0.8, "{muzzle}");
     }
 
     #[test]

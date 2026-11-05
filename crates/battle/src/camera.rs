@@ -153,9 +153,12 @@ pub fn world_fov(t: &Tuning, ads: f32) -> f32 {
 }
 
 /// The viewmodel camera's vertical field of view (radians): the real
-/// rifle's or the box rifle's.
-pub fn viewmodel_fov(t: &Tuning, real: bool) -> f32 {
-    if real { t.viewmodel.fov_deg.to_radians() } else { t.camera.viewmodel_fov_deg.to_radians() }
+/// rifle's (its weapon's view model tuning) or the box rifle's.
+pub fn viewmodel_fov(t: &Tuning, real: Option<&crate::tuning::ViewmodelTuning>) -> f32 {
+    match real {
+        Some(v) => v.fov_deg.to_radians(),
+        None => t.camera.viewmodel_fov_deg.to_radians(),
+    }
 }
 
 /// The view rotation for yaw and pitch in degrees, roll in radians.
@@ -216,7 +219,7 @@ pub fn spawn_rig(
         .id();
     commands.entity(world).add_child(vm);
     // The box rifle stands in when the player's class has no real one.
-    let real = map.is_some_and(|m| m.0.player.as_ref().is_some_and(|p| p.first_person.is_some()));
+    let real = map.is_some_and(|m| m.0.player().is_some_and(|p| p.first_person.is_some()));
     if !real {
         viewmodel::spawn_rifle(&mut commands, vm, &mut meshes, &mut materials);
     }
@@ -253,14 +256,35 @@ pub fn update_camera(
     let target = view.target(m);
     view.eyes = target;
     let human_view = target.is_some() && target == m.human();
+    // The real arms follow the soldier looked through (a followed droid's
+    // too) once they are its class's; the box rifle is the human's only.
+    let fp = real.single().ok();
+    let arms_fit = |s: &battle_sim::soldier::Soldier| fp.is_some_and(|f| m.classes()[s.class].class == f.class);
     if let Ok((_, mut vis)) = vm_root.single_mut() {
-        let alive = target.and_then(|id| m.soldier(id)).is_some_and(|s| s.is_alive());
+        let eyes = target.and_then(|id| m.soldier(id));
+        let alive = eyes.is_some_and(|s| s.is_alive());
+        let shown = if human_view { fp.is_none() || eyes.is_some_and(arms_fit) } else { eyes.is_some_and(arms_fit) };
         // No rifle over the end screen.
         let over = forced.outcome(m).is_some();
-        let want = if human_view && alive && !over { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if shown && alive && !over { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
+    }
+    // A camera beside the human (`camera.third_person`): its rig is drawn.
+    if let (Some(o), true, Some(s)) = (c.third_person, human_view, target.and_then(|id| m.soldier(id))) {
+        let feet = s.feet_prev.lerp(s.mover.feet, alpha);
+        let body = Quat::from_rotation_y(s.aim.view_yaw().to_radians());
+        let eye = feet + body * Vec3::from(o);
+        *cam_t = Transform::from_translation(eye).looking_at(feet + Vec3::Y * 1.0, Vec3::Y);
+        if let Projection::Perspective(p) = &mut *proj {
+            p.fov = world_fov(t, 0.0);
+        }
+        if let Ok((_, mut vis)) = vm_root.single_mut() {
+            *vis = Visibility::Hidden;
+        }
+        view.eyes = None;
+        return;
     }
     let Some(s) = target.and_then(|id| m.soldier(id)) else {
         // Nobody to look through: the free camera.
@@ -279,6 +303,18 @@ pub fn update_camera(
         *cam_t = Transform::from_translation(feet + Vec3::Y * eye_h).with_rotation(rot);
         if let Projection::Perspective(p) = &mut *proj {
             p.fov = world_fov(t, s.gun.ads);
+        }
+        // Its arms and rifle, aimed as it aims; no sway or kick.
+        if let Some(f) = fp.filter(|_| arms_fit(s)) {
+            let vt = f.tuning(t);
+            if let Ok((mut root, _)) = vm_root.single_mut() {
+                *root = f.root_pose(s.gun.ads, vt);
+            }
+            if let Ok(mut vp) = vm_proj.single_mut()
+                && let Projection::Perspective(p) = &mut *vp
+            {
+                p.fov = viewmodel_fov(t, Some(vt));
+            }
         }
         keep_free_cam(&mut view.free, &cam_t, s.aim.view_yaw(), s.aim.view_pitch());
         return;
@@ -339,17 +375,16 @@ pub fn update_camera(
     if let Ok(mut vp) = vm_proj.single_mut()
         && let Projection::Perspective(p) = &mut *vp
     {
-        p.fov = viewmodel_fov(t, real.single().is_ok());
+        p.fov = viewmodel_fov(t, fp.map(|f| f.tuning(t)));
     }
 
     // The rifle.
     if let Ok((mut root, _)) = vm_root.single_mut() {
         // The real rifle animates its own sprint, reload and kick; the
         // camera adds only the aim, a lighter kick, sway and bob.
-        let fp = real.single().ok();
         let kick_scale = if fp.is_some() { 0.5 } else { 1.0 };
         let mut pose = match fp {
-            Some(f) => f.root_pose(ads, &t.viewmodel),
+            Some(f) => f.root_pose(ads, f.tuning(t)),
             None => viewmodel::base_pose(ads, feel.sprint),
         };
         if let Some(r) = g.reload

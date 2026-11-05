@@ -15,10 +15,16 @@ use clap::Parser;
     about = "First-person shooter: a Conquest match on Mos Eisley from your install, or in a test arena"
 )]
 struct Cli {
-    /// Mission to play, read from the install
-    #[arg(long, default_value = "tat2g_con", conflicts_with = "arena")]
-    mission: String,
-    /// The test arena instead of a map (needs no game files)
+    /// Era: cw (the Clone Wars: you are a clone against B1 and B2 droids)
+    /// or gcw (the Galactic Civil War: a stormtrooper against the Rebels);
+    /// read from crates/battle/assets/eras [default: cw, or the mission's era]
+    #[arg(long, value_name = "cw|gcw")]
+    era: Option<String>,
+    /// Mission to play, read from the install [default: the era's: tat2c_con, or tat2g_con with --era gcw]
+    #[arg(long, conflicts_with = "arena")]
+    mission: Option<String>,
+    /// The test arena instead of a map (needs no game files); the GCW
+    /// arena, or the Clone Wars one with --era cw
     #[arg(long)]
     arena: bool,
     /// The install's GameData/data/_lvl_pc folder [default: found from SWBF2_DIR or Steam]
@@ -58,15 +64,19 @@ struct Cli {
     /// Window height in pixels
     #[arg(long, default_value_t = 900)]
     height: u32,
-    /// Soldiers per team (the human counts), "28" or "imp=20,all=28" [default: the mission's]
+    /// Soldiers per team (the human counts), "30" or "rep=24,cis=30" [default: the era's, else the mission's]
     #[arg(long, value_name = "N|SIDE=N,..")]
     units: Option<TeamOverride<u16>>,
-    /// Starting tickets per team, "150" or "imp=150,all=100" [default: the mission's]
+    /// Starting tickets per team, "150" or "rep=150,cis=100" [default: the mission's]
     #[arg(long, value_name = "N|SIDE=N,..")]
     tickets: Option<TeamOverride<u16>>,
-    /// Bot difficulty (easy, normal, hard, elite), or "imp=hard,all=normal"
+    /// Bot difficulty (easy, normal, hard, elite), or "rep=hard,cis=normal"
     #[arg(long, value_name = "LEVEL|SIDE=LEVEL,..")]
     difficulty: Option<TeamOverride<Difficulty>>,
+    /// Every soldier of a side plays this class, "rep=cis_inf_marine"
+    /// (tests and screenshots: you as a B1, to check its animations)
+    #[arg(long, value_name = "SIDE=CLASS,..")]
+    class: Option<TeamOverride<String>>,
     /// Match seed (a seed plays the same match as the lab's)
     #[arg(long)]
     seed: Option<u64>,
@@ -92,6 +102,13 @@ fn parse_onoff(s: &str) -> Result<bool, String> {
 
 fn main() -> AppExit {
     let cli = Cli::parse();
+    let (mission, era) = match battle::era::choose(cli.era.as_deref(), cli.mission.as_deref(), cli.arena) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return AppExit::error();
+        }
+    };
     let script = match &cli.script {
         Some(path) => match battle::script::Script::load(path) {
             Ok(s) => Some(s),
@@ -113,13 +130,15 @@ fn main() -> AppExit {
         muted: cli.mute,
         debug_overlay: cli.debug,
         tick_hz: cli.tick_hz,
-        mission: (!cli.arena).then_some(cli.mission),
+        mission,
+        era,
         lvl_dir: cli.lvl_dir,
         bench: cli.bench,
         conquest: MatchOverrides {
             units: cli.units.unwrap_or_default(),
             tickets: cli.tickets.unwrap_or_default(),
             difficulty: cli.difficulty.unwrap_or_default(),
+            class: cli.class.unwrap_or_default(),
             seed: cli.seed,
             ..Default::default()
         },
@@ -142,5 +161,31 @@ mod tests {
         assert_eq!(cli.units.unwrap().get("imp", battle_sim::TeamId::ONE), Some(20));
         assert!(Cli::parse_from(["battle"]).bots);
         assert!(Cli::try_parse_from(["battle", "--bots", "maybe"]).is_err());
+    }
+
+    /// `--era` picks the era; `--mission` still wins; the arena stays GCW
+    /// unless the Clone Wars are named.
+    #[test]
+    fn the_era_flag() {
+        use battle::era::{EraPick, choose};
+        let pick = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            choose(cli.era.as_deref(), cli.mission.as_deref(), cli.arena).unwrap()
+        };
+        let (mission, era) = pick(&["battle"]);
+        assert_eq!(mission.as_deref(), Some("tat2c_con"));
+        assert!(matches!(era, EraPick::Era(e) if e.player_side == "rep"));
+        let (mission, era) = pick(&["battle", "--era", "gcw"]);
+        assert_eq!(mission.as_deref(), Some("tat2g_con"));
+        assert!(matches!(era, EraPick::Era(e) if e.player_side == "imp"));
+        assert_eq!(pick(&["battle", "--mission", "tat2g_con"]), (Some("tat2g_con".into()), EraPick::FromMission));
+        let (mission, era) = pick(&["battle", "--era", "cw", "--mission", "tat2c_con"]);
+        assert_eq!(mission.as_deref(), Some("tat2c_con"));
+        assert!(matches!(era, EraPick::Era(e) if e.name == "Clone Wars"));
+        assert_eq!(pick(&["battle", "--arena"]), (None, EraPick::None));
+        assert!(matches!(pick(&["battle", "--arena", "--era", "cw"]), (None, EraPick::Era(_))));
+        assert!(Cli::try_parse_from(["battle", "--arena", "--mission", "tat2c_con"]).is_err());
+        let cli = Cli::parse_from(["battle", "--era", "ww2"]);
+        assert!(choose(cli.era.as_deref(), None, false).is_err());
     }
 }
