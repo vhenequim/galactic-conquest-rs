@@ -5,17 +5,31 @@
 //! regions, command posts and spawn points.
 //!
 //! `--arena` does the same for `battle_scene::test_arena`, no install needed.
+//!
+//! Eras (`docs/design/clone-wars.md` 9): `--era cw|gcw`, the Clone Wars by
+//! default (`tat2c_con`, with the B1 the mission does not add, so
+//! `--verbose` lists it). A positional mission wins: without `--era` it
+//! takes the era made for it (`tat2g_con` is the GCW). `--arena` is the GCW
+//! arena, or the Clone Wars one with `--era cw`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use battle_scene::{BattleScene, LoadOptions, Owner, Shape, VolumeShape, check, geom};
+use battle_sim::Era;
+
+/// The era `gctool battle` loads when nothing else says.
+pub const DEFAULT_ERA: &str = "cw";
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Mission script name [default: tat2g_con].
+    /// Mission script name [default: the era's: tat2c_con, or tat2g_con with --era gcw].
     pub mission: Option<String>,
+    /// Era: cw (the Clone Wars) or gcw (the Galactic Civil War)
+    /// [default: cw, or the era made for the mission]
+    #[arg(long)]
+    pub era: Option<String>,
     /// The `_lvl_pc` folder [default: the install's _lvl_pc].
     #[arg(long)]
     pub lvl_dir: Option<PathBuf>,
@@ -43,20 +57,49 @@ pub struct Args {
     pub verbose: bool,
 }
 
+/// The mission to load (`None`: the test arena) and the era it is loaded
+/// in (`None`: no era, the scene as before eras).
+pub fn choose(era: Option<&str>, mission: Option<&str>, arena: bool) -> Result<(Option<String>, Option<Era>)> {
+    let named = era.map(|k| Era::named(k).with_context(|| format!("unknown era {k:?} (cw or gcw)"))).transpose()?;
+    Ok(match (named, mission, arena) {
+        (Some(e), _, true) => (None, Some(e).filter(|e| e.fits(&battle_scene::test_arena_cw()))),
+        (None, _, true) => (None, None),
+        (Some(e), Some(m), false) => (Some(m.to_owned()), Some(e)),
+        (None, Some(m), false) => (Some(m.to_owned()), Era::for_mission(m)),
+        (Some(e), None, false) => (Some(e.mission.clone()), Some(e)),
+        (None, None, false) => {
+            let e = Era::named(DEFAULT_ERA).context("the default era")?;
+            (Some(e.mission.clone()), Some(e))
+        }
+    })
+}
+
 pub fn run(a: Args) -> Result<()> {
-    let scene = if a.arena {
-        battle_scene::test_arena()
-    } else {
-        let dir = crate::input_or_install(a.lvl_dir.clone())?;
-        let mission = a.mission.as_deref().unwrap_or("tat2g_con");
-        let options = LoadOptions { render: !a.headless, textures: !a.headless };
-        battle_scene::load_battle_with(&dir, mission, &options).with_context(|| format!("loading {mission}"))?
+    let (mission, era) = choose(a.era.as_deref(), a.mission.as_deref(), a.arena)?;
+    let scene = match &mission {
+        None if era.is_some() => battle_scene::test_arena_cw(),
+        None => battle_scene::test_arena(),
+        Some(mission) => {
+            let dir = crate::input_or_install(a.lvl_dir.clone())?;
+            let options = LoadOptions { render: !a.headless, textures: !a.headless };
+            // The era's extra classes (the B1) only when it has any; else
+            // the mission exactly as before eras.
+            let extra: Vec<&str> = era.as_ref().map(|e| e.extra_classes()).unwrap_or_default();
+            battle_scene::load_battle_with_classes(&dir, mission, &options, &extra)
+                .with_context(|| format!("loading {mission}"))?
+        }
     };
+    match &era {
+        Some(e) if e.fits(&scene) => println!("era: {} (player side {})", e.name, e.player_side),
+        Some(e) => println!("era: {} does not fit {} (sides {:?})", e.name, scene.mission, e.sides.keys()),
+        None => println!("era: none"),
+    }
     print_summary(&scene, a.verbose);
     let report = check::check(&scene);
     print_check(&report);
     std::fs::create_dir_all(&a.out).with_context(|| format!("creating {}", a.out.display()))?;
     let png = a.out.join(format!("{}.png", if a.arena { "arena" } else { scene.mission.as_str() }));
+    let png = if a.arena && era.is_some() { a.out.join("arena_cw.png") } else { png };
     let view = match a.view {
         Some([x, z, r]) => geom::Aabb::new([x - r, 0.0, z - r], [x + r, 0.0, z + r]),
         None if a.full => scene.bounds,
@@ -750,5 +793,28 @@ fn glyph(c: char) -> [u8; 7] {
         '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
         ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    }
+}
+
+#[cfg(test)]
+mod era_tests {
+    use super::*;
+
+    /// The Clone Wars by default; the positional mission wins; the arena
+    /// stays GCW unless the Clone Wars are named.
+    #[test]
+    fn the_era_flag() {
+        let name = |c: (Option<String>, Option<Era>)| (c.0, c.1.map(|e| e.name));
+        let cw = Some("Clone Wars".to_string());
+        let gcw = Some("Galactic Civil War".to_string());
+        assert_eq!(name(choose(None, None, false).unwrap()), (Some("tat2c_con".into()), cw.clone()));
+        assert_eq!(name(choose(Some("gcw"), None, false).unwrap()), (Some("tat2g_con".into()), gcw.clone()));
+        assert_eq!(name(choose(None, Some("tat2g_con"), false).unwrap()), (Some("tat2g_con".into()), gcw));
+        assert_eq!(name(choose(Some("cw"), Some("tat2c_con"), false).unwrap()), (Some("tat2c_con".into()), cw.clone()));
+        assert_eq!(name(choose(None, Some("kas2c_con"), false).unwrap()), (Some("kas2c_con".into()), None));
+        assert_eq!(name(choose(None, None, true).unwrap()), (None, None));
+        assert_eq!(name(choose(Some("gcw"), None, true).unwrap()), (None, None));
+        assert_eq!(name(choose(Some("cw"), None, true).unwrap()), (None, cw));
+        assert!(choose(Some("ww2"), None, false).is_err());
     }
 }

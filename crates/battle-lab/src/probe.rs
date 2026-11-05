@@ -1,14 +1,21 @@
 //! The player-shaped probe (`battle-lab probe`, design gate G23): a
-//! scripted Empire shooter that cannot die appears 20 to 40 m from a squad
-//! of four Rebel bots walking to their post, in front of, beside or behind
-//! the bot it picks (the one with the most squad mates around), and taps
-//! it in the chest every 0.45 s with perfect aim (about the 1 s from first
-//! hit to death of a player's T2 fight); once it is dead, the nearest bot
-//! in sight. What it measures over 6 s: whether the victim is hidden by
-//! 2 s and alive at 3 s, how soon each other squad member visibly
-//! responds (faces within 45 degrees of the shooter and switches to a
-//! fight or cover goal), how many were in a cover goal by 2 s, and the squad's
-//! first and second shots at the shooter.
+//! scripted shooter on the era's player side (a Republic clone with its
+//! DC-15A in the Clone Wars, the Empire's E-11 in the GCW) that cannot die
+//! appears 20 to 40 m (or 60 to 80 m, [`ProbeRange`]) from an enemy squad
+//! walking to its post (four Rebels; five droids, 4 B1 and a B2, in the
+//! Clone Wars), in front of, beside or behind the bot it picks (the one with
+//! the most squad mates around), and taps it in the chest every 0.45 s with
+//! perfect aim (about the 1 s from first hit to death of a player's T2
+//! fight); once it is dead, the nearest bot in sight. What it measures over
+//! 6 s: whether the victim is hidden by 2 s and alive at 3 s, how soon each
+//! other squad member visibly responds (faces within 45 degrees of the
+//! shooter and switches to a fight or cover goal), how many were in a cover
+//! goal by 2 s, and the squad's first and second shots at the shooter.
+//!
+//! [`MatchProbe`] plays the same shooter in a whole match (`battle-lab run
+//! --probe`, gate C2): it takes the human's slot, walks to the nearest post
+//! its team does not hold and taps the nearest enemy in sight within 60 m;
+//! it can die and respawns at its team's posts.
 
 use battle_ai::{AiSettings, Brains};
 use battle_sim::events::MatchEvent;
@@ -16,7 +23,7 @@ use battle_sim::scripted::look_toward;
 use battle_sim::setup::HitboxMode;
 use battle_sim::setup::TeamOverride;
 use battle_sim::soldier::yaw_pitch_of;
-use battle_sim::{Difficulty, Match, MatchConfig, MatchOverrides, MatchSetup, SoldierId, SoldierInput};
+use battle_sim::{Difficulty, Match, MatchConfig, MatchOverrides, PostId, SoldierId, SoldierInput, TeamId};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +56,11 @@ impl Side {
 pub struct ProbeTrial {
     pub seed: u64,
     pub side: String,
+    /// The post set (`normal` or `swapped`) and the range asked for.
+    pub posts: String,
+    pub range: String,
+    /// The victim's class.
+    pub victim_class: String,
     pub dist: f32,
     pub victim_first_move: Option<f32>,
     pub victim_hidden: Option<f32>,
@@ -98,15 +110,95 @@ fn ray_distance(origin: Vec3, dir: Vec3, p: Vec3) -> f32 {
     if along < 0.0 { f32::INFINITY } else { (origin + dir * along).distance(p) }
 }
 
-/// One probe on `lab` (`None` when no spot 20 to 40 m away sees the victim).
-pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> anyhow::Result<Option<ProbeTrial>> {
+/// How far from the victim the shooter appears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProbeRange {
+    /// A spot between these distances, metres, nearest their middle first
+    /// (20 to 40 m, as before eras; 60 to 80 m for gate C14).
+    Band(f32, f32),
+    /// A spot about this far away with a clear line to every living member
+    /// of the squad: no cover between the shooter and the squad (gate C15).
+    Open(f32),
+}
+
+impl Default for ProbeRange {
+    fn default() -> Self {
+        ProbeRange::Band(20.0, 40.0)
+    }
+}
+
+impl ProbeRange {
+    /// Distances to try, nearest the middle first: the middle, then 3 m
+    /// steps either side (30, 27, 33, 24, 36, 21, 39 m for 20 to 40 m).
+    fn tries(self) -> Vec<f32> {
+        let (mid, half) = match self {
+            ProbeRange::Band(lo, hi) => (0.5 * (lo + hi), 0.5 * (hi - lo).abs()),
+            ProbeRange::Open(d) => (d, 3.0),
+        };
+        let mut out = vec![mid];
+        let mut k = 1.0;
+        while 3.0 * k < half {
+            out.push(mid - 3.0 * k);
+            out.push(mid + 3.0 * k);
+            k += 1.0;
+        }
+        out
+    }
+
+    /// The label in the summary (`20-40 m`, `open 30 m`).
+    pub fn label(self) -> String {
+        match self {
+            ProbeRange::Band(lo, hi) => format!("{lo:.0}-{hi:.0} m"),
+            ProbeRange::Open(d) => format!("open {d:.0} m"),
+        }
+    }
+}
+
+impl std::str::FromStr for ProbeRange {
+    type Err = String;
+    /// `20..40`: a band, metres.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (a, b) = s.split_once("..").ok_or_else(|| format!("expected LO..HI metres, got {s:?}"))?;
+        let num = |x: &str| x.trim().parse::<f32>().map_err(|e| format!("{s:?}: {e}"));
+        let (a, b) = (num(a)?, num(b)?);
+        if !(a > 0.0 && b > a) {
+            return Err(format!("empty range {s:?}"));
+        }
+        Ok(ProbeRange::Band(a, b))
+    }
+}
+
+/// The size of the squad the probe fires at: a squad of the side facing
+/// the era's player side (5 in the Clone Wars: 4 B1 and a B2), else 4.
+pub fn squad_size(lab: &Lab) -> u16 {
+    lab.setup(&MatchOverrides::default(), true)
+        .ok()
+        .and_then(|s| Some(s.team(s.human?.other()).squad_size))
+        .unwrap_or(4)
+}
+
+/// One probe on `lab` (`None` when no spot in `range` sees the victim),
+/// from the post set `swap_posts` names.
+pub fn run_probe(
+    lab: &Lab,
+    difficulty: Difficulty,
+    seed: u64,
+    side: Side,
+    range: ProbeRange,
+    swap_posts: bool,
+) -> anyhow::Result<Option<ProbeTrial>> {
+    // By team number: the human's team fields the shooter alone, the other
+    // one squad (GCW: "1=1,2=4", as "imp=1,all=4" before eras).
+    let human = lab.setup(&MatchOverrides::default(), true)?.human.unwrap_or(TeamId::ONE);
+    let units = format!("{}=1,{}={}", human.0, human.other().0, squad_size(lab));
     let o = MatchOverrides {
-        units: "imp=1,all=4".parse().map_err(|e| anyhow::anyhow!("{e}"))?,
+        units: units.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
         difficulty: TeamOverride { both: Some(difficulty), ..Default::default() },
         seed: Some(seed),
+        swap_posts,
         ..Default::default()
     };
-    let setup = MatchSetup::from_scene(&lab.scene, &o, true)?;
+    let setup = lab.setup(&o, true)?;
     let tuning = Default::default();
     let classes = lab.classes(&setup, &tuning, HitboxMode::Rig);
     let config = MatchConfig::default();
@@ -131,7 +223,13 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
     let t = m.soldier(victim).expect("victim").clone();
     let fwd = flat(t.view_dir()).normalize_or(Vec3::NEG_Z);
     let mut spot = None;
-    'search: for dd in [30.0f32, 27.0, 33.0, 24.0, 36.0, 21.0, 39.0] {
+    // In the open: a clear line to every living squad member's chest.
+    let squad_chests: Vec<Vec3> = alive.iter().filter_map(|&b| m.soldier(b)).map(|s| s.chest()).collect();
+    let open = |q: Vec3| match range {
+        ProbeRange::Open(_) => squad_chests.iter().all(|&c| lab.world.clear_line(q + Vec3::Y * 1.6, c)),
+        ProbeRange::Band(..) => true,
+    };
+    'search: for dd in range.tries() {
         for k in 0..=12 {
             for sgn in [1.0f32, -1.0] {
                 let b = side.bearing() + sgn * k as f32 * 5.0;
@@ -139,6 +237,7 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
                 if let Some(q) = lab.nav.nearest_walkable(p, 3.0)
                     && lab.world.clear_line(q + Vec3::Y * 1.6, t.chest())
                     && (q.distance(t.mover.feet) - dd).abs() < 4.0
+                    && open(q)
                 {
                     spot = Some(q);
                     break 'search;
@@ -158,6 +257,9 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
     let mut trial = ProbeTrial {
         seed,
         side: format!("{side:?}").to_ascii_lowercase(),
+        posts: crate::Posts::label(swap_posts).to_owned(),
+        range: range.label(),
+        victim_class: m.classes()[t.class].class.clone(),
         dist: t.mover.feet.distance(spot),
         allies: others.len() as u32,
         ..Default::default()
@@ -285,7 +387,117 @@ pub fn run_probe(lab: &Lab, difficulty: Difficulty, seed: u64, side: Side) -> an
     Ok(Some(trial))
 }
 
-/// Markdown table of probes, per side and overall.
+/// The probe shooter taps every this many seconds.
+pub const TAP_SECONDS: f32 = 0.45;
+/// The match probe's farthest target, metres.
+pub const MATCH_RANGE: f32 = 60.0;
+/// The match probe's turn while walking, degrees per tick.
+const WALK_TURN: f32 = 8.0;
+
+/// The probe shooter in a whole match (`battle-lab run --probe`, gate C2):
+/// it drives the human's slot with the probe's script. In sight of an
+/// enemy within [`MATCH_RANGE`] (ground truth, with a clear line to the
+/// chest) it stands, snaps its view to the chest and taps every
+/// [`TAP_SECONDS`]; otherwise it runs to the nearest post its team does
+/// not hold. Unlike the probe it can die; it then asks to respawn at the
+/// post of its team nearest that goal. It uses only the match's state, so
+/// a seed still plays the same match.
+#[derive(Debug, Clone)]
+pub struct MatchProbe {
+    shooter: SoldierId,
+    tap: u64,
+    last_tap: Option<u64>,
+    aim_at: Option<SoldierId>,
+}
+
+impl MatchProbe {
+    pub fn new(m: &Match, shooter: SoldierId) -> MatchProbe {
+        MatchProbe { shooter, tap: (TAP_SECONDS / m.dt()).round().max(1.0) as u64, last_tap: None, aim_at: None }
+    }
+
+    /// Sets the shooter's view and input for the next step.
+    pub fn drive(&mut self, m: &mut Match) {
+        let Some(me) = m.soldier(self.shooter).cloned() else { return };
+        let goal = goal_post(m, me.team, me.mover.feet);
+        if !me.is_alive() {
+            self.aim_at = None;
+            let c = m.conquest();
+            let pick = c.owned_by(me.team).filter(|&p| c.can_spawn(me.team, p)).min_by(|&a, &b| {
+                let d = |p: PostId| goal.map_or(0.0, |g| post_centre(m, p.index()).distance(g));
+                d(a).total_cmp(&d(b))
+            });
+            if let Some(p) = pick {
+                let _ = m.request_spawn(self.shooter, p);
+            }
+            m.set_input(self.shooter, SoldierInput::default());
+            return;
+        }
+        let eye = me.eye();
+        {
+            let world = m.world();
+            let seen = |s: &battle_sim::Soldier| {
+                s.is_alive()
+                    && s.team != me.team
+                    && s.chest().distance(eye) <= MATCH_RANGE
+                    && world.clear_line(eye, s.chest())
+            };
+            if !self.aim_at.and_then(|id| m.soldier(id)).is_some_and(seen) {
+                self.aim_at = m
+                    .soldiers()
+                    .iter()
+                    .filter(|s| seen(s))
+                    .min_by(|a, b| a.chest().distance(eye).total_cmp(&b.chest().distance(eye)))
+                    .map(|s| s.id);
+            }
+        }
+        let target = self.aim_at.and_then(|id| m.soldier(id)).map(|s| s.chest());
+        let tick = m.tick();
+        let input = match target {
+            Some(c) => {
+                m.look(self.shooter, look_toward(me.aim.view_yaw(), me.aim.view_pitch(), c - eye, 90.0));
+                let fire = self.last_tap.is_none_or(|t| tick >= t + self.tap);
+                if fire {
+                    self.last_tap = Some(tick);
+                }
+                SoldierInput { fire, ..Default::default() }
+            }
+            None => match goal {
+                Some(g) if flat(g - me.mover.feet).length() > 1.5 => {
+                    let dir = flat(g - me.mover.feet);
+                    m.look(self.shooter, look_toward(me.aim.view_yaw(), me.aim.view_pitch(), dir, WALK_TURN));
+                    let stopped = me.mover.speed() < 0.5 && tick > me.spawned_at + 60;
+                    SoldierInput {
+                        wish: glam::Vec2::Y,
+                        jump_pressed: stopped && tick.is_multiple_of(60),
+                        ..Default::default()
+                    }
+                }
+                _ => SoldierInput::default(),
+            },
+        };
+        m.set_input(self.shooter, input);
+    }
+}
+
+/// A post's capture centre (its own position when it has no capture volume).
+fn post_centre(m: &Match, i: usize) -> Vec3 {
+    let cp = &m.scene().command_posts[i];
+    cp.capture.as_ref().map_or(Vec3::from(cp.pose.translation), |v| Vec3::from(v.pose.translation))
+}
+
+/// The capture centre of the post nearest `from` that `team` does not hold.
+fn goal_post(m: &Match, team: TeamId, from: Vec3) -> Option<Vec3> {
+    let c = m.conquest();
+    (0..m.scene().command_posts.len())
+        .filter(|&i| c.posts[i].owner != Some(team))
+        .map(|i| post_centre(m, i))
+        .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from)))
+}
+
+/// The summary's bucket of every trial.
+pub const EVERY: &str = "every";
+
+/// Markdown table of probes, per side and overall ([`EVERY`]).
 pub fn probe_summary(title: &str, trials: &[ProbeTrial]) -> String {
     use crate::metrics::median;
     let mut out = format!("### {title}\n\n");
@@ -296,9 +508,10 @@ pub fn probe_summary(title: &str, trials: &[ProbeTrial]) -> String {
     );
     let fmt = |v: Option<f32>| v.map_or("-".into(), |x| format!("{x:.2} s"));
     let mut sides: Vec<String> = Side::ALL.iter().map(|s| format!("{s:?}").to_ascii_lowercase()).collect();
-    sides.push("all".into());
+    // "all" is the Rebels' side key: the bucket of every trial is "every".
+    sides.push(EVERY.into());
     for side in sides {
-        let ts: Vec<&ProbeTrial> = trials.iter().filter(|t| side == "all" || t.side == side).collect();
+        let ts: Vec<&ProbeTrial> = trials.iter().filter(|t| side == EVERY || t.side == side).collect();
         if ts.is_empty() {
             continue;
         }

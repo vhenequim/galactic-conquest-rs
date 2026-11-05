@@ -124,14 +124,42 @@ pub fn summarize(reports: &[MatchReport]) -> BTreeMap<String, f32> {
         reports.iter().map(|r| r.metrics.max_path_failures_one).max().unwrap_or(0) as f32,
     );
     out.insert("snaps_per_match".into(), per_match(&|r| r.metrics.snaps as f32));
+    // Per class (the Clone Wars' clone, B1 and B2) when a team fields more
+    // than one class: kills and deaths per match, headshot share, and the
+    // first hit to death of its deaths (gate C4). The GCW's one class a
+    // team is already covered by the team numbers.
+    let mixed = reports.iter().any(|r| r.metrics.classes.len() > 2);
+    if mixed {
+        let mut names: Vec<&String> = reports.iter().flat_map(|r| r.metrics.classes.keys()).collect();
+        names.sort();
+        names.dedup();
+        for name in names {
+            let label = crate::report::class_label(name).to_ascii_lowercase();
+            let of = |r: &MatchReport| r.metrics.classes.get(name).cloned().unwrap_or_default();
+            out.insert(format!("kills_{label}_per_match"), per_match(&|r| of(r).kills as f32));
+            out.insert(format!("deaths_{label}_per_match"), per_match(&|r| of(r).deaths as f32));
+            let (hits, heads) = reports.iter().fold((0u32, 0u32), |a, r| (a.0 + of(r).hits, a.1 + of(r).headshots));
+            if hits > 0 {
+                out.insert(format!("headshot_share_{label}"), heads as f32 / hits as f32);
+            }
+            let ttd: Vec<f32> = reports.iter().flat_map(|r| of(r).first_hit_to_death).collect();
+            if let Some(m) = median(&ttd) {
+                out.insert(format!("first_hit_to_death_{label}_median"), m);
+            }
+        }
+        if let Some(v) = crate::report::alive_ratio(reports) {
+            out.insert("alive_ratio".into(), v);
+        }
+    }
     out
 }
 
-/// The band blessed around a value: rates and shares within 0.1 (or
-/// 30%), counts and seconds within 30% (at least 2).
+/// The band blessed around a value: rates, shares and ratios within 0.1
+/// (or 30%), counts and seconds within 30% (at least 2).
 fn band_for(name: &str, value: f32) -> Band {
     let share = name.starts_with("accuracy") || name.contains("share") || name.starts_with("wins");
-    let spread = if share { (value.abs() * 0.3).max(0.1) } else { (value.abs() * 0.3).max(2.0) };
+    let ratio = name.ends_with("_ratio");
+    let spread = if share || ratio { (value.abs() * 0.3).max(0.1) } else { (value.abs() * 0.3).max(2.0) };
     let (mut lo, mut hi) = (value - spread, value + spread);
     if name == "matches" {
         (lo, hi) = (value, value);

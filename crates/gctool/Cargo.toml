@@ -18,3 +18,4 @@ soldier = { path = "../soldier" }
 serde_json.workspace = true
 serde.workspace = true
 battle-scene = { path = "../battle-scene" }
+battle-sim = { path = "../battle-sim" }

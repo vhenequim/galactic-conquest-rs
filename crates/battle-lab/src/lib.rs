@@ -30,10 +30,10 @@ use battle_sim::agents::{AgentNote, Agents, NoAgents};
 use battle_sim::classes::{ClassRig, ClassSpec};
 use battle_sim::events::EndReason;
 use battle_sim::scripted::{Rush, Walkers};
-use battle_sim::setup::HitboxMode;
+use battle_sim::setup::{HitboxFit, HitboxMode, SetupError};
 use battle_sim::tuning::SimTuning;
 use battle_sim::view::MatchView;
-use battle_sim::{Match, MatchConfig, MatchOverrides, MatchSetup, PostId, SceneWorld, SoldierId, SoldierInput};
+use battle_sim::{Era, Match, MatchConfig, MatchOverrides, MatchSetup, PostId, SceneWorld, SoldierId, SoldierInput};
 use serde::{Deserialize, Serialize};
 
 use crate::metrics::Metrics;
@@ -45,6 +45,9 @@ pub struct Lab {
     pub nav: Arc<NavMesh>,
     /// The install's `_lvl_pc` folder (`None` for the test arena).
     pub lvl_dir: Option<PathBuf>,
+    /// The era the matches play ([`MatchSetup::from_era`]); `None`: the
+    /// era-less path ([`MatchSetup::from_scene`], the GCW test arena).
+    pub era: Option<Era>,
     /// Class rigs by lowercase class name (empty for the test arena, or
     /// when a class did not load).
     pub rigs: BTreeMap<String, Arc<ClassRig>>,
@@ -53,15 +56,29 @@ pub struct Lab {
 }
 
 impl Lab {
-    /// The synthetic test arena (no game files).
+    /// The synthetic test arena (no game files), with no era: the GCW
+    /// arena exactly as before eras.
     pub fn arena() -> Lab {
         Lab::from_scene(battle_scene::test_arena(), None)
     }
 
+    /// The Clone Wars test arena (`test_arena_cw`: clones against droids,
+    /// no game files) in the Clone Wars era, with mannequin hitboxes (no
+    /// rigs).
+    pub fn arena_cw() -> Lab {
+        let mut lab = Lab::from_scene(battle_scene::test_arena_cw(), None);
+        lab.era = Some(Era::clone_wars()).filter(|e| e.fits(&lab.scene));
+        lab
+    }
+
     /// A mission from the install (`SWBF2_DIR` or the default Steam folder
-    /// when `lvl_dir` is `None`), without render data, with both teams'
-    /// rifleman rigs.
-    pub fn mission(mission: &str, lvl_dir: Option<PathBuf>) -> anyhow::Result<Lab> {
+    /// when `lvl_dir` is `None`), without render data, in `era` when its
+    /// sides are the mission's (else with no era: the GCW path). The scene
+    /// is loaded with the era's extra classes (the B1) only when it has
+    /// any, else exactly as before eras; then every class of the setup and
+    /// of the era's rosters gets its rig (hitboxes fitted to each model
+    /// when the era says so, else equal, as before eras).
+    pub fn mission(mission: &str, lvl_dir: Option<PathBuf>, era: Option<Era>) -> anyhow::Result<Lab> {
         let dir = match lvl_dir {
             Some(d) => d,
             None => {
@@ -70,9 +87,23 @@ impl Lab {
             }
         };
         let options = LoadOptions { render: false, textures: false };
-        let scene =
-            battle_scene::load_battle_with(&dir, mission, &options).with_context(|| format!("loading {mission}"))?;
+        let extra: Vec<&str> = era.as_ref().map(|e| e.extra_classes()).unwrap_or_default();
+        let scene = if extra.is_empty() {
+            battle_scene::load_battle_with(&dir, mission, &options)
+        } else {
+            battle_scene::load_battle_with_classes(&dir, mission, &options, &extra)
+        }
+        .with_context(|| format!("loading {mission}"))?;
         let mut lab = Lab::from_scene(scene, Some(dir.clone()));
+        match era {
+            Some(e) if e.fits(&lab.scene) => lab.era = Some(e),
+            Some(e) => lab.warnings.push(format!(
+                "era {} does not fit {mission} (sides {:?}): played with no era",
+                e.name,
+                e.sides.keys().collect::<Vec<_>>()
+            )),
+            None => {}
+        }
         lab.load_rigs(&dir);
         Ok(lab)
     }
@@ -86,37 +117,149 @@ impl Lab {
             world: Arc::new(world),
             nav: Arc::new(nav),
             lvl_dir,
+            era: None,
             rigs: BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
 
-    /// Loads the third-person rig and hitbox rig of both teams' classes.
+    /// The setup of a match on this lab: from the era when it has one
+    /// ([`MatchSetup::from_era`]), else from the scene as before eras.
+    pub fn setup(&self, overrides: &MatchOverrides, human: bool) -> Result<MatchSetup, SetupError> {
+        match &self.era {
+            Some(e) => MatchSetup::from_era(&self.scene, e, overrides, human),
+            None => MatchSetup::from_scene(&self.scene, overrides, human),
+        }
+    }
+
+    /// True when the era fits hitboxes to each class's own model.
+    pub fn model_hitboxes(&self) -> bool {
+        self.era.as_ref().is_some_and(|e| e.hitboxes == HitboxFit::Model)
+    }
+
+    /// Loads the third-person rig and hitbox rig of every class a match
+    /// plays and, with an era, of every class of its rosters. With no era
+    /// or the GCW era: the two teams' riflemen with equal hitboxes, as
+    /// before eras.
     fn load_rigs(&mut self, lvl_dir: &Path) {
-        let Ok(setup) = MatchSetup::from_scene(&self.scene, &MatchOverrides::default(), false) else { return };
-        for t in &setup.teams {
-            if self.rigs.contains_key(&t.class) {
+        let Ok(setup) = self.setup(&MatchOverrides::default(), false) else { return };
+        let mut classes = setup.class_names();
+        if let Some(era) = &self.era {
+            classes.extend(era.sides.values().flat_map(|s| s.roster.iter().map(|r| r.0.to_ascii_lowercase())));
+        }
+        let model = self.model_hitboxes();
+        let settings = soldier::LoadSettings { hitboxes: soldier::HitboxRule::Model };
+        for class in classes {
+            if self.rigs.contains_key(&class) {
                 continue;
             }
-            match soldier::load_soldier(lvl_dir, &t.class) {
+            let asset = if model {
+                soldier::load_soldier_with(lvl_dir, &class, &settings)
+            } else {
+                soldier::load_soldier(lvl_dir, &class)
+            };
+            match asset {
                 Ok(a) => {
-                    self.rigs.insert(t.class.clone(), Arc::new(ClassRig { rig: a.rig, hitboxes: a.hitboxes }));
+                    self.rigs.insert(class, Arc::new(ClassRig { rig: a.rig, hitboxes: a.hitboxes }));
                 }
-                Err(e) => self.warnings.push(format!("rig of {}: {e}", t.class)),
+                Err(e) => self.warnings.push(format!("rig of {class}: {e}")),
             }
         }
     }
 
-    /// The classes of a setup, with their rigs when hitboxes follow rigs.
+    /// The classes of a setup ([`MatchSetup::class_names`]: team 1's, then
+    /// team 2's), with their rigs when hitboxes follow rigs.
     pub fn classes(&self, setup: &MatchSetup, tuning: &SimTuning, mode: HitboxMode) -> Vec<ClassSpec> {
-        setup
-            .teams
-            .iter()
-            .map(|t| {
-                let rig = (mode == HitboxMode::Rig).then(|| self.rigs.get(&t.class).cloned()).flatten();
-                ClassSpec::new(&t.class, tuning, self.scene.unit(&t.class), rig)
-            })
-            .collect()
+        setup.class_names().iter().map(|class| self.class_spec(class, tuning, mode)).collect()
+    }
+
+    /// One class's spec: the scene's unit numbers, the tuning's class
+    /// block and, when hitboxes follow rigs, its rig.
+    pub fn class_spec(&self, class: &str, tuning: &SimTuning, mode: HitboxMode) -> ClassSpec {
+        let class = class.to_ascii_lowercase();
+        let rig = (mode == HitboxMode::Rig).then(|| self.rigs.get(&class).cloned()).flatten();
+        ClassSpec::new(&class, tuning, self.scene.unit(&class), rig)
+    }
+}
+
+/// Which post sets a run plays: each faction from its own starting posts
+/// (`normal`), from the other's (`swapped`, [`MatchOverrides::swap_posts`]),
+/// or both (every seed twice).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Posts {
+    #[default]
+    Normal,
+    Swapped,
+    Both,
+}
+
+impl Posts {
+    /// The `swap_posts` values to run, in order.
+    pub fn swaps(self) -> &'static [bool] {
+        match self {
+            Posts::Normal => &[false],
+            Posts::Swapped => &[true],
+            Posts::Both => &[false, true],
+        }
+    }
+
+    /// A report's label for one post set.
+    pub fn label(swap: bool) -> &'static str {
+        if swap { "swapped" } else { "normal" }
+    }
+}
+
+/// How a command line picks its era (`--era`, `--mission`, `--arena`),
+/// as `battle` does (`crates/battle/src/era.rs`): `--era` names one;
+/// `--mission` without `--era` takes the era made for that mission
+/// (`tat2c_con` the Clone Wars, `tat2g_con` the GCW), else the era whose
+/// sides it has (decided after loading), else none; with neither, the
+/// default era (`cw`) and its mission. `--arena` without `--era` is the
+/// GCW test arena with no era; `--arena --era cw` the Clone Wars arena.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EraChoice {
+    /// The mission to load (`None`: the test arena).
+    pub mission: Option<String>,
+    /// The era to load it in (`None`: decided by the scene's sides, or none).
+    pub era: Option<Era>,
+}
+
+/// The era a command line plays when it names none.
+pub const DEFAULT_ERA: &str = "cw";
+
+impl EraChoice {
+    pub fn new(era: Option<&str>, mission: Option<&str>, arena: bool) -> anyhow::Result<EraChoice> {
+        let named =
+            era.map(|k| Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw or gcw)"))).transpose()?;
+        Ok(match (named, mission, arena) {
+            (Some(e), _, true) => {
+                EraChoice { mission: None, era: Some(e).filter(|e| e.fits(&battle_scene::test_arena_cw())) }
+            }
+            (None, _, true) => EraChoice { mission: None, era: None },
+            (Some(e), Some(m), false) => EraChoice { mission: Some(m.to_owned()), era: Some(e) },
+            (None, Some(m), false) => EraChoice { mission: Some(m.to_owned()), era: Era::for_mission(m) },
+            (Some(e), None, false) => EraChoice { mission: Some(e.mission.clone()), era: Some(e) },
+            (None, None, false) => {
+                let e = Era::named(DEFAULT_ERA).expect("the default era is built in");
+                EraChoice { mission: Some(e.mission.clone()), era: Some(e) }
+            }
+        })
+    }
+
+    /// Loads the lab: the arena (the Clone Wars one with that era), or the
+    /// mission in its era; a mission no era is made for takes the first
+    /// built-in era whose sides it has.
+    pub fn load(&self, lvl_dir: Option<PathBuf>) -> anyhow::Result<Lab> {
+        let Some(mission) = &self.mission else {
+            return Ok(if self.era.is_some() { Lab::arena_cw() } else { Lab::arena() });
+        };
+        let lab = Lab::mission(mission, lvl_dir.clone(), self.era.clone())?;
+        if self.era.is_none()
+            && let Some(e) = [Era::clone_wars(), Era::galactic_civil_war()].into_iter().find(|e| e.fits(&lab.scene))
+        {
+            return Lab::mission(mission, lvl_dir, Some(e));
+        }
+        Ok(lab)
     }
 }
 
@@ -143,15 +286,25 @@ pub struct RunConfig {
     pub config: MatchConfig,
     pub tuning: SimTuning,
     pub agents: AgentKind,
+    /// The probe shooter ([`probe::MatchProbe`]) plays the human's slot on
+    /// the era's player side (soldier 0) for the whole match (gate C2).
+    pub probe: bool,
 }
 
 /// One team's numbers at the end of a match.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TeamReport {
     pub team: u8,
     pub side: String,
     pub difficulty: String,
+    /// Soldiers on the field at once.
+    pub units: u16,
+    pub tickets_start: u32,
+    /// Whole tickets, as shown (half tickets rounded up).
     pub tickets_left: u32,
+    /// Half tickets left (a B1 death costs one; the Clone Wars).
+    pub tickets_left_halves: u32,
     pub kills: u32,
     pub deaths: u32,
     pub shots: u32,
@@ -163,7 +316,17 @@ pub struct TeamReport {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MatchReport {
     pub mission: String,
+    /// The era's name ("Clone Wars"); empty with no era.
+    #[serde(default)]
+    pub era: String,
     pub seed: u64,
+    /// The post set: `normal`, or `swapped` (each faction from the other's
+    /// starting posts).
+    #[serde(default = "normal_posts")]
+    pub posts: String,
+    /// The probe shooter played the human's slot.
+    #[serde(default)]
+    pub probe: bool,
     /// `team 1`, `team 2` or `draw`; `none` when stopped at the time cap.
     pub winner: String,
     /// `tickets`, `posts`, `time limit` or `time cap`.
@@ -209,11 +372,39 @@ impl Agents for Timed<'_> {
     }
 }
 
-/// Plays one match on `lab` to its outcome or the time cap.
+fn normal_posts() -> String {
+    Posts::label(false).to_owned()
+}
+
+impl MatchReport {
+    /// The post set (`normal` when the report has none).
+    pub fn post_set(&self) -> &str {
+        if self.posts.is_empty() { "normal" } else { &self.posts }
+    }
+}
+
+/// Plays every seed in each post set `posts` asks for (both: every seed
+/// twice, normal first), in parallel on the current rayon pool; each
+/// report is labelled with its post set ([`MatchReport::posts`]).
+pub fn run_seeds(lab: &Lab, run: &RunConfig, seeds: &[u64], posts: Posts) -> anyhow::Result<Vec<MatchReport>> {
+    use rayon::prelude::*;
+    let cases: Vec<(bool, u64)> = posts.swaps().iter().flat_map(|&p| seeds.iter().map(move |&s| (p, s))).collect();
+    cases
+        .par_iter()
+        .map(|&(swap, s)| {
+            let run =
+                RunConfig { overrides: MatchOverrides { swap_posts: swap, ..run.overrides.clone() }, ..run.clone() };
+            run_match(lab, &run, s)
+        })
+        .collect()
+}
+
+/// Plays one match on `lab` to its outcome or the time cap, from the
+/// post set `run.overrides.swap_posts` names.
 pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchReport> {
     let start = Instant::now();
     let overrides = MatchOverrides { seed: Some(seed), ..run.overrides.clone() };
-    let setup = MatchSetup::from_scene(&lab.scene, &overrides, false)?;
+    let setup = lab.setup(&overrides, run.probe)?;
     let classes = lab.classes(&setup, &run.tuning, run.config.hitboxes);
     let mut m = Match::new(
         lab.scene.clone(),
@@ -231,9 +422,13 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
         AgentKind::Brains | AgentKind::Idle => Box::new(NoAgents),
     };
     let mut metrics = Metrics::new(&m);
+    let mut probe = if run.probe { m.human().map(|h| probe::MatchProbe::new(&m, h)) } else { None };
     let cap = (run.minutes.max(0.0) * 60.0 / m.dt()).ceil() as u64;
     let behaviour_every = ((BEHAVIOUR_SECONDS / m.dt()).round() as u64).max(1);
     while m.outcome().is_none() && m.tick() < cap {
+        if let Some(p) = probe.as_mut() {
+            p.drive(&mut m);
+        }
         let agents: &mut dyn Agents = match brains.as_mut() {
             Some(b) => b,
             None => scripted.as_mut(),
@@ -273,7 +468,10 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
                 team: t.team.0,
                 side: t.side.clone(),
                 difficulty: t.difficulty.to_string(),
+                units: t.units,
+                tickets_start: u32::from(t.tickets),
                 tickets_left: m.conquest().tickets_of(t.team),
+                tickets_left_halves: m.conquest().halves[t.team.slot()],
                 ..Default::default()
             };
             for s in m.soldiers().iter().filter(|s| s.team == t.team) {
@@ -288,7 +486,10 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
         .collect();
     Ok(MatchReport {
         mission: setup.mission,
+        era: setup.era.clone().unwrap_or_default(),
         seed,
+        posts: Posts::label(setup.swap_posts).to_owned(),
+        probe: probe.is_some(),
         winner,
         reason,
         duration_s: m.time(),
@@ -311,7 +512,7 @@ pub fn run_match(lab: &Lab, run: &RunConfig, seed: u64) -> anyhow::Result<MatchR
 pub fn trace_match(lab: &Lab, run: &RunConfig, seed: u64, every: f32) -> anyhow::Result<Vec<String>> {
     use battle_sim::events::MatchEvent;
     let overrides = MatchOverrides { seed: Some(seed), ..run.overrides.clone() };
-    let setup = MatchSetup::from_scene(&lab.scene, &overrides, false)?;
+    let setup = lab.setup(&overrides, false)?;
     let classes = lab.classes(&setup, &run.tuning, run.config.hitboxes);
     let mut m = Match::new(
         lab.scene.clone(),
@@ -411,14 +612,14 @@ pub fn write_reports(path: &Path, reports: &[MatchReport]) -> anyhow::Result<Vec
         "seed,winner,reason,duration_s,tickets_1,tickets_2,kills_1,kills_2,accuracy_1,accuracy_2,headshots_1,\
          headshots_2,captures,neutralizations,bleed_s_1,bleed_s_2,first_contact_s,first_damage_s,stuck,warps,\
          path_failures,omniscience_shots,omniscience_notes,overlap_s,spawn_deaths,step_ms_mean,step_ms_p99,\
-         ai_ms_mean,speed,state_hash\n",
+         ai_ms_mean,speed,state_hash,posts,halves_1,halves_2\n",
     );
     for r in reports {
         let m = &r.metrics;
         let [a, b] = &m.teams;
         let contact = [a.first_contact_s, b.first_contact_s].into_iter().flatten().reduce(f32::min);
         rows.push_str(&format!(
-            "{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{:.2},{},{:.4},{:.4},{:.4},{:.2},{:016x}\n",
+            "{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{:.2},{},{:.4},{:.4},{:.4},{:.2},{:016x},{},{},{}\n",
             r.seed,
             r.winner,
             r.reason,
@@ -449,6 +650,9 @@ pub fn write_reports(path: &Path, reports: &[MatchReport]) -> anyhow::Result<Vec
             m.ai_ms_mean,
             r.speed,
             r.state_hash,
+            r.post_set(),
+            r.teams.first().map_or(0, |t| t.tickets_left_halves),
+            r.teams.get(1).map_or(0, |t| t.tickets_left_halves),
         ));
     }
     std::fs::write(&csv, rows)?;
@@ -479,6 +683,48 @@ mod tests {
         // a bot fighting from its post may still stand on one of its four
         // spawn points (the simulation's own test checks the free-point rule).
         assert!(a.metrics.spawns >= 15, "soldiers spawn once bots walk off their spawn points: {}", a.metrics.spawns);
+    }
+
+    /// `--posts both` plays every seed twice and labels each report with
+    /// its post set; the Clone Wars arena reports its era, half tickets and
+    /// per-class numbers.
+    #[test]
+    fn both_post_sets_give_two_reports_per_seed() {
+        let lab = Lab::arena_cw();
+        assert_eq!(lab.era.as_ref().map(|e| e.name.as_str()), Some("Clone Wars"));
+        let run = RunConfig { minutes: 0.1, ..Default::default() };
+        let reports = run_seeds(&lab, &run, &[1, 2], Posts::Both).unwrap();
+        let labels: Vec<(u64, &str)> = reports.iter().map(|r| (r.seed, r.post_set())).collect();
+        assert_eq!(labels, [(1, "normal"), (2, "normal"), (1, "swapped"), (2, "swapped")]);
+        assert_ne!(reports[0].state_hash, reports[2].state_hash, "the swapped posts play another match");
+        let r = &reports[0];
+        assert_eq!(r.era, "Clone Wars");
+        assert_eq!((r.teams[0].side.as_str(), r.teams[1].side.as_str()), ("rep", "cis"));
+        for t in &r.teams {
+            assert!(t.tickets_left_halves <= 2 * t.tickets_start && t.tickets_start > 0);
+            assert_eq!(t.tickets_left, t.tickets_left_halves.div_ceil(2), "shown: the halves rounded up");
+        }
+        let classes: Vec<&str> = r.metrics.classes.keys().map(String::as_str).collect();
+        assert_eq!(classes, ["cis_inf_marine", "cis_inf_rifleman", "rep_inf_ep3_rifleman"]);
+        assert_eq!(r.metrics.classes["cis_inf_rifleman"].team, 2);
+        assert!(r.metrics.alive_s[0] > 0.0 && r.metrics.alive_s[1] > 0.0);
+        // The GCW arena keeps no era and one class per team.
+        let gcw = run_seeds(&Lab::arena(), &run, &[1], Posts::Normal).unwrap();
+        assert_eq!((gcw.len(), gcw[0].era.as_str(), gcw[0].post_set()), (1, "", "normal"));
+        assert_eq!(gcw[0].metrics.classes.len(), 2);
+    }
+
+    /// The probe shooter plays the human's slot for a whole match and the
+    /// match still repeats.
+    #[test]
+    fn the_match_probe_plays_the_human_slot() {
+        let lab = Lab::arena_cw();
+        let run = RunConfig { minutes: 0.5, probe: true, ..Default::default() };
+        let a = run_match(&lab, &run, 4).unwrap();
+        let b = run_match(&lab, &run, 4).unwrap();
+        assert!(a.probe);
+        assert_eq!(a.state_hash, b.state_hash);
+        assert!(a.metrics.classes["rep_inf_ep3_rifleman"].shots > 0, "the probe and the clones fire");
     }
 
     #[test]

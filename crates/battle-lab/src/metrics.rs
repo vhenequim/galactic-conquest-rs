@@ -24,9 +24,15 @@
 //! [`crate::react`] measures what bots do in the seconds after they or a
 //! friend near them are shot at.
 //!
+//! Per class ([`ClassMetrics`], the Clone Wars' clone, B1 and B2): kills,
+//! deaths, shots, hits, headshots (overall and per target class, for gate
+//! C6), and per death the seconds from the victim's first damage in that
+//! life to its death (gate C4). Per team, the seconds alive on the field
+//! (soldier-seconds, for the alive-on-field ratio of gate C8).
+//!
 //! Not measured: engagement length, view tracking without contact.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use battle_ai::BotDebug;
 use battle_sim::agents::AgentNote;
@@ -150,6 +156,35 @@ impl TeamMetrics {
     }
 }
 
+/// One class's combat numbers (by the shooter's class for shots, hits
+/// and kills; by the victim's for deaths).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClassMetrics {
+    /// The team the class plays for (its first soldier's).
+    pub team: u8,
+    /// Soldiers of the class in the match.
+    pub soldiers: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    pub shots: u32,
+    /// Hits on enemies, and of them on the head.
+    pub hits: u32,
+    pub headshots: u32,
+    /// Hits and headshots on enemies, by the target's class.
+    pub hits_on: BTreeMap<String, [u32; 2]>,
+    /// Per death of this class: seconds from its first damage in that life
+    /// to its death (0 for a one-bolt kill; deaths with no damage taken,
+    /// such as kill zones, are left out). Gate C4.
+    pub first_hit_to_death: Vec<f32>,
+}
+
+impl ClassMetrics {
+    pub fn headshot_share(&self) -> Option<f32> {
+        (self.hits > 0).then(|| self.headshots as f32 / self.hits as f32)
+    }
+}
+
 /// A stuck event.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct StuckAt {
@@ -270,6 +305,11 @@ pub struct Metrics {
     pub ended: Option<String>,
     /// R1 reaction metrics (the real AI only).
     pub react: crate::react::Reactions,
+    /// Per class, by lowercase class name.
+    pub classes: BTreeMap<String, ClassMetrics>,
+    /// Per team slot: soldier-seconds alive on the field (the mean number
+    /// alive is this over [`Metrics::duration_s`]).
+    pub alive_s: [f32; 2],
     #[serde(skip)]
     state: Tracker,
 }
@@ -298,6 +338,10 @@ struct Tracker {
     /// Per soldier: spawn tick, first hit taken since full health.
     spawned: Vec<u64>,
     first_hit: Vec<Option<f32>>,
+    /// Per soldier: its first damage in this life (reset at spawn only).
+    life_first_hit: Vec<Option<f32>>,
+    /// Per soldier: its class's name.
+    class: Vec<String>,
     /// Eye, chest and head of every soldier (`None` when not alive), every
     /// `SAMPLE_TICKS`, for the last `AUDIT_SECONDS`.
     sight: VecDeque<Vec<Option<Sighting>>>,
@@ -324,12 +368,23 @@ impl Metrics {
             t.team = setup.team.0;
             t.difficulty = setup.difficulty.to_string();
         }
+        let class: Vec<String> = m.soldiers().iter().map(|s| m.classes()[s.class].class.clone()).collect();
+        let mut classes: BTreeMap<String, ClassMetrics> = BTreeMap::new();
+        for s in m.soldiers() {
+            let c = classes
+                .entry(class[s.id.index()].clone())
+                .or_insert_with(|| ClassMetrics { team: s.team.0, ..Default::default() });
+            c.soldiers += 1;
+        }
         Metrics {
             teams,
+            classes,
             spawns_per_post: vec![0; m.scene().command_posts.len()],
             state: Tracker {
                 spawned: vec![0; n],
                 first_hit: vec![None; n],
+                life_first_hit: vec![None; n],
+                class,
                 last_shot: vec![None; n],
                 last_step: vec![None; n],
                 path_fails: vec![0; n],
@@ -355,12 +410,16 @@ impl Metrics {
                     }
                     self.state.spawned[soldier.index()] = tick;
                     self.state.first_hit[soldier.index()] = None;
+                    self.state.life_first_hit[soldier.index()] = None;
                 }
                 MatchEvent::Shot { soldier, bolt, origin, dir } => {
                     self.shots += 1;
                     self.state.bolts.insert(*bolt, *origin);
                     let slot = team_of(*soldier).slot();
                     self.teams[slot].shots += 1;
+                    if let Some(c) = self.class_mut(*soldier) {
+                        c.shots += 1;
+                    }
                     let stopped = m.soldier(*soldier).is_some_and(|s| {
                         let run = m.classes()[s.class].movement.run_speed.max(1e-3);
                         s.mover.speed() < STOPPED_SPEED_FRAC * run
@@ -398,15 +457,35 @@ impl Metrics {
                         t.damage += amount;
                         t.bands[band(from.distance(*point))].hits += 1;
                         t.first_damage_s.get_or_insert(now);
+                        let head = u32::from(*zone == Zone::Head);
+                        let victim = self.state.class.get(target.index()).cloned().unwrap_or_default();
+                        if let Some(c) = self.class_mut(*shooter) {
+                            c.hits += 1;
+                            c.headshots += head;
+                            let on = c.hits_on.entry(victim).or_default();
+                            on[0] += 1;
+                            on[1] += head;
+                        }
                     }
                     self.state.first_hit[target.index()].get_or_insert(now);
+                    self.state.life_first_hit[target.index()].get_or_insert(now);
                 }
                 MatchEvent::Killed { victim, killer, .. } => {
                     self.kills += 1;
                     let vt = team_of(*victim);
                     self.teams[vt.slot()].deaths += 1;
+                    let first = self.state.life_first_hit[victim.index()].take();
+                    if let Some(c) = self.class_mut(*victim) {
+                        c.deaths += 1;
+                        if let Some(f) = first {
+                            c.first_hit_to_death.push(now - f);
+                        }
+                    }
                     match killer {
                         Some(k) if team_of(*k) != vt => {
+                            if let Some(c) = self.class_mut(*k) {
+                                c.kills += 1;
+                            }
                             let t = &mut self.teams[team_of(*k).slot()];
                             t.kills += 1;
                             if let Some(first) = self.state.first_hit[victim.index()] {
@@ -499,6 +578,9 @@ impl Metrics {
                 self.state.first_hit[s.id.index()] = None;
             }
         }
+        for s in m.soldiers().iter().filter(|s| s.is_alive()) {
+            self.alive_s[s.team.slot()] += dt;
+        }
         let c = m.conquest();
         for slot in 0..2 {
             if c.bleeding[slot] {
@@ -515,6 +597,17 @@ impl Metrics {
         }
         self.duration_s = now;
         self.post_flips_per_10min = self.post_timeline.len() as f32 / (now / 600.0).max(1e-3);
+    }
+
+    /// The numbers of a soldier's class.
+    fn class_mut(&mut self, id: SoldierId) -> Option<&mut ClassMetrics> {
+        let name = self.state.class.get(id.index())?;
+        self.classes.get_mut(name)
+    }
+
+    /// Mean soldiers alive on the field per team slot.
+    pub fn mean_alive(&self) -> [f32; 2] {
+        self.alive_s.map(|a| a / self.duration_s.max(1e-3))
     }
 
     /// One sample of every living bot's goal and action (`debug` is
