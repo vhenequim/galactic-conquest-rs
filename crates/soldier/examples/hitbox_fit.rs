@@ -46,16 +46,19 @@ fn header(a: &SoldierAsset) {
         a.warnings
     );
     let mut own = Vec::new();
+    let mut layered = Vec::new();
     let mut human = Vec::new();
     let mut missing = Vec::new();
     for r in &a.roles {
         match &r.source {
             RoleSource::Own(n) => own.push(format!("{}={n}", r.role)),
+            RoleSource::Layered { own, .. } => layered.push(format!("{}={own}", r.role)),
             RoleSource::Human(n) => human.push(format!("{}={n}", r.role)),
             RoleSource::Missing => missing.push(r.role),
         }
     }
     println!("roles, own clips ({}): {}", own.len(), own.join(", "));
+    println!("roles, own upper body over the human clip ({}): {}", layered.len(), layered.join(", "));
     println!("roles, human fallback ({}): {}", human.len(), human.join(", "));
     println!("roles missing: {missing:?}");
     if let Some(fp) = &a.first_person {
@@ -74,19 +77,20 @@ fn header(a: &SoldierAsset) {
 fn report(a: &SoldierAsset) {
     if let Some(f) = &a.hitbox_fit {
         println!(
-            "fit: scales torso {:.3} limb {:.3} head {:.3}; means front {:.3} side {:.3} head {:.3} cover {:.0}% over {:?}; skipped {:?}; lateral {:?}; capped {:?}; head from trunk {}",
-            f.torso_scale,
-            f.limb_scale,
-            f.head_scale,
+            "fit: scales {:?}; means front {:.3} side {:.3} torso {:.3} limb {:.3} head {:.3} cover {:.0}% over {:?}; skipped {:?}; lateral {:?}; capped {:?}; head from trunk {}; split head {}",
+            f.scales.iter().map(|(n, s)| format!("{n} {s:.2}")).collect::<Vec<_>>(),
             f.front_ratio,
             f.side_ratio,
+            f.torso_ratio,
+            f.limb_ratio,
             f.head_ratio,
             f.head_cover * 100.0,
             f.poses,
             f.skipped,
             f.lateral,
             f.capped,
-            f.head_from_trunk
+            f.head_from_trunk,
+            f.split_head
         );
     }
     for c in &a.hitboxes.capsules {
@@ -105,39 +109,44 @@ fn report(a: &SoldierAsset) {
         );
     }
     println!(
-        "  {:<7} {:<5} {:>6} {:>6} {:>5} {:>6} {:>6} | {:>6} {:>6} {:>6} {:>6} {:>5} | {:>6} {:>6}",
+        "  {:<7} {:<5} {:>6} {:>5} {:>5} | {:>5} {:>5} {:>5} | {:>5} {:>5} {:>5} | {:>5} {:>5} {:>5} {:>5} {:>6}",
         "pose",
         "view",
         "mesh",
-        "boxes",
         "ratio",
         "holes",
-        "phant",
-        "head",
         "torso",
         "limb",
+        "head",
+        "hT%",
+        "hL%",
+        "L>T%",
         "visH",
-        "hrat",
-        "onhead",
+        "onH%",
+        "Hbody",
+        "Hair",
         "hcerr"
     );
     for m in measure_soldier(&a.rig, &a.model, &a.hitboxes, CELL) {
         for (v, x) in &m.views {
+            let r = |a: f32, b: f32| if b > 0.0 { a / b } else { f32::NAN };
             println!(
-                "  {:<7} {:<5} {:6.4} {:6.4} {:5.2} {:6.4} {:6.4} | {:6.4} {:6.4} {:6.4} {:6.4} {:5.2} | {:5.0}% {:>6}",
+                "  {:<7} {:<5} {:6.4} {:5.2} {:5.1} | {:5.2} {:5.2} {:5.2} | {:5.1} {:5.1} {:5.1} | {:5.3} {:5.0} {:5.3} {:5.3} {:>6}",
                 m.pose,
                 v.name(),
                 x.mesh,
-                x.hitboxes(),
                 x.ratio(),
-                x.holes,
-                x.phantom,
-                x.head,
-                x.torso,
-                x.limb,
-                x.visible_head,
+                100.0 * x.hole_share(),
+                r(x.torso, x.visible_torso),
+                r(x.limb, x.visible_limb),
                 x.head_ratio(),
+                100.0 * x.torso_hole_share(),
+                100.0 * x.limb_hole_share(),
+                100.0 * x.limb_as_torso_share(),
+                x.visible_head,
                 x.head_rays_on_head * 100.0,
+                x.head_on_body,
+                x.head_on_air,
                 m.head_centre_error.map_or("-".to_owned(), |e| format!("{e:.3}"))
             );
         }

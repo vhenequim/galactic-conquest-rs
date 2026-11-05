@@ -340,8 +340,14 @@ pub const THIRD_PERSON_RIFLE: [(&str, &str); 35] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleSource {
     /// The class's own clip (`bdroid_rifle_stand_shoot`; a human rig's
-    /// human clips are its own).
+    /// human clips are its own). It animates every joint the human clip
+    /// does.
     Own(String),
+    /// The class's own clip for the joints it animates, and the human clip
+    /// for the rest (most droid idles and runs move only the upper body:
+    /// the legs, the hips and the timing come from the human clip, as the
+    /// game layers a partial bank; see [`layer_clip`]).
+    Layered { own: String, human: String },
     /// The human clip, played on the class's skeleton (rotations, plus
     /// root translations on a droid: see [`Translations`]).
     Human(String),
@@ -396,11 +402,191 @@ pub fn resolve_layered(
         .collect()
 }
 
+/// Whether a joint is part of a leg (thigh, calf, foot, toe).
+fn is_leg(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["thigh", "calf", "foot", "toe"].iter().any(|k| n.contains(k))
+}
+
+/// The least horizontal travel over a clip (first key to last) that counts
+/// as root motion, metres.
+const TRAVEL_MIN: f32 = 0.05;
+
+/// A track resampled to `frames` keys by normalized time (a constant
+/// track stays one key).
+fn resample(t: &JointTrack, from_frames: u32, frames: u32) -> JointTrack {
+    if from_frames == frames || (t.rotations.len() <= 1 && t.translations.len() <= 1) {
+        return t.clone();
+    }
+    let at = |i: u32| {
+        let x = if frames > 1 { i as f32 / (frames - 1) as f32 * from_frames.saturating_sub(1) as f32 } else { 0.0 };
+        let i0 = x.floor() as usize;
+        (i0, i0 + 1, x - i0 as f32)
+    };
+    let rot = |list: &[Quat]| -> Vec<Quat> {
+        if list.len() <= 1 {
+            return list.to_vec();
+        }
+        (0..frames).map(at).map(|(a, b, f)| qnlerp(key(list, a), key(list, b), f)).collect()
+    };
+    let pos = |list: &[Vec3]| -> Vec<Vec3> {
+        if list.len() <= 1 {
+            return list.to_vec();
+        }
+        (0..frames).map(at).map(|(a, b, f)| lerp3(key(list, a), key(list, b), f)).collect()
+    };
+    JointTrack { joint: t.joint, rotations: rot(&t.rotations), translations: pos(&t.translations) }
+}
+
+/// A class's own clip for a role, made whole from the human clip of the
+/// same role, joint by joint, the way the game layers a partial bank over
+/// the human one (`docs/design/clone-wars.md` 8.3). Returns the clip and
+/// whether the human clip filled anything in.
+///
+/// - **Partial** own clips (most droid idles, walks and runs animate only
+///   the upper body: 17 tracks against the human's 25) take the human
+///   clip's timing (frame count, cycle, root motion, stride), its tracks
+///   for every joint the own clip lacks, and, when the own clip has no
+///   legs, the human clip's `DummyRoot` and `bone_root` too: an own clip's
+///   lowered hips over straight bind legs would sink the droid 15 cm. The
+///   own tracks are resampled to the human clip's length.
+/// - **Whole** own clips keep their tracks. For locomotion (`cycle_role`:
+///   the human clip is a cycle) they become a cycle (the droid banks leave
+///   the flag unset), root travel the bank put in `bone_root` (the B2's
+///   walks) is measured into the root velocity and removed, with the hips
+///   centred on the origin, and a clip with no travel at all takes the
+///   human clip's speed so the feet keep step with the ground.
+pub fn layer_clip(own: &Clip, human: &Clip, skeleton: &Skeleton) -> (Clip, bool) {
+    let has = |c: &Clip, j: usize| c.tracks.iter().any(|t| t.joint == j);
+    let partial = human.tracks.iter().any(|t| !has(own, t.joint));
+    let is_root = |j: usize| [skeleton.find("DummyRoot"), skeleton.find("bone_root")].contains(&Some(j));
+    if partial {
+        let legless = human.tracks.iter().any(|t| is_leg(&skeleton.joints[t.joint].name) && !has(own, t.joint));
+        let mut tracks: Vec<JointTrack> = Vec::with_capacity(human.tracks.len().max(own.tracks.len()));
+        for t in &human.tracks {
+            let mine = own.tracks.iter().find(|o| o.joint == t.joint).filter(|_| !(legless && is_root(t.joint)));
+            tracks.push(match mine {
+                Some(o) => resample(o, own.frame_count, human.frame_count),
+                None => t.clone(),
+            });
+        }
+        for o in own.tracks.iter().filter(|o| !has(human, o.joint)) {
+            tracks.push(resample(o, own.frame_count, human.frame_count));
+        }
+        let mut clip = Clip { name: own.name.clone(), hash: own.hash, tracks, ..human.clone() };
+        locomotion(&mut clip, human, skeleton);
+        return (clip, true);
+    }
+    let mut clip = own.clone();
+    locomotion(&mut clip, human, skeleton);
+    (clip, false)
+}
+
+/// For a locomotion role (the human clip is a cycle): make `clip` a cycle,
+/// move root travel in its `bone_root` track into its root velocity (hips
+/// centred over the origin, as the capsule carries them), give a clip that
+/// still has no travel the human clip's speed, and set its phase offset.
+fn locomotion(clip: &mut Clip, human: &Clip, skeleton: &Skeleton) {
+    if !human.cycle {
+        return;
+    }
+    clip.cycle = true;
+    let dur = clip.duration().max(1e-6);
+    if let Some(body) = skeleton.find("bone_root")
+        && let Some(t) = clip.tracks.iter_mut().find(|t| t.joint == body)
+        && t.translations.len() > 1
+    {
+        let n = t.translations.len();
+        let (a, b) = (t.translations[0], t.translations[n - 1]);
+        let d = [b[0] - a[0], 0.0, b[2] - a[2]];
+        let travel = (d[0] * d[0] + d[2] * d[2]).sqrt();
+        if travel >= TRAVEL_MIN {
+            for (i, p) in t.translations.iter_mut().enumerate() {
+                let s = i as f32 / (n - 1) as f32;
+                p[0] -= d[0] * s;
+                p[2] -= d[2] * s;
+            }
+            let m = n as f32;
+            let mean = t.translations.iter().fold([0.0f32; 2], |s, p| [s[0] + p[0] / m, s[1] + p[2] / m]);
+            let bind = skeleton.joints[body].bind.translation;
+            for p in &mut t.translations {
+                p[0] -= mean[0] - bind[0];
+                p[2] -= mean[1] - bind[2];
+            }
+            if clip.stride < TRAVEL_MIN {
+                clip.root_velocity = d.map(|x| x / dur);
+                clip.stride = travel;
+            }
+        }
+    }
+    if clip.stride < TRAVEL_MIN && human.stride >= TRAVEL_MIN {
+        clip.root_velocity = human.root_velocity;
+        clip.stride = human.root_speed() * dur;
+    }
+    clip.phase_offset = left_foot_phase(clip, skeleton);
+}
+
+/// [`resolve_layered`], then every role that plays the class's own clip
+/// gets it made whole from the role's human clip ([`layer_clip`], in
+/// place in `lib`); such roles report [`RoleSource::Layered`] when the
+/// human clip filled in joints. Without a bank this is
+/// [`resolve_layered`].
+pub fn layer_roles(
+    lib: &mut ClipLibrary,
+    skeleton: &Skeleton,
+    roles: &[(&'static str, &'static str)],
+    bank: Option<&str>,
+) -> Vec<(Option<ClipId>, RoleClip)> {
+    let mut found = resolve_layered(lib, roles, bank);
+    if bank.is_none() {
+        return found;
+    }
+    let mut done: Vec<(ClipId, ClipId)> = Vec::new();
+    // The bank's clips as loaded: a clip two roles share is layered from
+    // its original each time, not from the first role's result.
+    let original: Vec<(ClipId, Clip)> = found
+        .iter()
+        .filter(|f| matches!(f.1.source, RoleSource::Own(_)))
+        .filter_map(|f| f.0)
+        .map(|k| (k, lib.clips[k].clone()))
+        .collect();
+    for (i, (id, rc)) in found.iter_mut().enumerate() {
+        let (Some(own), RoleSource::Own(name)) = (*id, &rc.source) else { continue };
+        let Some(human) = lib.find(roles[i].1) else { continue };
+        let Some((_, own_clip)) = original.iter().find(|o| o.0 == own) else { continue };
+        let (clip, filled) = layer_clip(own_clip, &lib.clips[human], skeleton);
+        if filled {
+            rc.source = RoleSource::Layered { own: name.clone(), human: roles[i].1.to_owned() };
+        }
+        // An own clip shared by two roles is layered once per human clip.
+        match done.iter().find(|d| d.0 == own) {
+            None => {
+                lib.clips[own] = clip;
+                done.push((own, human));
+            }
+            Some(&(_, h)) if h == human => {}
+            Some(_) => {
+                lib.clips.push(clip);
+                *id = Some(lib.clips.len() - 1);
+            }
+        }
+    }
+    found
+}
+
 impl ThirdPersonClips {
     /// [`ThirdPersonClips::resolve`] with the class's own bank (`bdroid`)
     /// over the human clips, and where each role came from.
     pub fn resolve_layered(lib: &ClipLibrary, bank: Option<&str>) -> (ThirdPersonClips, Vec<RoleClip>) {
         let found = resolve_layered(lib, &THIRD_PERSON_RIFLE, bank);
+        let ids: Vec<Option<ClipId>> = found.iter().map(|f| f.0).collect();
+        (ThirdPersonClips::from_ids(&ids), found.into_iter().map(|f| f.1).collect())
+    }
+
+    /// [`ThirdPersonClips::resolve_layered`] with every own clip made
+    /// whole from its human clip ([`layer_roles`]): what a droid plays.
+    pub fn layer(lib: &mut ClipLibrary, skeleton: &Skeleton, bank: Option<&str>) -> (ThirdPersonClips, Vec<RoleClip>) {
+        let found = layer_roles(lib, skeleton, &THIRD_PERSON_RIFLE, bank);
         let ids: Vec<Option<ClipId>> = found.iter().map(|f| f.0).collect();
         (ThirdPersonClips::from_ids(&ids), found.into_iter().map(|f| f.1).collect())
     }
@@ -640,5 +826,128 @@ mod tests {
         let (plain, roles) = ThirdPersonClips::resolve_layered(&lib, None);
         assert_eq!(plain, ThirdPersonClips::resolve(&lib));
         assert!(roles.iter().all(|r| !matches!(r.source, RoleSource::Human(_))));
+    }
+
+    /// Every role maps to its own clip, whatever the order of the table:
+    /// the positional [`ThirdPersonClips::from_ids`] agrees with the
+    /// by-name [`ThirdPersonClips::resolve`] on a library holding every
+    /// clip (shuffled, so ids differ from table positions).
+    #[test]
+    fn every_role_resolves_by_name_and_by_position() {
+        let mut names: Vec<&str> = THIRD_PERSON_RIFLE.iter().map(|r| r.1).collect();
+        names.extend(FIRST_PERSON_RIFLE.iter().map(|r| r.1));
+        names.reverse();
+        let lib = ClipLibrary { clips: names.iter().map(|n| clip(n)).collect() };
+        let (layered, _) = ThirdPersonClips::resolve_layered(&lib, None);
+        let plain = ThirdPersonClips::resolve(&lib);
+        assert_eq!(layered, plain);
+        assert!(plain.missing().is_empty());
+        for ((_, name), id) in THIRD_PERSON_RIFLE.iter().zip(plain.ids()) {
+            assert_eq!(lib.clips[id.unwrap()].name, *name);
+        }
+        let (fp_layered, _) = FirstPersonClips::resolve_layered(&lib, None);
+        let fp = FirstPersonClips::resolve(&lib);
+        assert_eq!(fp_layered, fp);
+        assert!(fp.missing().is_empty());
+        assert_eq!(lib.clips[fp.flail.unwrap()].name, "humanfp_rifle_flail");
+    }
+
+    /// A skeleton DummyRoot - bone_root - (bone_pelvis - bone_l_thigh,
+    /// bone_ribcage).
+    fn rig() -> Skeleton {
+        use crate::math::{QUAT_IDENTITY, Xform};
+        // (name, parent, model-space position)
+        let joints: [(&str, Option<usize>, Vec3); 5] = [
+            ("DummyRoot", None, [0.0; 3]),
+            ("bone_root", Some(0), [0.0, 1.0, 0.0]),
+            ("bone_pelvis", Some(1), [0.0, 1.0, 0.0]),
+            ("bone_l_thigh", Some(2), [0.1, 0.9, 0.0]),
+            ("bone_ribcage", Some(1), [0.0, 1.3, 0.0]),
+        ];
+        let joints = joints
+            .iter()
+            .map(|&(name, parent, at)| {
+                let from: Vec3 = parent.map_or([0.0; 3], |p: usize| joints[p].2);
+                crate::skeleton::Joint {
+                    name: name.into(),
+                    hash: zero_crc(name),
+                    parent,
+                    bind: Xform::new(QUAT_IDENTITY, [at[0] - from[0], at[1] - from[1], at[2] - from[2]]),
+                    bind_model: Xform::new(QUAT_IDENTITY, at),
+                    inverse_bind: Xform::new(QUAT_IDENTITY, [-at[0], -at[1], -at[2]]).to_mat4(),
+                }
+            })
+            .collect();
+        Skeleton { name: "test".into(), joints }
+    }
+
+    fn track(joint: usize, n: usize, f: impl Fn(usize) -> Vec3) -> JointTrack {
+        JointTrack { joint, rotations: vec![crate::math::QUAT_IDENTITY], translations: (0..n).map(f).collect() }
+    }
+
+    #[test]
+    fn a_partial_own_clip_takes_legs_hips_and_timing_from_the_human_clip() {
+        let sk = rig();
+        let mut human = clip("human_rifle_stand_runforward");
+        human.frame_count = 11;
+        human.cycle = true;
+        human.stride = 4.0;
+        human.root_velocity = [0.0, 0.0, 12.0];
+        human.tracks = vec![
+            track(0, 1, |_| [0.0; 3]),
+            track(1, 11, |_| [0.0, 1.0, 0.0]),
+            track(2, 1, |_| [0.0; 3]),
+            track(3, 11, |i| [0.1, -0.1, i as f32 * 0.01]),
+            track(4, 1, |_| [0.0, 0.3, 0.0]),
+        ];
+        // The droid's upper body only, with its hips 15 cm lower.
+        let mut own = clip("bdroid_rifle_stand_runforward");
+        own.frame_count = 6;
+        own.tracks =
+            vec![track(0, 1, |_| [0.0; 3]), track(1, 6, |_| [0.0, 0.85, 0.0]), track(4, 6, |i| [0.0, 0.3, i as f32])];
+        let (c, filled) = layer_clip(&own, &human, &sk);
+        assert!(filled);
+        assert_eq!(
+            (c.name.as_str(), c.frame_count, c.cycle, c.stride),
+            ("bdroid_rifle_stand_runforward", 11, true, 4.0)
+        );
+        let of = |j: usize| c.tracks.iter().find(|t| t.joint == j).unwrap();
+        assert_eq!(of(1).translations[3], [0.0, 1.0, 0.0], "the human hips");
+        assert_eq!(of(3), &human.tracks[3], "the human legs");
+        // The droid's chest, resampled from 6 to 11 frames.
+        assert_eq!(of(4).translations.len(), 11);
+        assert!((of(4).translations[10][2] - 5.0).abs() < 1e-5 && (of(4).translations[1][2] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_whole_own_cycle_moves_hip_travel_into_root_motion() {
+        let sk = rig();
+        let mut human = clip("human_rifle_stand_walkforward");
+        human.frame_count = 21;
+        human.cycle = true;
+        human.stride = 2.6;
+        human.root_velocity = [0.0, 0.0, 3.9];
+        human.tracks = vec![track(1, 21, |_| [0.0, 1.0, 0.0]), track(3, 21, |_| [0.1, -0.1, 0.0])];
+        // The B2's walk: whole, not flagged a cycle, its 2.66 m of travel
+        // in bone_root from an offset start.
+        let mut own = clip("sbdroid_rifle_stand_walkforward");
+        own.frame_count = 21;
+        own.tracks =
+            vec![track(1, 21, |i| [0.0, 1.0, 0.44 + 2.66 * i as f32 / 20.0]), track(3, 21, |_| [0.1, -0.1, 0.0])];
+        let (c, filled) = layer_clip(&own, &human, &sk);
+        assert!(!filled && c.cycle);
+        assert!((c.stride - 2.66).abs() < 1e-4 && (c.root_velocity[2] - 2.66 / (20.0 / FPS)).abs() < 1e-3);
+        for p in &c.tracks[0].translations {
+            assert!(p[2].abs() < 1e-4, "hips over the origin: {p:?}");
+        }
+        // A whole cycle with no travel at all takes the human speed.
+        own.tracks[0] = track(1, 21, |_| [0.0, 1.0, 0.1]);
+        let (c, _) = layer_clip(&own, &human, &sk);
+        assert_eq!(c.root_velocity, human.root_velocity);
+        assert!((c.stride - 3.9 * 20.0 / FPS).abs() < 1e-4);
+        // Not a locomotion role: kept as it is.
+        human.cycle = false;
+        let (c, _) = layer_clip(&own, &human, &sk);
+        assert_eq!(c, own);
     }
 }

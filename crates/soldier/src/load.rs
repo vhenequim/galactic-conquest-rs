@@ -197,7 +197,8 @@ pub fn load_soldier_from(files: &SourceFiles, class: &str) -> Result<SoldierAsse
 /// A class with a `SkeletonName` of its own (`bdroid`, `sbdroid`) is bound
 /// to that skeleton (its `zaf_`, from the side file), and its bank is
 /// layered over `human_0` and `human_1`: each role plays the class's own
-/// clip when its bank has one and the human clip otherwise
+/// clip when its bank has one, made whole joint by joint from the human
+/// clip ([`crate::clips::layer_clip`]), and the human clip otherwise
 /// ([`SoldierAsset::roles`] says which). On such a skeleton clips keep
 /// only their root translations ([`Translations::RootsOnly`]). The
 /// first-person rig layers `<SkeletonName>fp` (`sbdroidfp`) over
@@ -273,8 +274,8 @@ pub fn load_soldier_from_with(files: &SourceFiles, class: &str, settings: &LoadS
     }
     bank_refs.extend(banks.iter());
     let translations = if layer.is_some() { Translations::RootsOnly } else { Translations::All };
-    let library = ClipLibrary::from_banks_with(&bank_refs, &skeleton, translations);
-    let (clips, roles) = ThirdPersonClips::resolve_layered(&library, layer);
+    let mut library = ClipLibrary::from_banks_with(&bank_refs, &skeleton, translations);
+    let (clips, roles) = ThirdPersonClips::layer(&mut library, &skeleton, layer);
     let rig = ThirdPersonRig::with_clips(skeleton, library, clips);
     let missing = rig.clips.missing();
     if !missing.is_empty() {
