@@ -203,6 +203,7 @@ pub fn walk(scene: &BattleScene, world: &SceneWorld, nav: &NavMesh, cfg: &SoakCo
                 radius: tuning.radius,
                 grounded: w.mover.grounded,
                 id: w.id,
+                speed_scale: 1.0,
             };
             let steer = w.follower.steer(&me, nav, &near, dt);
             let input = steer_input(&steer, w.yaw, w.jump_down);

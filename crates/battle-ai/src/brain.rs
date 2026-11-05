@@ -479,6 +479,9 @@ pub struct Bot {
     prev_clip: Option<u32>,
     prev_crouch: bool,
     stuck: Stuck,
+    /// The class's run speed as a share of the nominal run (7 m/s), at most
+    /// 1: the stuck tests expect this share of their speeds (a B2 0.6).
+    speed_scale: f32,
     cover_roll: Option<(f32, bool)>,
     last_desired: Vec2,
     /// Seconds of fighting without a result, decaying out of fights.
@@ -583,6 +586,7 @@ impl Bot {
             prev_clip: None,
             prev_crouch: false,
             stuck: Stuck::default(),
+            speed_scale: 1.0,
             cover_roll: None,
             last_desired: Vec2::ZERO,
             fight_time: 0.0,
@@ -726,6 +730,8 @@ impl Bot {
         let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
         // The share of suppression that reaches this bot (droids half).
         self.perception.suppression_scale = class.suppression;
+        // A class slower than the nominal run is not stuck at its own speed.
+        self.speed_scale = (class.movement.run_speed / SpeedMode::Run.nominal()).min(1.0);
         self.perception.update_with(self.id, view, p, sight);
         let gun = ctx.gun.unwrap_or(&me.gun);
 
@@ -2368,6 +2374,7 @@ impl Bot {
                     radius: 0.35,
                     grounded: me.mover.grounded,
                     id: self.id.0,
+                    speed_scale: self.speed_scale,
                 };
                 let near: Vec<Neighbor> = ctx
                     .view
@@ -2484,7 +2491,9 @@ impl Bot {
     }
 
     /// Progress along the path under 30% of the commanded speed over about
-    /// a second raises stuck stages at 0.75, 2, 5 and 12 s.
+    /// a second raises stuck stages at 0.75, 2, 5 and 12 s. The speed is
+    /// scaled by the class's (`speed_scale`), so a B2 walking at its full
+    /// 4.2 m/s is not stuck.
     fn watch_progress(&mut self, me: &Soldier, now: f32, dt: f32, body: &Body) -> u8 {
         if now < self.halt_until + 0.25 {
             // Stopped to shoot: not stuck; measure afresh afterwards.
@@ -2505,7 +2514,7 @@ impl Bot {
         let span = now - t0;
         if span >= 0.75 {
             let speed = flat_dist(me.mover.feet, p0) / span;
-            if speed < 0.3 * 5.0 {
+            if speed < 0.3 * 5.0 * self.speed_scale {
                 s.time += dt;
             } else {
                 s.time = (s.time - 2.0 * dt).max(0.0);
@@ -3097,5 +3106,26 @@ mod line_of_fire_tests {
         }
         let open = Vec3::new(-16.0, 0.0, 9.0);
         assert!(!cover_holds(&world, open, open + Vec3::Y * 1.75, shooter));
+    }
+
+    /// Droids resist suppression at half strength in cover too (CW1b
+    /// review): the same near miss adds half the pinning suppression to a
+    /// bot whose class takes 0.5 of it.
+    #[test]
+    fn cover_suppression_reaches_a_droid_at_half_strength() {
+        let p = BotProfile::for_difficulty(Difficulty::Normal);
+        let landed = |scale: f32| {
+            let mut bot = Bot::new(SoldierId(0), TeamId::ONE, Difficulty::Normal, None, 1);
+            bot.goal = Goal::TakeCover;
+            bot.script.phase = 2;
+            bot.perception.suppression_scale = scale;
+            bot.perception.near_misses = vec![(Vec3::ZERO, false)];
+            bot.perception.impacts_near = 1;
+            bot.cover_state(&p, 0.0, 0.0);
+            bot.cover_suppression
+        };
+        let (clone, droid) = (landed(1.0), landed(0.5));
+        assert!(clone > 0.0 && clone < p.pinned_at, "one miss does not pin: {clone}");
+        assert_eq!(droid, 0.5 * clone);
     }
 }

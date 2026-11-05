@@ -235,6 +235,7 @@ fn run(world: &SceneWorld, nav: &NavMesh, trips: &[(Vec3, Vec3)], seconds: f32) 
                 radius: t.radius,
                 grounded: movers[i].grounded,
                 id: i as u16,
+                speed_scale: 1.0,
             };
             let near: Vec<Neighbor> =
                 snap.iter().filter(|n| n.id as usize != i && arrived[n.id as usize].is_none()).copied().collect();
