@@ -6,26 +6,27 @@
 # over their heads. God mode keeps the player alive; ADS stays off so the
 # whole group is in view. Run from the repository root (needs the install):
 #   cargo run --release -p battle -- --seed 3 --mute --script crates/battle/scripts/rb_reaction.txt
-# Screenshots go to out/rb/after/shots/.
+# Screenshots go to out/rb/final/shots/; rb_reaction_dbg.txt is the same
+# scene with the AI debug overlay (goals and actions over the bots).
 
 0.00  god     on
 0.30  spawn   cp1
 2.00  tp      76 0 86 90 0
 10.50 aim     nearest
-10.90 shot    out/rb/after/shots/rb_00_before.png
+10.90 shot    out/rb/final/shots/rb_00_before.png
 11.00 fire    on
-11.20 shot    out/rb/after/shots/rb_01_hit_0.2s.png
+11.20 shot    out/rb/final/shots/rb_01_hit_0.2s.png
 11.40 fire    off
-11.50 shot    out/rb/after/shots/rb_02_0.5s.png
+11.50 shot    out/rb/final/shots/rb_02_0.5s.png
 11.60 fire    on
-12.00 shot    out/rb/after/shots/rb_03_1.0s.png
+12.00 shot    out/rb/final/shots/rb_03_1.0s.png
 12.10 fire    off
 12.30 fire    on
-12.50 shot    out/rb/after/shots/rb_04_1.5s.png
+12.50 shot    out/rb/final/shots/rb_04_1.5s.png
 12.80 fire    off
-13.00 shot    out/rb/after/shots/rb_05_2.0s.png
-13.50 shot    out/rb/after/shots/rb_06_2.5s.png
+13.00 shot    out/rb/final/shots/rb_05_2.0s.png
+13.50 shot    out/rb/final/shots/rb_06_2.5s.png
 14.00 aim     off
-14.00 shot    out/rb/after/shots/rb_07_3.0s.png
-15.00 shot    out/rb/after/shots/rb_08_4.0s.png
+14.00 shot    out/rb/final/shots/rb_07_3.0s.png
+15.00 shot    out/rb/final/shots/rb_08_4.0s.png
 15.20 quit

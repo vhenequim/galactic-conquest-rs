@@ -195,10 +195,11 @@
     tells: (                       // what bots show of their reactions (drawing only)
         callouts: true,            // "Taking fire!", "Man down!"... over the caller's head
         callout_time: 1.5,
-        callout_range: 35.0,       // callers farther away, or out of sight, are not shown
-        flinch_time: 0.3,          // a hit bot dips, leans along the bolt and twists away
-        flinch_dip: 0.06,
-        flinch_lean_deg: 9.0,
+        callout_range: 50.0,       // callers farther away, or never in sight, are not shown
+        flinch_time: 0.4,          // a hit bot dips, staggers across the bolt, its
+        flinch_dip: 0.15,          // shoulders roll about the bolt (square-on to the
+        flinch_stagger: 0.25,      // shooter) and it twists away from the hit
+        flinch_lean_deg: 12.0,
         flinch_twist_deg: 12.0,
     ),
     // Each faction's rifle over the shared numbers above (only what differs),

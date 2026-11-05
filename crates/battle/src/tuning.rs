@@ -141,10 +141,13 @@ pub struct TellsTuning {
     pub callouts: bool,
     pub callout_time: f32,
     pub callout_range: f32,
-    /// A bot's flinch when hit: seconds, how far the body dips (metres),
-    /// leans along the bolt and twists away from it (degrees).
+    /// A bot's flinch when hit: seconds, how far the body dips and
+    /// staggers sideways across the bolt (metres), how far its shoulders
+    /// roll about the bolt (seen square-on by the shooter) and how far it
+    /// twists away from the hit (degrees).
     pub flinch_time: f32,
     pub flinch_dip: f32,
+    pub flinch_stagger: f32,
     pub flinch_lean_deg: f32,
     pub flinch_twist_deg: f32,
 }
@@ -154,10 +157,11 @@ impl Default for TellsTuning {
         TellsTuning {
             callouts: true,
             callout_time: 1.5,
-            callout_range: 35.0,
-            flinch_time: 0.3,
-            flinch_dip: 0.06,
-            flinch_lean_deg: 9.0,
+            callout_range: 50.0,
+            flinch_time: 0.4,
+            flinch_dip: 0.15,
+            flinch_stagger: 0.25,
+            flinch_lean_deg: 12.0,
             flinch_twist_deg: 12.0,
         }
     }
@@ -555,6 +559,7 @@ impl Tuning {
         c(&mut t.callout_range, 0.0, 200.0);
         c(&mut t.flinch_time, 0.0, 2.0);
         c(&mut t.flinch_dip, 0.0, 0.5);
+        c(&mut t.flinch_stagger, 0.0, 1.0);
         c(&mut t.flinch_lean_deg, 0.0, 45.0);
         c(&mut t.flinch_twist_deg, 0.0, 45.0);
         // Class blocks: their values clamped as the shared ones are.

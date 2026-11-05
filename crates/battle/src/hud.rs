@@ -324,9 +324,11 @@ pub fn draw_hud(
     if let Some((kind, age)) = hud.marker {
         let life = (1.0 - age / t.hud.hit_marker_time.max(1e-3)).clamp(0.0, 1.0);
         let (color, inner, outer, width) = match kind {
-            HitKind::Body => (white, 7.0, 15.0, 2.0),
-            HitKind::Head => (Color32::from_rgb(255, 210, 60), 7.0, 18.0, 2.6),
-            HitKind::Kill => (Color32::from_rgb(255, 50, 40), 8.0, 22.0, 3.2),
+            // Corner ticks that leave the middle clear: the target's flinch
+            // shows through.
+            HitKind::Body => (white, 11.0, 17.0, 2.0),
+            HitKind::Head => (Color32::from_rgb(255, 210, 60), 11.0, 20.0, 2.6),
+            HitKind::Kill => (Color32::from_rgb(255, 50, 40), 11.0, 23.0, 3.2),
         };
         let grow = 1.0 + 0.25 * (1.0 - life);
         for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {

@@ -1,16 +1,19 @@
 //! What bots show of their reactions (`docs/design/reactive-bots.md` 3.8):
 //! their callouts as text over the caller's head, friend or enemy, for
 //! callers within `tells.callout_range` with a clear line from the camera.
-//! The bots' voice hook is the same [`AgentNote::Callout`]; the flinch of a
-//! hit bot is drawn in [`crate::soldiers`]. Drawing only: the match is not
-//! changed.
+//! A label stays (faded) when its caller ducks out of sight after it was
+//! seen; "Man down!" stays 2.5 s. Labels sit on a dark plate (readable on
+//! sand and sky), are pushed up clear of each other and of the post
+//! markers, and point at their caller with a short tick. The bots' voice
+//! hook is the same [`AgentNote::Callout`]; the flinch of a hit bot is drawn
+//! in [`crate::soldiers`]. Drawing only: the match is not changed.
 
 use battle_sim::agents::{AgentNote, CalloutKind};
 use battle_sim::events::MatchEvent;
 use battle_sim::{Match, SoldierId, TeamId};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use egui::{Align2, Color32, FontId, Pos2};
+use egui::{Align2, Color32, FontId, Pos2, Stroke};
 
 use crate::TuningRes;
 use crate::camera::{CameraView, WorldCamera};
@@ -28,21 +31,35 @@ pub struct Callout {
     pub soldier: SoldierId,
     pub kind: CalloutKind,
     pub age: f32,
+    /// The camera has seen the caller while the label was up (it then
+    /// stays, faded, when the caller ducks out of sight).
+    pub seen: bool,
+}
+
+/// "Man down!" is shown at least this long, seconds.
+pub const MAN_DOWN_TIME: f32 = 2.5;
+/// A label whose caller went out of sight is drawn at this opacity.
+const HIDDEN_ALPHA: f32 = 0.55;
+
+/// How long a label of `kind` is shown when others show `keep` seconds.
+pub fn keep_time(kind: CalloutKind, keep: f32) -> f32 {
+    if kind == CalloutKind::ManDown { keep.max(MAN_DOWN_TIME) } else { keep }
 }
 
 impl Callouts {
     /// A new callout replaces the caller's last one.
     pub fn say(&mut self, soldier: SoldierId, kind: CalloutKind) {
         self.shown.retain(|c| c.soldier != soldier);
-        self.shown.push(Callout { soldier, kind, age: 0.0 });
+        self.shown.push(Callout { soldier, kind, age: 0.0, seen: false });
     }
 
-    /// Ages the labels; those older than `keep` seconds go.
+    /// Ages the labels; those older than their time (`keep` seconds,
+    /// longer for "Man down!") go.
     pub fn age(&mut self, dt: f32, keep: f32) {
         for c in &mut self.shown {
             c.age += dt;
         }
-        self.shown.retain(|c| c.age < keep);
+        self.shown.retain(|c| c.age < keep_time(c.kind, keep));
     }
 }
 
@@ -73,12 +90,43 @@ pub fn label_visible(m: &Match, soldier: SoldierId, eye: Vec3, range: f32) -> Op
     (head.distance(eye) <= range && m.world().clear_line(eye, head)).then_some(head)
 }
 
+/// Screen rectangles of the post markers on screen (as `screens` draws
+/// them: the pip 3 m over the post and its distance below), which labels
+/// keep clear of.
+fn post_marker_rects(m: &Match, cam: &Camera, cam_t: &GlobalTransform) -> Vec<egui::Rect> {
+    m.scene()
+        .command_posts
+        .iter()
+        .filter_map(|cp| {
+            let base = cp.capture.as_ref().map_or(Vec3::from(cp.pose.translation), |v| Vec3::from(v.pose.translation));
+            let top = Vec3::new(base.x, Vec3::from(cp.pose.translation).y + 3.0, base.z);
+            let p = cam.world_to_viewport(cam_t, top).ok()?;
+            Some(egui::Rect::from_min_max(Pos2::new(p.x - 24.0, p.y - 14.0), Pos2::new(p.x + 24.0, p.y + 30.0)))
+        })
+        .collect()
+}
+
+/// Moves `r` up until it overlaps none of `placed` (a few tries).
+fn clear_of(mut r: egui::Rect, placed: &[egui::Rect]) -> egui::Rect {
+    for _ in 0..8 {
+        match placed.iter().find(|p| p.intersects(r)) {
+            Some(p) => r = r.translate(egui::vec2(0.0, p.top() - r.bottom() - 2.0)),
+            None => break,
+        }
+    }
+    r
+}
+
+/// One label to draw: distance, anchor over the head, the head, text,
+/// colour, opacity and font size.
+type Label = (f32, Pos2, Pos2, &'static str, Color32, f32, f32);
+
 /// Draws the callout labels.
 pub fn draw_callouts(
     mut contexts: EguiContexts,
     game: Res<MatchRes>,
     tuning: Res<TuningRes>,
-    callouts: Res<Callouts>,
+    mut callouts: ResMut<Callouts>,
     view: Res<CameraView>,
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
 ) -> Result {
@@ -92,29 +140,50 @@ pub fn draw_callouts(
     let eye = cam_t.translation();
     let mine: Option<TeamId> = view.eyes.or(m.human()).and_then(|id| m.soldier(id)).map(|s| s.team);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("callouts")));
-    for c in &callouts.shown {
+    // Nearest first: a nearer label keeps its place, farther ones move up.
+    let mut items: Vec<Label> = Vec::new();
+    for c in &mut callouts.shown {
         if Some(c.soldier) == view.eyes {
             continue;
         }
-        let Some(head) = label_visible(m, c.soldier, eye, t.callout_range) else { continue };
-        let Ok(p) = cam.world_to_viewport(cam_t, head + Vec3::Y * 0.6) else { continue };
-        let friend = m.soldier(c.soldier).is_some_and(|s| Some(s.team) == mine);
-        // Fades over the last third of its time.
-        let keep = t.callout_time.max(0.01);
-        let a = (3.0 * (1.0 - c.age / keep)).clamp(0.0, 1.0);
-        let (r, g, b) = if friend { (150, 210, 255) } else { (255, 170, 110) };
+        let Some(s) = m.soldier(c.soldier).filter(|s| s.is_alive()) else { continue };
+        let visible = label_visible(m, c.soldier, eye, t.callout_range).is_some();
+        c.seen |= visible;
+        let head = s.head();
+        if !c.seen || head.distance(eye) > t.callout_range * 1.2 {
+            continue;
+        }
+        let (Ok(p), Ok(h)) = (cam.world_to_viewport(cam_t, head + Vec3::Y * 0.6), cam.world_to_viewport(cam_t, head))
+        else {
+            continue;
+        };
+        let friend = Some(s.team) == mine;
+        // Fades over the last third of its time; fainter once out of sight.
+        let keep = keep_time(c.kind, t.callout_time).max(0.01);
+        let a = (3.0 * (1.0 - c.age / keep)).clamp(0.0, 1.0) * if visible { 1.0 } else { HIDDEN_ALPHA };
+        let (r, g, b) = if friend { (150, 210, 255) } else { (255, 175, 115) };
         let color = Color32::from_rgba_unmultiplied(r, g, b, (a * 255.0) as u8);
-        let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (a * 200.0) as u8);
-        let size = (21.0 - 0.15 * head.distance(eye)).clamp(14.0, 20.0);
-        let at = Pos2::new(p.x, p.y);
-        painter.text(
-            at + egui::vec2(1.0, 1.0),
-            Align2::CENTER_BOTTOM,
-            c.kind.text(),
-            FontId::proportional(size),
-            shadow,
-        );
-        painter.text(at, Align2::CENTER_BOTTOM, c.kind.text(), FontId::proportional(size), color);
+        let d = head.distance(eye);
+        let size = (21.0 - 0.15 * d).clamp(14.0, 20.0);
+        items.push((d, Pos2::new(p.x, p.y), Pos2::new(h.x, h.y), c.kind.text(), color, a, size));
+    }
+    items.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut placed = post_marker_rects(m, cam, cam_t);
+    for (_, at, head, text, color, a, size) in items {
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), color);
+        let want = Align2::CENTER_BOTTOM.anchor_size(at, galley.size()).expand2(egui::vec2(5.0, 2.0));
+        let r = clear_of(want, &placed);
+        placed.push(r);
+        let plate = Color32::from_rgba_unmultiplied(0, 0, 0, (a * 165.0) as u8);
+        // A tick from the plate down to the caller's head.
+        let tick_from = Pos2::new(r.center().x, r.bottom());
+        let tick_to = Pos2::new(head.x, head.y - 4.0);
+        if tick_to.y - tick_from.y > 3.0 {
+            painter.line_segment([tick_from, tick_to], Stroke::new(3.0, plate));
+            painter.line_segment([tick_from, tick_to], Stroke::new(1.2, color));
+        }
+        painter.rect_filled(r, 4.0, plate);
+        painter.galley(r.min + egui::vec2(5.0, 2.0), galley, color);
     }
     Ok(())
 }
@@ -130,10 +199,14 @@ mod tests {
         c.say(SoldierId(2), CalloutKind::ManDown);
         c.say(SoldierId(1), CalloutKind::TakingFire);
         assert_eq!(c.shown.len(), 2);
-        assert_eq!(c.shown[1], Callout { soldier: SoldierId(1), kind: CalloutKind::TakingFire, age: 0.0 });
+        assert_eq!(c.shown[1], Callout { soldier: SoldierId(1), kind: CalloutKind::TakingFire, age: 0.0, seen: false });
         c.age(1.0, 1.5);
         assert_eq!(c.shown.len(), 2);
+        // "Man down!" stays longer than the others.
         c.age(0.6, 1.5);
+        assert_eq!(c.shown.len(), 1);
+        assert_eq!(c.shown[0].kind, CalloutKind::ManDown);
+        c.age(1.0, 1.5);
         assert!(c.shown.is_empty());
     }
 }

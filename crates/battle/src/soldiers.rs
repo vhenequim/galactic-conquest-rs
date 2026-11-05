@@ -272,24 +272,32 @@ pub fn near_lens(eye: Vec3, feet: Vec3, top: Vec3) -> bool {
 }
 
 /// A bot's flinch `age` seconds after a bolt travelling along `dir` hit it
-/// (the drawn body facing `heading`): how far the body dips and its tilt,
-/// rising and falling over `flinch_time`; `None` once over.
-pub fn flinch_offset(t: &TellsTuning, age: f32, dir: Vec3, heading: f32) -> Option<(f32, Quat)> {
+/// (the drawn body facing `heading`): how far the body moves (a dip and a
+/// stagger across the bolt) and its tilt (the shoulders rolling about the
+/// bolt's line, a twist away from the hit), rising and falling over
+/// `flinch_time`; `None` once over. Everything moves across the shooter's
+/// line of sight, so the one who fired sees it.
+pub fn flinch_offset(t: &TellsTuning, age: f32, dir: Vec3, heading: f32) -> Option<(Vec3, Quat)> {
     if age >= t.flinch_time || t.flinch_time <= 0.0 {
         return None;
     }
     let k = (std::f32::consts::PI * age / t.flinch_time).sin();
     let along = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-    // Lean: the top of the body goes the way the bolt travelled.
-    let lean = match Vec3::Y.cross(along).try_normalize() {
-        Some(axis) => Quat::from_axis_angle(axis, (t.flinch_lean_deg * k).to_radians()),
-        None => Quat::IDENTITY,
+    // Which side of the body the bolt struck (as the body faces).
+    let facing = Vec3::new(heading.sin(), 0.0, heading.cos());
+    let side = if facing.cross(along).y >= 0.0 { 1.0 } else { -1.0 };
+    // Across the bolt, to the side away from the shoulder hit.
+    let across = Vec3::Y.cross(along).normalize_or_zero() * -side;
+    let shift = across * (t.flinch_stagger * k) - Vec3::Y * (t.flinch_dip * k);
+    // Roll about the bolt: the head drops toward the stagger.
+    let roll = if along == Vec3::ZERO {
+        Quat::IDENTITY
+    } else {
+        Quat::from_axis_angle(along, side * (t.flinch_lean_deg * k).to_radians())
     };
     // Twist away: the shoulder hit turns with the bolt.
-    let facing = Vec3::new(heading.sin(), 0.0, heading.cos());
-    let side = facing.cross(along).y.signum();
     let twist = Quat::from_rotation_y(-side * (t.flinch_twist_deg * k).to_radians());
-    Some((t.flinch_dip * k, lean * twist))
+    Some((shift, roll * twist))
 }
 
 /// Places, turns and poses every drawn soldier, every rendered frame.
@@ -361,8 +369,8 @@ pub fn draw_soldiers(
         if let Some((age, dir)) = &mut v.flinch {
             *age += dt;
             match flinch_offset(&tells, *age, *dir, h) {
-                Some((dy, tilt)) if s.is_alive() => {
-                    root.translation.y -= dy;
+                Some((shift, tilt)) if s.is_alive() => {
+                    root.translation += shift;
                     root.rotation = tilt * root.rotation;
                 }
                 _ => v.flinch = None,
@@ -445,15 +453,17 @@ mod tests {
     use soldier::{Capsule, Joint, Skeleton};
 
     #[test]
-    fn a_hit_bot_flinches_along_the_bolt_and_recovers() {
+    fn a_hit_bot_flinches_across_the_bolt_and_recovers() {
         let t = TellsTuning::default();
         // Facing +Z, a bolt travelling +X (from its left).
-        let (dy, tilt) = flinch_offset(&t, t.flinch_time / 2.0, Vec3::X, 0.0).unwrap();
-        assert!((dy - t.flinch_dip).abs() < 1e-4, "{dy}");
-        // The head goes the way the bolt travelled.
+        let (shift, tilt) = flinch_offset(&t, t.flinch_time / 2.0, Vec3::X, 0.0).unwrap();
+        assert!((shift.y + t.flinch_dip).abs() < 1e-4, "{shift}");
+        // The body staggers and the head drops across the bolt's line (the
+        // shooter, looking along +X, sees both), not along it.
+        assert!(shift.x.abs() < 1e-4 && (shift.z.abs() - t.flinch_stagger).abs() < 1e-4, "{shift}");
         let head = tilt * Vec3::Y;
-        assert!(head.x > 0.1, "{head}");
-        assert!(flinch_offset(&t, 0.0, Vec3::X, 0.0).unwrap().0.abs() < 1e-6);
+        assert!(head.z.abs() > 0.1 && head.z.signum() == shift.z.signum(), "{head} {shift}");
+        assert!(flinch_offset(&t, 0.0, Vec3::X, 0.0).unwrap().0.length() < 1e-6);
         assert!(flinch_offset(&t, t.flinch_time, Vec3::X, 0.0).is_none());
     }
 
