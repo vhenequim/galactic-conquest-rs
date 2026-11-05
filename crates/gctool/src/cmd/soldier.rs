@@ -118,10 +118,19 @@ fn summary(a: &SoldierAsset) {
         if a.model.hard_skinned { "hard-skinned" } else { "weighted" }
     );
     println!("clips: {} bound; missing roles: {:?}", a.rig.library.clips.len(), a.rig.clips.missing());
-    for (role, name) in soldier::clips::THIRD_PERSON_RIFLE.iter().take(9) {
-        if let Some(c) = a.rig.library.find(name).and_then(|i| a.rig.library.get(i)) {
+    // The clip each role plays (a droid's own, layered or human clip), not
+    // the human clip of the same role.
+    for ((role, _), id) in soldier::clips::THIRD_PERSON_RIFLE.iter().zip(a.rig.clips.ids()).take(9) {
+        let from = match a.roles.iter().find(|r| r.role == *role).map(|r| &r.source) {
+            Some(soldier::RoleSource::Own(_)) => "own",
+            Some(soldier::RoleSource::Layered { .. }) => "own+human",
+            Some(soldier::RoleSource::Human(_)) => "human",
+            _ => "-",
+        };
+        if let Some(c) = id.and_then(|i| a.rig.library.get(i)) {
             println!(
-                "  {role:<20} {name:<42} {:>3} frames, root {:.2} m/s, stride {:.2} m, left step at phase {:.2}",
+                "  {role:<20} {:<42} {from:<9} {:>3} frames, root {:.2} m/s, stride {:.2} m, left step at phase {:.2}",
+                c.name,
                 c.frame_count,
                 c.root_speed(),
                 c.stride,
