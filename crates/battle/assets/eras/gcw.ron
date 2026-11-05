@@ -1,0 +1,35 @@
+// The Galactic Civil War on Mos Eisley: the game before the Clone Wars
+// (`battle --era gcw`). You play a stormtrooper with the E-11; 28 a side,
+// one rifleman class each, fireteams of 4, bolts coloured by team, equal
+// hitboxes. The lab and gctool use the same era built into battle-sim
+// (`Era::named("gcw")`); a test in crates/battle/src/era.rs keeps the two
+// equal, so change both together.
+(
+    name: "Galactic Civil War",
+    mission: "tat2g_con",
+    player_side: "imp",
+    hitboxes: Equal,
+    player_bonus: (0, 0, 0, 0),
+    sides: {
+        "imp": (
+            display: "Empire",
+            units: 28,
+            roster: [("imp_inf_rifleman", 1.0)],
+            extra_classes: [],
+            squad: (size: 4, style: Fireteam, per_squad: {}, min_for_special: 4, alive_cap: {}),
+            on_zero_health: Downed,
+            wave_seconds: 12.0,
+            bolts: Team,
+        ),
+        "all": (
+            display: "Rebels",
+            units: 28,
+            roster: [("all_inf_rifleman", 1.0)],
+            extra_classes: [],
+            squad: (size: 4, style: Fireteam, per_squad: {}, min_for_special: 4, alive_cap: {}),
+            on_zero_health: Downed,
+            wave_seconds: 12.0,
+            bolts: Team,
+        ),
+    },
+)

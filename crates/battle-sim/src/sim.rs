@@ -48,8 +48,8 @@ use rayon::prelude::*;
 use soldier::{Animator, AnimatorConfig, SoldierMotion, Xform};
 
 use crate::agents::{AgentNote, Agents};
-use crate::ballistics::{Bolt, BoltStep, damage};
-use crate::classes::ClassSpec;
+use crate::ballistics::{Bolt, BoltStep};
+use crate::classes::{ClassSpec, damage_taken};
 use crate::collide::{Body, CollisionWorld};
 use crate::conquest::{ConquestState, PostPresence};
 use crate::events::{MatchEvent, NoiseKind, Outcome, noise};
@@ -193,7 +193,8 @@ pub struct Match {
     tuning: SimTuning,
     setup: MatchSetup,
     config: MatchConfig,
-    /// One class per team slot.
+    /// One class per name of [`MatchSetup::class_names`] (`Soldier::class`
+    /// indexes it): team 1's, then team 2's.
     classes: Vec<ClassSpec>,
     soldiers: Vec<Soldier>,
     extra: Vec<SoldierExtra>,
@@ -239,30 +240,31 @@ pub struct PhaseTimes {
 impl Match {
     /// A match on `scene` with every soldier waiting to spawn: bots in
     /// waves over the first seconds, the human at once (once it picks a
-    /// post with [`Match::request_spawn`]). `classes` holds one class per
-    /// team slot; a missing one is made from `tuning` and the scene's unit
-    /// stats.
+    /// post with [`Match::request_spawn`]). The match plays the classes of
+    /// [`MatchSetup::class_names`]: each takes the passed spec of that
+    /// class name (with its rig), else one made from `tuning` and the
+    /// scene's unit stats. The callers that pass one spec per team keep
+    /// working (a GCW setup's names are its two team classes).
     pub fn new(
         scene: Arc<BattleScene>,
         world: Arc<SceneWorld>,
         tuning: SimTuning,
         setup: MatchSetup,
         config: MatchConfig,
-        mut classes: Vec<ClassSpec>,
+        classes: Vec<ClassSpec>,
     ) -> Match {
-        for slot in classes.len()..2 {
-            let class = &setup.teams[slot].class;
-            classes.push(ClassSpec::new(class, &tuning, scene.unit(class), None));
-        }
+        let classes = match_classes(&setup, &tuning, &scene, classes);
         let dt = config.dt();
         let total: usize = setup.teams.iter().map(|t| usize::from(t.units)).sum();
-        let mut soldiers = Vec::with_capacity(total);
+        let mut soldiers: Vec<Soldier> = Vec::with_capacity(total);
         let centre = Vec3::from(scene.play_area.center());
-        for (slot, team) in setup.teams.iter().enumerate() {
-            let class = &classes[slot];
+        for team in &setup.teams {
             for n in 0..usize::from(team.units) {
                 let id = SoldierId(soldiers.len() as u16);
+                let class_index = setup.class_index(team.team, n);
+                let class = &classes[class_index];
                 let human = setup.human == Some(team.team) && n == 0;
+                let name = soldier_name(&setup, class, team, n, id, &soldiers);
                 // Bots spawn in waves spread over the first seconds.
                 let wave = if human {
                     0.0
@@ -273,8 +275,8 @@ impl Match {
                 soldiers.push(Soldier {
                     id,
                     team: team.team,
-                    class: slot,
-                    name: format!("{}-{:02}", team.side.to_ascii_uppercase(), n + 1),
+                    class: class_index,
+                    name,
                     control: if human { Control::Human } else { Control::Bot },
                     life: Life::Waiting { ready_at: (wave / dt).round() as Tick, choice: None },
                     mover: MoveState::new(centre, &class.movement),
@@ -502,15 +504,21 @@ impl Match {
                 }
             }
             s.input = *input;
-            let sprint =
-                input.sprint && !input.fire && !input.ads && !s.gun.holds_sprint(input.reload_pressed, &class.weapon);
+            // A class that may not sprint (the B2) ignores the sprint input,
+            // so it never enters the sprint state (no sprint clip, no weapon
+            // lockout); one that may not crouch ignores crouching.
+            let sprint = class.can_sprint
+                && input.sprint
+                && !input.fire
+                && !input.ads
+                && !s.gun.holds_sprint(input.reload_pressed, &class.weapon);
             let mi = MoveInput {
                 wish: input.wish.clamp_length_max(1.0),
                 yaw: s.aim.view_yaw().to_radians(),
                 jump_pressed: input.jump_pressed,
                 jump_held: input.jump_held,
-                crouch: input.crouch,
-                crouch_pressed: input.crouch_pressed,
+                crouch: class.can_crouch && input.crouch,
+                crouch_pressed: class.can_crouch && input.crouch_pressed,
                 sprint,
                 walk: input.walk,
                 ads: s.gun.ads,
@@ -899,7 +907,9 @@ impl Match {
                     let (shooter, dir, id) = (b.shooter, b.bolt.dir, b.id);
                     let from = point - dir * distance;
                     let shooter_class = self.soldiers[shooter.index()].class;
-                    let amount = damage(&self.classes[shooter_class].damage, zone, distance);
+                    let target_class = &self.classes[self.soldiers[target.index()].class];
+                    let amount = damage_taken(&self.classes[shooter_class].damage, &target_class.taken, zone, distance);
+                    let flinches = target_class.flinch > 0.0;
                     let enemy = self.soldiers[shooter.index()].team != self.soldiers[target.index()].team;
                     let t = &mut self.soldiers[target.index()];
                     if t.is_alive() && t.health > 0.0 {
@@ -907,7 +917,10 @@ impl Match {
                         t.health -= amount;
                         t.since_damage = 0.0;
                         let killed = t.health <= 0.0;
-                        self.extra[target.index()].anim_hit = Some(dir);
+                        // Droids (flinch 0) play no hit reaction.
+                        if flinches {
+                            self.extra[target.index()].anim_hit = Some(dir);
+                        }
                         self.events.push(MatchEvent::Damaged { target, shooter, amount, zone, point, from, killed });
                         if enemy {
                             let sc = &mut self.soldiers[shooter.index()].score;
@@ -931,7 +944,8 @@ impl Match {
         deaths
     }
 
-    /// A soldier dies: the death clip starts, a ticket goes.
+    /// A soldier dies: the death clip starts, its class's ticket cost goes
+    /// (a B1 half a ticket).
     fn kill(&mut self, d: Death) {
         let s = &mut self.soldiers[d.victim.index()];
         if !s.is_alive() {
@@ -941,7 +955,7 @@ impl Match {
         s.health = s.health.min(0.0);
         s.hitboxes.clear();
         s.score.deaths += 1;
-        let team = s.team;
+        let (team, halves) = (s.team, self.classes[s.class].ticket_halves);
         if let Some(k) = d.killer
             && k != d.victim
             && self.soldiers[k.index()].team != team
@@ -949,7 +963,7 @@ impl Match {
             self.soldiers[k.index()].score.kills += 1;
         }
         self.events.push(MatchEvent::Killed { victim: d.victim, killer: d.killer, zone: d.zone, distance: d.distance });
-        self.conquest.on_death(team, &mut self.events);
+        self.conquest.on_death_cost(team, halves, &mut self.events);
     }
 
     /// Regeneration and the respawn wait.
@@ -1274,9 +1288,9 @@ impl Match {
     /// keeping its rig. Soldiers keep their state; new numbers apply from
     /// the next tick (health limits at the next spawn).
     pub fn retune(&mut self, tuning: SimTuning) {
-        for (slot, class) in self.classes.iter_mut().enumerate() {
-            let name = self.setup.teams[slot.min(1)].class.clone();
-            *class = ClassSpec::new(&name, &tuning, self.scene.unit(&name), class.rig.clone());
+        let names = self.setup.class_names();
+        for (class, name) in self.classes.iter_mut().zip(&names) {
+            *class = ClassSpec::new(name, &tuning, self.scene.unit(name), class.rig.clone());
         }
         self.tuning = tuning;
     }
@@ -1354,8 +1368,72 @@ impl Match {
         }
         h.u64(u64::from(self.conquest.tickets[0]));
         h.u64(u64::from(self.conquest.tickets[1]));
+        // Half tickets (a B1's death) show only when odd: a GCW match never
+        // has them, so its hash is as before.
+        for halves in self.conquest.halves {
+            if halves % 2 == 1 {
+                h.u64(u64::from(halves));
+            }
+        }
         h.0
     }
+}
+
+/// The classes a match plays, one per [`MatchSetup::class_names`]: the
+/// passed spec with that class name (it keeps its rig), else, for a setup
+/// with one class per team (the callers that pass one spec per team), the
+/// passed spec in that position, else one made from `tuning` and the
+/// scene's unit stats.
+fn match_classes(
+    setup: &MatchSetup,
+    tuning: &SimTuning,
+    scene: &BattleScene,
+    passed: Vec<ClassSpec>,
+) -> Vec<ClassSpec> {
+    let names = setup.class_names();
+    let per_team = names.len() == 2 && setup.teams.iter().all(|t| t.classes.is_empty());
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let by_name = if passed.get(i).is_some_and(|c| c.class == *name) {
+                Some(i)
+            } else {
+                passed.iter().position(|c| c.class == *name)
+            };
+            match by_name.or_else(|| (per_team && i < passed.len()).then_some(i)) {
+                Some(k) => passed[k].clone(),
+                None => ClassSpec::new(name, tuning, scene.unit(name), None),
+            }
+        })
+        .collect()
+}
+
+/// Soldier `n` of `team`'s name: its class's call sign (`CT-5597`), digits
+/// drawn from its own stream and drawn again on a clash with a name already
+/// given; without one, the side and number (`IMP-01`).
+fn soldier_name(
+    setup: &MatchSetup,
+    class: &ClassSpec,
+    team: &crate::setup::TeamSetup,
+    n: usize,
+    id: SoldierId,
+    named: &[Soldier],
+) -> String {
+    let Some(sign) = &class.call_sign else {
+        return format!("{}-{:02}", team.side.to_ascii_uppercase(), n + 1);
+    };
+    let digits = usize::from(sign.digits.clamp(1, 9));
+    let space = 10u64.pow(digits as u32);
+    let mut rng = SimRng::stream(setup.seed, tag::NAME, u64::from(id.0));
+    for _ in 0..1000 {
+        let name = format!("{}{:0digits$}", sign.prefix, rng.next_u64() % space);
+        if !named.iter().any(|s| s.name == name) {
+            return name;
+        }
+    }
+    // More soldiers than numbers: the id keeps it unique.
+    format!("{}{}", sign.prefix, id.0)
 }
 
 /// The animator settings of a class: its reload time fits the reload clip.

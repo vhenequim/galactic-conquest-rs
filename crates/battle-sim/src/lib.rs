@@ -45,7 +45,7 @@ pub mod world;
 
 pub use agents::{AgentNote, Agents, NoAgents};
 pub use ids::{BoltId, PostId, SoldierId, TeamId, Tick};
-pub use setup::{Difficulty, MatchConfig, MatchOverrides, MatchSetup};
+pub use setup::{Difficulty, Era, MatchConfig, MatchOverrides, MatchSetup};
 pub use sim::Match;
 pub use soldier::{Soldier, SoldierInput};
 pub use view::{MatchView, TeamView};

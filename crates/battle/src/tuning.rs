@@ -53,7 +53,18 @@ pub struct Tuning {
     pub player: PlayerTuning,
     pub hud: HudTuning,
     pub audio: AudioTuning,
+    /// The real first-person rifle's sight point and pose: the default
+    /// (tuned on the E-11's scope).
     pub viewmodel: ViewmodelTuning,
+    /// The same per first-person weapon model (`rep_1st_weap_inf_rifle`),
+    /// whole: a weapon not listed uses [`Tuning::viewmodel`].
+    pub viewmodels: BTreeMap<String, ViewmodelTuning>,
+    /// How bolts look in an era that colours them by the shooter's
+    /// ordnance (the Clone Wars), per weapon class (`rep_weap_inf_rifle`):
+    /// length and thickness over `bolt`'s, and how many streaks.
+    pub bolt_shapes: BTreeMap<String, BoltShape>,
+    /// Droids breaking into pieces.
+    pub wrecks: WreckTuning,
     pub map: MapTuning,
     /// Being hit and shot at: the view flinch and suppression.
     pub feedback: FeedbackTuning,
@@ -77,6 +88,9 @@ impl Default for Tuning {
             hud: HudTuning::default(),
             audio: AudioTuning::default(),
             viewmodel: ViewmodelTuning::default(),
+            viewmodels: default_viewmodels(),
+            bolt_shapes: default_bolt_shapes(),
+            wrecks: WreckTuning::default(),
             map: MapTuning::default(),
             feedback: FeedbackTuning::default(),
             tells: TellsTuning::default(),
@@ -241,6 +255,11 @@ pub struct CameraTuning {
     pub ads_kick_cut: f32,
     /// Camera roll while sliding, degrees.
     pub slide_roll_deg: f32,
+    /// A camera beside you instead of your eyes, to check how your class
+    /// animates (`--class rep=cis_inf_marine` plays a B1): the offset from
+    /// your feet in your body's frame (metres right, up, back), looking at
+    /// your chest. `None` (the default): first person.
+    pub third_person: Option<[f32; 3]>,
 }
 
 impl Default for CameraTuning {
@@ -258,6 +277,7 @@ impl Default for CameraTuning {
             sway_max_deg: 3.0,
             sway_return: 10.0,
             view_punch_deg: 0.12,
+            third_person: None,
             view_punch_return: 22.0,
             ads_kick_cut: 0.85,
             slide_roll_deg: 2.5,
@@ -375,6 +395,112 @@ pub struct ViewmodelTuning {
 impl Default for ViewmodelTuning {
     fn default() -> Self {
         ViewmodelTuning { sight: [0.0, 0.172, -0.14], eye_relief: 0.2, hip_offset: [0.0, 0.0, 0.0], fov_deg: 55.0 }
+    }
+}
+
+/// The view model tuning of the first-person weapons that differ from the
+/// default: the DC-15A's sight sits lower and nearer than the E-11's scope;
+/// the E-5 (a followed B1) sits further out, so its block does not fill
+/// the bottom of the view when it aims.
+pub fn default_viewmodels() -> BTreeMap<String, ViewmodelTuning> {
+    BTreeMap::from([
+        (
+            "rep_1st_weap_inf_rifle".to_owned(),
+            ViewmodelTuning { sight: [0.0, 0.172, -0.14], eye_relief: 0.2, hip_offset: [0.0, 0.0, 0.0], fov_deg: 55.0 },
+        ),
+        (
+            "cis_1st_weap_inf_rifle".to_owned(),
+            ViewmodelTuning {
+                sight: [0.0, 0.172, -0.14],
+                eye_relief: 0.34,
+                hip_offset: [0.0, 0.0, 0.0],
+                fov_deg: 55.0,
+            },
+        ),
+    ])
+}
+
+/// How a weapon's bolts are drawn in an era that colours them by ordnance.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoltShape {
+    /// Times `bolt.length`.
+    pub length: f32,
+    /// Times `bolt.thickness`.
+    pub thickness: f32,
+    /// Streaks drawn side by side (the B2's doubled bolt: 2); the match
+    /// still fires one bolt.
+    pub streaks: u8,
+    /// Between the streaks' centres, metres.
+    pub spacing: f32,
+}
+
+impl Default for BoltShape {
+    fn default() -> Self {
+        BoltShape { length: 1.0, thickness: 1.0, streaks: 1, spacing: 0.0 }
+    }
+}
+
+/// The Clone Wars rifles' bolts: the DC-15A long and thin, the E-5 short
+/// and fat, the B2's wrist blaster doubled.
+pub fn default_bolt_shapes() -> BTreeMap<String, BoltShape> {
+    BTreeMap::from([
+        ("rep_weap_inf_rifle".to_owned(), BoltShape { length: 1.4, thickness: 0.75, streaks: 1, spacing: 0.0 }),
+        ("cis_weap_inf_rifle".to_owned(), BoltShape { length: 0.55, thickness: 1.8, streaks: 1, spacing: 0.0 }),
+        ("cis_weap_inf_wrist_blaster".to_owned(), BoltShape { length: 0.8, thickness: 1.1, streaks: 2, spacing: 0.06 }),
+    ])
+}
+
+/// A destroyed droid's pieces ([`crate::wrecks`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WreckTuning {
+    /// Seconds a piece lies before it fades.
+    pub life: f32,
+    /// Seconds it takes to fade (it shrinks into the ground).
+    pub fade: f32,
+    /// How fast the pieces fly, times the ODF's `ChunkSpeed`.
+    pub speed_scale: f32,
+    /// Upward speed of a B1's head on a headshot kill, m/s.
+    pub head_pop: f32,
+    /// Seconds the other pieces wait after the head (or the arm) pops.
+    pub pop_lead: f32,
+    /// The share of limb kills where the arm flies off first.
+    pub arm_chance: f32,
+    /// Size of the pieces per class (the B2 breaks into the B1's pieces,
+    /// larger); 1 when not listed.
+    pub scale: BTreeMap<String, f32>,
+    /// Colour the pieces' textures are multiplied by, per class (the B2's
+    /// borrowed tan B1 pieces darkened to its gunmetal); white when not
+    /// listed.
+    pub tint: BTreeMap<String, [f32; 3]>,
+}
+
+impl Default for WreckTuning {
+    fn default() -> Self {
+        WreckTuning {
+            life: 8.0,
+            fade: 1.0,
+            speed_scale: 0.5,
+            head_pop: 6.5,
+            pop_lead: 0.08,
+            arm_chance: 0.4,
+            scale: BTreeMap::from([("cis_inf_rifleman".to_owned(), 1.3)]),
+            tint: BTreeMap::from([("cis_inf_rifleman".to_owned(), [0.3, 0.33, 0.4])]),
+        }
+    }
+}
+
+impl Tuning {
+    /// The view model tuning of a first-person weapon model (`None`: the
+    /// default).
+    pub fn viewmodel_for(&self, weapon: Option<&str>) -> &ViewmodelTuning {
+        weapon.and_then(|w| self.viewmodels.get(&w.to_ascii_lowercase())).unwrap_or(&self.viewmodel)
+    }
+
+    /// How a weapon's bolts are drawn by ordnance.
+    pub fn bolt_shape(&self, weapon: Option<&str>) -> BoltShape {
+        weapon.and_then(|w| self.bolt_shapes.get(&w.to_ascii_lowercase()).copied()).unwrap_or_default()
     }
 }
 
@@ -537,12 +663,32 @@ impl Tuning {
         c(&mut a.footstep_range, 0.0, 1000.0);
         c(&mut a.pain_chance, 0.0, 1.0);
         c(&mut a.low_tickets, 0.0, 1.0);
-        let v = &mut self.viewmodel;
-        for x in v.sight.iter_mut().chain(v.hip_offset.iter_mut()) {
-            c(x, -2.0, 2.0);
+        for v in std::iter::once(&mut self.viewmodel).chain(self.viewmodels.values_mut()) {
+            for x in v.sight.iter_mut().chain(v.hip_offset.iter_mut()) {
+                c(x, -2.0, 2.0);
+            }
+            c(&mut v.eye_relief, 0.0, 2.0);
+            c(&mut v.fov_deg, 20.0, 120.0);
         }
-        c(&mut v.eye_relief, 0.0, 2.0);
-        c(&mut v.fov_deg, 20.0, 120.0);
+        for s in self.bolt_shapes.values_mut() {
+            c(&mut s.length, 0.01, 20.0);
+            c(&mut s.thickness, 0.01, 20.0);
+            s.streaks = s.streaks.clamp(1, 4);
+            c(&mut s.spacing, 0.0, 1.0);
+        }
+        let w = &mut self.wrecks;
+        c(&mut w.life, 0.0, 600.0);
+        c(&mut w.fade, 0.01, 60.0);
+        c(&mut w.speed_scale, 0.0, 10.0);
+        c(&mut w.head_pop, 0.0, 50.0);
+        c(&mut w.pop_lead, 0.0, 2.0);
+        c(&mut w.arm_chance, 0.0, 1.0);
+        for s in w.scale.values_mut() {
+            c(s, 0.1, 10.0);
+        }
+        for t in w.tint.values_mut().flat_map(|t| t.iter_mut()) {
+            c(t, 0.0, 4.0);
+        }
         let f = &mut self.feedback;
         c(&mut f.flinch_deg, 0.0, 10.0);
         c(&mut f.flinch_return, 0.1, 500.0);
@@ -728,6 +874,25 @@ mod tests {
         // The aimed moving penalty is full at the fastest aimed speed.
         let t = Tuning::default();
         assert_eq!(t.weapon.spread.ads_move_speed, t.movement.ads_speed_scale);
+    }
+
+    #[test]
+    fn view_models_and_bolt_shapes_by_weapon() {
+        let t = Tuning::default();
+        // The E-11 (not listed) keeps the default, today's values.
+        assert_eq!(t.viewmodel_for(Some("imp_1st_weap_inf_rifle")), &t.viewmodel);
+        assert_eq!(t.viewmodel_for(None), &t.viewmodel);
+        assert_eq!(t.viewmodel, ViewmodelTuning::default());
+        assert!(t.viewmodels.contains_key("rep_1st_weap_inf_rifle"));
+        let (dc15, e5, b2) = (
+            t.bolt_shape(Some("rep_weap_inf_rifle")),
+            t.bolt_shape(Some("CIS_WEAP_INF_RIFLE")),
+            t.bolt_shape(Some("cis_weap_inf_wrist_blaster")),
+        );
+        assert!(dc15.length > e5.length && dc15.thickness < e5.thickness, "long and thin against short and fat");
+        assert_eq!((b2.streaks, dc15.streaks), (2, 1));
+        assert!((b2.spacing - 0.06).abs() < 1e-6);
+        assert_eq!(t.bolt_shape(Some("imp_weap_inf_rifle")), BoltShape::default());
     }
 
     #[test]

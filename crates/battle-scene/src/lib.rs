@@ -65,6 +65,7 @@ mod convert;
 pub mod geom;
 mod load;
 mod units;
+mod wreck;
 
 pub use arena::{test_arena, test_arena_cw};
 pub use check::CheckReport;
@@ -72,6 +73,7 @@ pub use geom::Aabb;
 pub use units::{
     BoltLook, ConquestRules, ExplosionStats, OrdnanceStats, SoldierStats, Team, TeamClass, UnitData, WeaponStats,
 };
+pub use wreck::{ChunkSpec, Wreck, WreckChunk, WreckExplosion, chunk_specs, load_wreck};
 
 /// Errors from loading a battle. Bad data in a single asset is a warning in
 /// [`BattleScene::warnings`]; only problems that leave no usable map are errors.

@@ -18,11 +18,11 @@ use battle_nav::{NavConfig, NavMesh};
 use battle_scene::BattleScene;
 use battle_sim::classes::{ClassRig, ClassSpec};
 use battle_sim::events::{MatchEvent, Outcome};
-use battle_sim::setup::{HitboxMode, MatchConfig, MatchOverrides, MatchSetup};
+use battle_sim::setup::{HitboxMode, MatchConfig, MatchOverrides, MatchSetup, TeamSetup};
 use battle_sim::soldier::Life;
 use battle_sim::tuning::SimTuning;
 use battle_sim::{
-    AgentNote, Agents, Difficulty, Match, MatchView, PostId, SceneWorld, SoldierId, SoldierInput, TeamId,
+    AgentNote, Agents, Difficulty, Era, Match, MatchView, PostId, SceneWorld, SoldierId, SoldierInput, TeamId,
 };
 use bevy::prelude::*;
 
@@ -123,10 +123,14 @@ pub struct MatchFactory {
     pub world: Arc<SceneWorld>,
     pub nav: Arc<NavMesh>,
     pub tuning: SimTuning,
-    /// Each team slot's rig, when its class loaded.
-    pub rigs: [Option<Arc<ClassRig>>; 2],
+    /// The era the match plays ([`MatchSetup::from_era`]); `None`: today's
+    /// code path ([`MatchSetup::from_scene`]).
+    pub era: Option<Era>,
+    /// The rig of each class of [`MatchSetup::class_names`] (team 1's
+    /// classes, then team 2's), when its asset loaded.
+    pub rigs: Vec<Option<Arc<ClassRig>>>,
     pub overrides: MatchOverrides,
-    /// A human plays (on the Empire's side).
+    /// A human plays (on the era's player side: a clone, or the Empire).
     pub human: bool,
     pub config: MatchConfig,
 }
@@ -141,18 +145,22 @@ impl MatchFactory {
         human: bool,
         tick_hz: u32,
     ) -> MatchFactory {
-        let setup = MatchSetup::from_scene(&data.scene, &overrides, human).ok();
-        let rigs = std::array::from_fn(|slot| {
-            let class = &setup.as_ref()?.teams[slot].class;
-            let asset = data.class_asset(class)?;
-            Some(Arc::new(ClassRig { rig: asset.rig.clone(), hitboxes: asset.hitboxes.clone() }))
-        });
+        let era = data.era.clone();
+        let setup = match_setup(&data.scene, era.as_ref(), &overrides, human).ok();
+        let rigs: Vec<Option<Arc<ClassRig>>> = setup
+            .iter()
+            .flat_map(|s| s.class_names())
+            .map(|class| {
+                let asset = data.class_asset(&class)?;
+                Some(Arc::new(ClassRig { rig: asset.rig.clone(), hitboxes: asset.hitboxes.clone() }))
+            })
+            .collect();
         let t = std::time::Instant::now();
         let cfg = NavConfig::from_movement(&tuning.movement);
         let nav = Arc::new(NavMesh::load_or_build(&data.scene, &data.world, &cfg, Some(&PathBuf::from("out/nav"))));
         info!("navigation ready in {:.0} ms: {:?}", t.elapsed().as_secs_f64() * 1000.0, nav.report());
         let threads = std::thread::available_parallelism().map_or(0, |n| (n.get() / 2).min(4));
-        let rigged = rigs.iter().all(Option::is_some);
+        let rigged = !rigs.is_empty() && rigs.iter().all(Option::is_some);
         let config = MatchConfig {
             tick_hz: tick_hz.clamp(10, 1000),
             threads,
@@ -164,6 +172,7 @@ impl MatchFactory {
             world: data.world.clone(),
             nav,
             tuning,
+            era,
             rigs,
             overrides,
             human,
@@ -173,11 +182,16 @@ impl MatchFactory {
 
     /// A fresh match and its brains.
     pub fn build(&self) -> Result<(Match, Brains), String> {
-        let setup = MatchSetup::from_scene(&self.scene, &self.overrides, self.human).map_err(|e| e.to_string())?;
-        let classes = (0..2)
-            .map(|slot| {
-                let class = &setup.teams[slot].class;
-                ClassSpec::new(class, &self.tuning, self.scene.unit(class), self.rigs[slot].clone())
+        let setup =
+            match_setup(&self.scene, self.era.as_ref(), &self.overrides, self.human).map_err(|e| e.to_string())?;
+        // One spec per class, in `class_names` order, each with its rig.
+        let classes = setup
+            .class_names()
+            .iter()
+            .enumerate()
+            .map(|(i, class)| {
+                let rig = self.rigs.get(i).cloned().flatten();
+                ClassSpec::new(class, &self.tuning, self.scene.unit(class), rig)
             })
             .collect();
         let settings = AiSettings::from_setup(&setup);
@@ -197,6 +211,20 @@ impl MatchFactory {
     pub fn brains(&self, m: &Match, difficulty: [Difficulty; 2]) -> Brains {
         let settings = AiSettings { difficulty, ..AiSettings::from_setup(m.setup()) };
         Brains::new(&m.view(), self.nav.clone(), settings)
+    }
+}
+
+/// A match's setup: from the era when there is one
+/// ([`MatchSetup::from_era`]), else from the scene as before eras.
+pub fn match_setup(
+    scene: &BattleScene,
+    era: Option<&Era>,
+    overrides: &MatchOverrides,
+    human: bool,
+) -> Result<MatchSetup, battle_sim::setup::SetupError> {
+    match era {
+        Some(e) => MatchSetup::from_era(scene, e, overrides, human),
+        None => MatchSetup::from_scene(scene, overrides, human),
     }
 }
 
@@ -237,9 +265,15 @@ pub fn side_name(side: &str) -> String {
     }
 }
 
+/// A team's name on the score: the era's (`Republic`, `Separatists`),
+/// else its side's ([`side_name`]).
+pub fn display_name(t: &TeamSetup) -> String {
+    t.display.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| side_name(&t.side))
+}
+
 /// A team's display name in a match.
 pub fn team_name(m: &Match, team: TeamId) -> String {
-    side_name(&m.setup().team(team).side)
+    display_name(m.setup().team(team))
 }
 
 /// A soldier by `me` (the human), id number or name (any case).
@@ -272,6 +306,7 @@ pub fn find_team(setup: &MatchSetup, who: &str) -> Option<TeamId> {
                 || t.team.0.to_string() == who
                 || t.name.eq_ignore_ascii_case(who)
                 || side_name(&t.side).eq_ignore_ascii_case(who)
+                || display_name(t).eq_ignore_ascii_case(who)
         })
         .map(|t| t.team)
 }
@@ -501,6 +536,30 @@ mod tests {
         assert_eq!(find_team(m.setup(), "2"), Some(TeamId::TWO));
         assert_eq!(find_team(m.setup(), "rebels"), Some(TeamId::TWO));
         assert_eq!(team_name(&m, TeamId::ONE), "Empire");
+        assert_eq!(team_name(&m, TeamId::TWO), "Rebels");
+    }
+
+    /// The Clone Wars arena: the era's names on the score, one rig slot per
+    /// class (clone, B1, B2), call signs in place of IMP-01.
+    #[test]
+    fn the_clone_wars_names_its_teams_and_classes() {
+        let data = MapData::synthetic(battle_scene::test_arena_cw()).with_era(Era::named("cw"));
+        let f = MatchFactory::new(&data, SimTuning::default(), MatchOverrides::default(), true, 120);
+        assert_eq!(f.rigs.len(), 3, "every class index gets a rig slot");
+        let (m, _) = f.build().unwrap();
+        assert_eq!(team_name(&m, TeamId::ONE), "Republic");
+        assert_eq!(team_name(&m, TeamId::TWO), "Separatists");
+        assert_eq!(find_team(m.setup(), "separatists"), Some(TeamId::TWO));
+        let names: Vec<&str> = m.classes().iter().map(|c| c.class.as_str()).collect();
+        assert_eq!(names, ["rep_inf_ep3_rifleman", "cis_inf_marine", "cis_inf_rifleman"]);
+        let me = m.soldier(m.human().unwrap()).unwrap();
+        assert_eq!(me.class, 0);
+        assert!(me.name.starts_with("CT-"), "{}", me.name);
+        // The GCW still says Empire.
+        let gcw = MapData::synthetic(battle_scene::test_arena()).with_era(Era::named("gcw"));
+        let (m, _) =
+            MatchFactory::new(&gcw, SimTuning::default(), MatchOverrides::default(), true, 120).build().unwrap();
+        assert_eq!((team_name(&m, TeamId::ONE), team_name(&m, TeamId::TWO)), ("Empire".into(), "Rebels".into()));
     }
 
     /// The fixed step in an app without a window: the human spawns where

@@ -35,6 +35,10 @@ pub struct SteerAgent {
     pub grounded: bool,
     /// The soldier's id (in doorways the higher id yields).
     pub id: u16,
+    /// The soldier's top speed as a share of the nominal speeds below
+    /// (1; a B2, which walks at 4.2 m/s, 0.6). Scales the stuck test, so a
+    /// slow class is not taken for stuck at its own full speed.
+    pub speed_scale: f32,
 }
 
 /// Another soldier nearby.
@@ -473,7 +477,7 @@ impl Follower {
             && !yielding
         {
             let rate = (progress - p0) / (self.clock - t0);
-            if rate < STUCK_SHARE * self.last_speed.nominal() {
+            if rate < STUCK_SHARE * self.last_speed.nominal() * me.speed_scale {
                 self.stuck_time += dt;
             } else {
                 self.stuck_time = 0.0;
@@ -654,7 +658,8 @@ mod tests {
         let scene = battle_scene::test_arena();
         let nav = NavMesh::build(&scene, &battle_sim::SceneWorld::build(&scene), &Default::default());
         let mut f = Follower::new(path, 0.5);
-        let mut me = SteerAgent { feet: o, velocity: Vec3::ZERO, radius: 0.35, grounded: true, id: 0 };
+        let mut me =
+            SteerAgent { feet: o, velocity: Vec3::ZERO, radius: 0.35, grounded: true, id: 0, speed_scale: 1.0 };
         let s = f.steer(&me, &nav, &[], 0.01);
         assert!(s.dir.abs_diff_eq(Vec3::X, 1e-5) && s.status == FollowStatus::Moving, "{s:?}");
         // Near the corner the carrot is already round it.

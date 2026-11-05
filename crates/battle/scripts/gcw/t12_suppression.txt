@@ -1,0 +1,31 @@
+# GCW copy (CW1b): today's script for the Galactic Civil War, unchanged below.
+# Run it with --era gcw, and scripts/gcw/t12_suppression.txt in place of scripts/t12_suppression.txt.
+# T2 hit feedback in a real fight on Mos Eisley: the street east of the
+# cantina where the squads from cp1 meet the rebels (as s2_player.txt),
+# standing in the open so bolts pass close. Near misses darken the screen's
+# edges and sway the view (suppression); hits flinch it and redden it.
+# God mode keeps the player alive. Run from the repository root:
+#   cargo run --release -p battle -- --seed 3 --mute --script crates/battle/scripts/t12_suppression.txt
+# Screenshots go to out/t12/.
+
+0.00  god     on
+0.30  spawn   cp1
+2.00  tp      76 0 86 90 0
+10.50 aim     nearest
+10.50 ads     on
+11.00 shot    out/t12/fight_01.png
+11.20 fire    on
+12.00 fire    off
+12.40 shot    out/t12/fight_02.png
+13.00 shot    out/t12/fight_03.png
+13.20 fire    on
+14.00 fire    off
+14.30 shot    out/t12/fight_04.png
+15.00 ads     off
+15.20 shot    out/t12/fight_05.png
+16.00 shot    out/t12/fight_06.png
+17.00 shot    out/t12/fight_07.png
+18.00 shot    out/t12/fight_08.png
+19.00 shot    out/t12/fight_09.png
+20.00 shot    out/t12/fight_10.png
+20.20 quit

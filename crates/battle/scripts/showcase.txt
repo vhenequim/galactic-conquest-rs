@@ -1,17 +1,17 @@
-# Gunplay showcase in the test arena: hip fire and ADS at the rebels
+# Gunplay showcase in the test arena: hip fire and ADS at the droids
 # standing at cp2, an uncompensated and a compensated burst into the long
 # wall, a slide, the debug overlay.
 # Run from the repository root:
-#   cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
+#   cargo run --release -p battle -- --arena --era cw --script crates/battle/scripts/showcase.txt --mute
 # Times are simulation seconds; screenshots go to out/battle/. The S1
-# dummies are gone: the targets are the match's rebel mannequins (bots
+# dummies are gone: the targets are the match's droid mannequins (bots
 # stand at cp2 until the AI moves them). Shots, bolts and hits come from
 # the match's weapons.
 
 0.00  spawn   cp1
 0.00  god     on
 
-# Hip fire at the rebels at cp2, about 15 m away.
+# Hip fire at the droids at cp2, about 15 m away.
 0.20  tp      6 0 0 242 -3
 0.50  fire    on
 0.69  shot    out/battle/hip_fire.png

@@ -1,0 +1,61 @@
+# GCW copy (CW1b): today's script for the Galactic Civil War, unchanged below.
+# Run it with --arena (the GCW arena: with no --era, --arena is the GCW's), and scripts/gcw/showcase.txt in place of scripts/showcase.txt.
+# Gunplay showcase in the test arena: hip fire and ADS at the rebels
+# standing at cp2, an uncompensated and a compensated burst into the long
+# wall, a slide, the debug overlay.
+# Run from the repository root:
+#   cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
+# Times are simulation seconds; screenshots go to out/battle/. The S1
+# dummies are gone: the targets are the match's rebel mannequins (bots
+# stand at cp2 until the AI moves them). Shots, bolts and hits come from
+# the match's weapons.
+
+0.00  spawn   cp1
+0.00  god     on
+
+# Hip fire at the rebels at cp2, about 15 m away.
+0.20  tp      6 0 0 242 -3
+0.50  fire    on
+0.69  shot    out/battle/hip_fire.png
+0.70  fire    off
+
+# Aimed down sights.
+1.20  ads     on
+1.60  shot    out/battle/ads.png
+1.70  fire    on
+1.89  shot    out/battle/ads_fire.png
+2.00  fire    off
+2.00  ads     off
+
+# A 2 s hip burst at the long wall 10 m away, not compensated: the view
+# climbs and sways, the crosshair blooms, the scorch marks show the pattern.
+2.60  tp      -8 0 10 180 0
+3.00  shot    out/battle/burst_before.png
+3.00  fire    on
+4.01  shot    out/battle/burst_streak.png
+5.00  shot    out/battle/burst_after.png
+5.00  fire    off
+5.80  shot    out/battle/burst_recovered.png
+
+# The same aimed, pulling down against the climb.
+6.20  tp      6 0 10 180 0
+6.20  ads     on
+6.60  fire    on
+6.60  look    0 -3.5 1.33
+7.93  look    0 -0.8 0.67
+8.60  shot    out/battle/burst_compensated.png
+8.60  fire    off
+8.60  ads     off
+9.40  shot    out/battle/compensated_recovered.png
+
+# A slide from a sprint, with the debug overlay.
+10.00 debug   on
+10.00 tp      -25 0 -5 270 0
+10.10 move    1 0
+10.10 sprint  on
+11.00 crouch  on
+11.25 shot    out/battle/slide.png
+11.90 crouch  off
+11.90 sprint  off
+11.90 move    0 0
+12.20 quit

@@ -1,4 +1,6 @@
-//! The lab's regression tests (design section 7).
+//! The lab's regression tests (design section 7) for the GCW era
+//! (`tat2g_con`, the Empire against the Rebels); the Clone Wars have their
+//! own in `regression_cw.rs`.
 //!
 //! Always: determinism on the test arena, and 8 v 8 arena matches that
 //! finish. Ignored because they need the install (`cargo test --release -p
@@ -73,8 +75,10 @@ fn arena_8v8_matches_finish_with_kills() {
     // changes are guarded by the tat2 tests (every team captures).
 }
 
+/// Mos Eisley in the GCW era (`tat2g_con`), as `battle-lab run --mission
+/// tat2g_con` loads it.
 fn tat2() -> Option<Lab> {
-    match Lab::mission("tat2g_con", None) {
+    match Lab::mission("tat2g_con", None, battle_sim::Era::for_mission("tat2g_con")) {
         Ok(l) => Some(l),
         Err(e) => {
             eprintln!("skipped: {e:#}");

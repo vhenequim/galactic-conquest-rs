@@ -1,14 +1,18 @@
 //! `battle`: the first-person shooter of the battles, built with Bevy: a
-//! Conquest match on Mos Eisley (`tat2g_con`, read from the install) with
-//! bots on both teams, or an 8 v 8 match in a test arena. See the "Battle"
-//! section of the README and `docs/design/s2-bots.md`.
+//! Conquest match on Mos Eisley (read from the install) with bots on both
+//! teams, or an 8 v 8 match in a test arena. The era ([`era`]) decides
+//! who fights: the Clone Wars by default (`tat2c_con`: you are a clone
+//! against B1 and B2 droids), the Galactic Civil War with `--era gcw`
+//! (`tat2g_con`). See the "Battle" section of the README,
+//! `docs/design/s2-bots.md` and `docs/design/clone-wars.md`.
 //!
 //! * The match is a [`battle_sim::Match`] ([`game`]): stepped in
 //!   `FixedUpdate` (120 Hz by default) with the bots' [`battle_ai::Brains`]
 //!   and the human's input ([`player`]), its events forwarded as messages.
 //!   Everything drawn is interpolated between steps.
 //! * Drawing it: [`soldiers`] (every soldier's rig or mannequin),
-//!   [`combat`] and [`effects`] (bolts, impacts, muzzle lights), [`posts`]
+//!   [`combat`] and [`effects`] (bolts, impacts, muzzle lights), [`wrecks`]
+//!   (droids breaking into pieces), [`posts`]
 //!   (command posts by owner), [`camera`] and [`viewmodel`] / [`fpview`]
 //!   (the first-person view, following a soldier, the free camera).
 //! * The HUD: [`hud`] (crosshair, hit markers, health, ammo, F3), [`screens`]
@@ -34,6 +38,7 @@ pub mod camera;
 pub mod colliders;
 pub mod combat;
 pub mod effects;
+pub mod era;
 pub mod feedback;
 pub mod fpview;
 pub mod game;
@@ -52,6 +57,7 @@ pub mod tells;
 pub mod terrain;
 pub mod tuning;
 pub mod viewmodel;
+pub mod wrecks;
 
 // The pure simulation modules moved to `battle-sim` for S2; their old paths stay.
 pub use battle_sim::{ballistics, collide, hitbox, movement, weapon};
@@ -172,6 +178,8 @@ impl Plugin for BattlePlugin {
             .init_resource::<ProfileWatch>()
             .init_resource::<camera::CameraView>()
             .init_resource::<combat::BoltViews>()
+            .init_resource::<combat::BoltLooks>()
+            .init_resource::<wrecks::Wrecked>()
             .init_resource::<soldiers::SoldierMuzzles>()
             .init_resource::<soldiers::RigLod>()
             .init_resource::<minimap::TeamSight>()
@@ -191,6 +199,7 @@ impl Plugin for BattlePlugin {
                     camera::spawn_rig,
                     fpview::spawn_viewmodel.after(camera::spawn_rig),
                     effects::setup_effects,
+                    wrecks::setup_wrecks,
                     soldiers::spawn_soldier_views,
                     posts::spawn_posts,
                     minimap::setup_map_assets,
@@ -212,8 +221,11 @@ impl Plugin for BattlePlugin {
                     screens::spawn_input,
                     camera::fly_camera,
                     camera::update_camera,
+                    wrecks::break_droids,
                     soldiers::draw_soldiers,
+                    fpview::switch_viewmodel,
                     fpview::animate_viewmodel,
+                    combat::update_bolt_looks,
                     combat::route_events,
                     combat::sync_bolts,
                 )
@@ -358,8 +370,10 @@ pub struct Options {
     pub muted: bool,
     pub debug_overlay: bool,
     pub tick_hz: f64,
-    /// The mission to play (`tat2g_con`); `None` for the test arena.
+    /// The mission to play (`tat2c_con`); `None` for the test arena.
     pub mission: Option<String>,
+    /// How the era is picked ([`era::choose`]).
+    pub era: era::EraPick,
     /// The install's `_lvl_pc` folder; found automatically when `None`.
     pub lvl_dir: Option<PathBuf>,
     /// Benchmark mode: run this many seconds without v-sync, print the
@@ -374,6 +388,43 @@ pub struct Options {
     pub bots: bool,
     /// The soldiers' drawing shortcuts ([`soldiers::RigLod`]).
     pub rig_lod: bool,
+}
+
+/// The start line: each team's side, classes with their counts (`cis 24
+/// cis_inf_marine + 6 cis_inf_rifleman`; one class shows alone, as
+/// before eras), units, tickets and difficulty, the seed, and the teams'
+/// names with the human's first: `the human plays for Republic against
+/// Separatists`.
+pub fn match_line(s: &battle_sim::MatchSetup, spectate: bool) -> String {
+    let team = |t: &battle_sim::setup::TeamSetup| {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for n in 0..usize::from(t.units) {
+            let c = s.class_of(t.team, n);
+            match counts.iter_mut().find(|(k, _)| *k == c) {
+                Some((_, k)) => *k += 1,
+                None => counts.push((c, 1)),
+            }
+        }
+        let classes = match counts.as_slice() {
+            [(c, _)] => (*c).to_owned(),
+            _ => counts.iter().map(|(c, n)| format!("{n} {c}")).collect::<Vec<_>>().join(" + "),
+        };
+        format!("{} {classes} ({} units, {} tickets, {})", t.side, t.units, t.tickets, t.difficulty)
+    };
+    let names = |first: usize| {
+        let (a, b) = (&s.teams[first], &s.teams[1 - first]);
+        format!("{} against {}", game::display_name(a), game::display_name(b))
+    };
+    format!(
+        "match: {} vs {}, seed {}, {}",
+        team(&s.teams[0]),
+        team(&s.teams[1]),
+        s.seed,
+        match s.human {
+            Some(t) if !spectate => format!("the human plays for {}", names(t.slot())),
+            _ => format!("spectating {}", names(0)),
+        }
+    )
 }
 
 /// Frame length of scripted runs: every frame advances the simulation by
@@ -393,23 +444,24 @@ pub fn run(opts: Options) -> AppExit {
             (Tuning::default(), Some(e.to_string()))
         }
     };
-    let loaded = opts.mission.as_deref().and_then(|m| match level::MapData::load(m, opts.lvl_dir.clone()) {
-        Ok(d) => {
-            eprintln!(
-                "loaded {m} in {:.0} ms (scene {:.0} ms, soldiers {:.0} ms, lights {:.0} ms, collision {:.0} ms)",
-                d.report.total.as_secs_f64() * 1000.0,
-                d.report.scene.as_secs_f64() * 1000.0,
-                d.report.soldiers.as_secs_f64() * 1000.0,
-                d.report.atmosphere.as_secs_f64() * 1000.0,
-                d.report.world.as_secs_f64() * 1000.0
-            );
-            Some(d)
-        }
-        Err(e) => {
-            eprintln!("warning: {e}; playing the test arena instead");
-            None
-        }
-    });
+    let loaded =
+        opts.mission.as_deref().and_then(|m| match level::MapData::load_with(m, opts.lvl_dir.clone(), &opts.era) {
+            Ok(d) => {
+                eprintln!(
+                    "loaded {m} in {:.0} ms (scene {:.0} ms, soldiers {:.0} ms, lights {:.0} ms, collision {:.0} ms)",
+                    d.report.total.as_secs_f64() * 1000.0,
+                    d.report.scene.as_secs_f64() * 1000.0,
+                    d.report.soldiers.as_secs_f64() * 1000.0,
+                    d.report.atmosphere.as_secs_f64() * 1000.0,
+                    d.report.world.as_secs_f64() * 1000.0
+                );
+                Some(d)
+            }
+            Err(e) => {
+                eprintln!("warning: {e}; playing the test arena instead");
+                None
+            }
+        });
     let is_map = loaded.is_some();
     // The game's sounds come from the same install as the map.
     let sound_dir = is_map
@@ -417,7 +469,7 @@ pub fn run(opts: Options) -> AppExit {
             opts.lvl_dir.clone().or_else(|| swbf_assets::install::find().map(|r| swbf_assets::install::lvl_dir(&r)))
         })
         .flatten();
-    let data = std::sync::Arc::new(loaded.unwrap_or_else(arena::data));
+    let data = std::sync::Arc::new(loaded.unwrap_or_else(|| arena::data_for(&opts.era)));
     // The match plays the file's numbers with each class's own on top.
     let sim_tuning = tuning.sim();
     if tuning.map.unit_stats
@@ -441,24 +493,12 @@ pub fn run(opts: Options) -> AppExit {
     };
     {
         let s = game.setup();
-        eprintln!(
-            "match: {} {} ({} units, {} tickets, {}) vs {} {} ({} units, {} tickets, {}), seed {}, {}",
-            s.teams[0].side,
-            s.teams[0].class,
-            s.teams[0].units,
-            s.teams[0].tickets,
-            s.teams[0].difficulty,
-            s.teams[1].side,
-            s.teams[1].class,
-            s.teams[1].units,
-            s.teams[1].tickets,
-            s.teams[1].difficulty,
-            s.seed,
-            match s.human {
-                Some(t) if !opts.spectate => format!("the human plays for {}", s.teams[t.slot()].side),
-                _ => "spectating".to_string(),
-            }
-        );
+        if let Some(e) = &data.era {
+            // The class the human really plays (`--class` may change it).
+            let you = s.human.map_or(data.player_class.as_str(), |t| s.class_of(t, 0));
+            eprintln!("era: {} ({}), you play {you}", e.name, data.scene.mission);
+        }
+        eprintln!("{}", match_line(s, opts.spectate));
         if let Some(e) = brains.profile_error() {
             eprintln!("warning: bot profiles: {e}");
         }
@@ -563,5 +603,25 @@ mod tests {
         new.input.vsync = false;
         keep_runtime_settings(&mut new, &old, true);
         assert!(!new.input.vsync);
+    }
+
+    #[test]
+    fn the_start_line_names_classes_and_teams() {
+        let cw = battle_sim::Era::clone_wars();
+        let scene = battle_scene::test_arena_cw();
+        let o = battle_sim::MatchOverrides { seed: Some(2), ..Default::default() };
+        let setup = battle_sim::MatchSetup::from_era(&scene, &cw, &o, true).unwrap();
+        assert_eq!(
+            match_line(&setup, false),
+            "match: rep rep_inf_ep3_rifleman (24 units, 50 tickets, normal) vs cis 20 cis_inf_marine + \
+             5 cis_inf_rifleman (25 units, 50 tickets, normal), seed 2, the human plays for Republic against \
+             Separatists"
+        );
+        let gcw = battle_sim::MatchSetup::from_scene(&battle_scene::test_arena(), &o, false).unwrap();
+        assert_eq!(
+            match_line(&gcw, true),
+            "match: imp imp_inf_rifleman (8 units, 50 tickets, normal) vs all all_inf_rifleman \
+             (8 units, 50 tickets, normal), seed 2, spectating Empire against Rebels"
+        );
     }
 }

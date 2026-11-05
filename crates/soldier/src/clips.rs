@@ -121,7 +121,11 @@ impl Clip {
                 continue;
             }
             let rotations: Vec<Quat> = t.rotations.iter().map(|&q| space::quat(q)).collect();
-            let keep = translations == Translations::All || Some(joint) == root || Some(joint) == body;
+            let keep = match translations {
+                Translations::All => true,
+                Translations::RootsOnly => Some(joint) == root || Some(joint) == body,
+                Translations::BindWrists => !skeleton.joints[joint].name.to_ascii_lowercase().ends_with("_wrist"),
+            };
             let mut translations: Vec<Vec3> = if keep {
                 t.translations.iter().map(|&p| space::point(p)).collect()
             } else {
@@ -179,6 +183,11 @@ pub enum Translations {
     /// every other joint keeps the skeleton's bind translation. For rigs
     /// whose bone lengths differ from the clips' (the droids).
     RootsOnly,
+    /// Every translation but the wrists', which keep the bind's forearm
+    /// length: the B2's first-person clips (`sbdroidfp`) stretch its
+    /// forearm from the model's 0.27 m to 0.37 m, which tore its hand off
+    /// the wrist blaster.
+    BindWrists,
 }
 
 /// Entry `i` of a per-frame list that may hold a single constant entry.

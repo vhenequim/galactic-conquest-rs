@@ -647,6 +647,29 @@ pub const HEAD_BACK_DEPTH: f32 = 0.08;
 /// not chest, metres. The clone's chest ends 1 cm below its shoulders.
 pub const CHEST_TOP_MARGIN: f32 = 0.06;
 
+/// [`HEAD_AREA_MAX`] for a head taken from the chest (the B2's flat dome,
+/// two capsules): measured on the B2 (CW1b), the most that keeps its head
+/// zone within 1.2 times the dome side-on while 85% of the dome's rays
+/// from the front still meet it.
+pub const TRUNK_HEAD_AREA_MAX: f32 = 1.08;
+
+/// On a model whose head comes from its chest (the B2), the chest vertices
+/// up to this far below the head's lowest vertex and more than
+/// [`HEAD_BACK_DEPTH`] behind the chest joint are the top of its back
+/// plate: they get a torso capsule of their own (`back_top`), so the chest
+/// can stop under the dome without leaving the head zone on the back,
+/// metres.
+pub const BACK_TOP_DROP: f32 = 0.10;
+
+/// On a model whose head comes from its chest, the shoulder end of each
+/// upper arm's capsule is moved this many radii along the arm: a bulky
+/// shoulder capsule (the B2's) otherwise reaches above its shoulder and
+/// hides the dome from the side.
+pub const SHOULDER_INSET: f32 = 0.5;
+
+/// The name of the back plate's top capsule ([`BACK_TOP_DROP`]).
+pub const BACK_TOP: &str = "back_top";
+
 /// Cell size of the silhouettes [`HitboxRig::fit_model`] scales on, metres.
 pub const FIT_CELL: f32 = 0.02;
 
@@ -682,7 +705,8 @@ pub struct FitReport {
     /// Where the visible head's vertices came from: `bone_head`, or the
     /// chest above the shoulders for a model with none (the B2).
     pub head_from_trunk: bool,
-    /// The head is two capsules ([`HEAD_SPLIT_ASPECT`]).
+    /// The head is two capsules: a long head ([`HEAD_SPLIT_ASPECT`], the
+    /// B1's), or a flat dome taken from the chest (the B2's).
     pub split_head: bool,
 }
 
@@ -1003,6 +1027,15 @@ impl HitboxRig {
         let mut split_head = false;
         // A trunk capsule's other orientation, by capsule index.
         let mut alt_of: Vec<(usize, (Vec3, Vec3, f32))> = Vec::new();
+        // The lowest head vertex (bind pose).
+        let head_part = SOLDIER_PARTS.iter().position(|p| p.zone == Zone::Head);
+        let head_bottom = model
+            .parts
+            .iter()
+            .zip(&labels)
+            .flat_map(|(p, l)| p.mesh.positions.iter().zip(l).filter(|(_, l)| l.is_some() && **l == head_part))
+            .map(|(q, _)| q[1])
+            .reduce(f32::min);
         for (p, spec) in SOLDIER_PARTS.iter().enumerate() {
             let Some(primary) = skeleton.find(spec.joints[0]) else { continue };
             let mut labelled: Vec<(usize, Vec3)> = Vec::new();
@@ -1053,7 +1086,21 @@ impl HitboxRig {
             // A head much longer than it is thick (the B1's: a skull and a
             // snout) is two capsules, one per half along its length.
             let mut pieces: Vec<Vec<usize>> = vec![(0..points.len()).collect()];
-            if spec.zone == Zone::Head && length(sub(b, a)) + 2.0 * r > HEAD_SPLIT_ASPECT * 2.0 * r {
+            // A head taken from the chest (the B2's dome: wide, deep and
+            // flat) is two capsules lying across the body, its front and
+            // its back half: one round capsule stood above the dome's sides,
+            // where the chest and the shoulders hid it side-on.
+            let flat_head = head_from_trunk && spec.zone == Zone::Head;
+            if flat_head {
+                let axis = to_local.rotate(forward);
+                let along: Vec<f32> = points.iter().map(|&q| dot(q, axis)).collect();
+                let mid = percentile(along.clone(), 0.5);
+                let (back, front): (Vec<usize>, Vec<usize>) = (0..points.len()).partition(|&i| along[i] <= mid);
+                if back.len() >= MIN_PART_VERTICES && front.len() >= MIN_PART_VERTICES {
+                    pieces = vec![front, back];
+                    split_head = true;
+                }
+            } else if spec.zone == Zone::Head && length(sub(b, a)) + 2.0 * r > HEAD_SPLIT_ASPECT * 2.0 * r {
                 let axis = normalize_or(sub(b, a), [0.0, 1.0, 0.0]);
                 let along: Vec<f32> = points.iter().map(|&q| dot(q, axis)).collect();
                 let mid = percentile(along.clone(), 0.5);
@@ -1065,8 +1112,13 @@ impl HitboxRig {
             }
             for (k, piece) in pieces.iter().enumerate() {
                 let pts: Vec<Vec3> = piece.iter().map(|&i| points[i]).collect();
-                let (a, b, mut r) =
-                    if pieces.len() == 1 { (a, b, r) } else { head_fit(&pts, to_local.rotate(forward)) };
+                let (a, b, mut r) = if flat_head {
+                    fit_capsule_along(&pts, to_local.rotate(across), FIT_COVERAGE)
+                } else if pieces.len() == 1 {
+                    (a, b, r)
+                } else {
+                    head_fit(&pts, to_local.rotate(forward))
+                };
                 let mut joints: Vec<usize> = piece.iter().map(|&i| labelled[i].0).collect();
                 joints.sort_unstable();
                 joints.dedup();
@@ -1091,54 +1143,108 @@ impl HitboxRig {
                 });
                 owner.push(p);
             }
+            // The top of the back plate behind a dome taken from the chest:
+            // a torso capsule of its own, which the caps below leave alone.
+            if head_from_trunk
+                && spec.name == "chest"
+                && let Some(bottom) = head_bottom
+            {
+                let at = skeleton.joints[primary].bind_model.translation;
+                let top: Vec<Vec3> = labelled
+                    .iter()
+                    .zip(&points)
+                    .filter(|((_, q), _)| q[1] > bottom - BACK_TOP_DROP && dot(sub(*q, at), forward) < -HEAD_BACK_DEPTH)
+                    .map(|(_, &local)| local)
+                    .collect();
+                if top.len() >= MIN_PART_VERTICES {
+                    let (a, b, r) = fit_capsule_along(&top, to_local.rotate(across), FIT_COVERAGE);
+                    capsules.push(Capsule {
+                        name: BACK_TOP.to_owned(),
+                        joint: primary,
+                        a,
+                        b,
+                        radius: r,
+                        zone: spec.zone,
+                        damage_multiplier: multipliers.of(spec.zone),
+                        fitted_to: vec![primary],
+                        coverage: coverage(&top, a, b, r),
+                    });
+                    owner.push(p);
+                }
+            }
         }
         let fitted = HitboxRig { capsules };
 
         // The chest stops where the head starts, and at most
         // CHEST_TOP_MARGIN above the shoulders: a trunk capsule's top (bind
         // pose) stays below both, its ends lowered as far as that takes,
-        // whatever its radius. (A head made from the chest, the B2's, sits
-        // in front of the chest's top instead, and only the shoulders hold
-        // the chest, which then hides the head from behind as the back
-        // plate does.) A trunk capsule grows no thicker than
+        // whatever its radius. A trunk capsule grows no thicker than
         // TRUNK_MAX_RADIUS unless its vertices need it, so the hips do not
         // swallow the hands.
-        let head_part = SOLDIER_PARTS.iter().position(|p| p.zone == Zone::Head);
-        let head_bottom = model
-            .parts
-            .iter()
-            .zip(&labels)
-            .flat_map(|(p, l)| p.mesh.positions.iter().zip(l).filter(|(_, l)| l.is_some() && **l == head_part))
-            .map(|(q, _)| q[1])
-            .reduce(f32::min)
-            .filter(|_| !head_from_trunk);
+        //
+        // A head made from the chest (the B2's dome) holds the chest under
+        // it too (CW1b; before, only the shoulders held it there): the
+        // chest's top otherwise reached over the dome's
+        // lower half and, wider than the dome, hid it side-on. The back
+        // plate's top keeps its own capsule (`back_top`, not held), so the
+        // head zone does not show on the back; the upper arms are held under
+        // the dome as well and their shoulder ends moved in by
+        // SHOULDER_INSET radii, so the shoulder capsules do not hide it.
         let top_cap = [shoulder_top(skeleton, model).map(|t| t + CHEST_TOP_MARGIN), head_bottom]
             .into_iter()
             .flatten()
             .reduce(f32::min);
         // A capsule of part `p` scaled by `f`, held under the caps; and
         // whether a cap held it.
+        // Holds a capsule's ends (bind pose) at most `cap` minus its radius
+        // high; true when it moved one.
+        let hold = |c: &mut Capsule, cap: f32| -> bool {
+            let bind = skeleton.joints[c.joint].bind_model;
+            let to_local = bind.inverse();
+            let room = cap - c.radius;
+            let mut held = false;
+            for end in [&mut c.a, &mut c.b] {
+                let mut q = bind.apply(*end);
+                if q[1] > room {
+                    q[1] = room;
+                    *end = to_local.apply(q);
+                    held = true;
+                }
+            }
+            held
+        };
         let place = |c: &Capsule, p: usize, f: f32| -> (Capsule, bool) {
             let mut c = c.clone();
+            if c.name == BACK_TOP {
+                c.radius *= f.min(1.0);
+                return (c, false);
+            }
             if !SOLDIER_PARTS[p].trunk {
                 c.radius *= f;
+                if head_from_trunk
+                    && SOLDIER_PARTS[p].name.ends_with("upperarm")
+                    && let Some(bottom) = head_bottom
+                {
+                    // The shoulder end is the one nearer the joint.
+                    let near_a = length(c.a) <= length(c.b);
+                    let (near, far) = if near_a { (c.a, c.b) } else { (c.b, c.a) };
+                    let along = sub(far, near);
+                    let step = (SHOULDER_INSET * c.radius).min(length(along));
+                    let moved = add(near, scale(normalize_or(along, [0.0; 3]), step));
+                    if near_a {
+                        c.a = moved;
+                    } else {
+                        c.b = moved;
+                    }
+                    hold(&mut c, bottom);
+                }
                 return (c, false);
             }
             let thick = (TRUNK_MAX_RADIUS / c.radius).max(1.0);
             c.radius *= f.min(thick);
             let mut held = f > thick;
             if let Some(cap) = top_cap {
-                let bind = skeleton.joints[c.joint].bind_model;
-                let to_local = bind.inverse();
-                let room = cap - c.radius;
-                for end in [&mut c.a, &mut c.b] {
-                    let mut q = bind.apply(*end);
-                    if q[1] > room {
-                        q[1] = room;
-                        *end = to_local.apply(q);
-                        held = true;
-                    }
-                }
+                held |= hold(&mut c, cap);
             }
             (c, held)
         };
@@ -1201,7 +1307,7 @@ impl HitboxRig {
         let mut capped: Vec<&'static str> = Vec::new();
         for &p in &parts {
             let (cover, area) = if SOLDIER_PARTS[p].zone == Zone::Head {
-                (HEAD_COVER, HEAD_AREA_MAX)
+                (HEAD_COVER, if head_from_trunk { TRUNK_HEAD_AREA_MAX } else { HEAD_AREA_MAX })
             } else {
                 (PART_COVER, PART_AREA_MAX)
             };

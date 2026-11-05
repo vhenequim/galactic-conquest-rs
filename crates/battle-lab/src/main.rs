@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use battle_ai::duel::{DuelConfig, DuelTarget, run_duel};
-use battle_lab::{AgentKind, Lab, RunConfig, run_match, write_reports};
+use battle_lab::{AgentKind, EraChoice, Lab, Posts, RunConfig, run_seeds, write_reports};
 use battle_nav::soak::{SoakConfig, walk};
 use battle_sim::setup::{Difficulty, HitboxMode, MatchConfig, MatchOverrides, TeamOverride};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -18,23 +18,88 @@ struct Cli {
     command: Command,
 }
 
-/// Which map.
+/// Which map, era and post set.
 #[derive(Args, Clone)]
 struct MapArgs {
-    /// Mission to load from the install
-    #[arg(long, default_value = "tat2g_con", conflicts_with = "arena")]
-    mission: String,
-    /// The test arena instead (needs no game files)
+    /// Era: cw (the Clone Wars, tat2c_con) or gcw (the Galactic Civil War,
+    /// tat2g_con) [default: cw, or the era made for --mission]
+    #[arg(long, value_name = "ERA")]
+    era: Option<String>,
+    /// Mission to load from the install [default: the era's]
+    #[arg(long, conflicts_with = "arena")]
+    mission: Option<String>,
+    /// The test arena instead (needs no game files): the GCW arena, or
+    /// the Clone Wars one with --era cw
     #[arg(long)]
     arena: bool,
+    /// Starting posts: each faction from its own (normal), from the
+    /// other's (swapped), or both (every seed twice)
+    #[arg(long, value_enum, default_value_t = PostsArg::Normal)]
+    posts: PostsArg,
     /// The install's GameData/data/_lvl_pc folder [default: found from SWBF2_DIR or Steam]
     #[arg(long, value_name = "DIR")]
     lvl_dir: Option<PathBuf>,
 }
 
 impl MapArgs {
+    fn choice(&self) -> anyhow::Result<EraChoice> {
+        EraChoice::new(self.era.as_deref(), self.mission.as_deref(), self.arena)
+    }
+
     fn load(&self) -> anyhow::Result<Lab> {
-        if self.arena { Ok(Lab::arena()) } else { Lab::mission(&self.mission, self.lvl_dir.clone()) }
+        self.choice()?.load(self.lvl_dir.clone())
+    }
+
+    fn posts(&self) -> Posts {
+        match self.posts {
+            PostsArg::Normal => Posts::Normal,
+            PostsArg::Swapped => Posts::Swapped,
+            PostsArg::Both => Posts::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PostsArg {
+    Normal,
+    Swapped,
+    Both,
+}
+
+/// A duel pair: shooter, then target.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Pair {
+    /// A clone (DC-15A) against a B1
+    CloneB1,
+    /// A clone against a B2
+    CloneB2,
+    /// A B1 (E-5) against a clone
+    B1Clone,
+    /// A B2 (wrist blaster) against a clone
+    B2Clone,
+}
+
+impl Pair {
+    /// The shooter's and the target's classes.
+    fn classes(self) -> (&'static str, &'static str) {
+        const CLONE: &str = "rep_inf_ep3_rifleman";
+        const B1: &str = "cis_inf_marine";
+        const B2: &str = "cis_inf_rifleman";
+        match self {
+            Pair::CloneB1 => (CLONE, B1),
+            Pair::CloneB2 => (CLONE, B2),
+            Pair::B1Clone => (B1, CLONE),
+            Pair::B2Clone => (B2, CLONE),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Pair::CloneB1 => "clone->B1",
+            Pair::CloneB2 => "clone->B2",
+            Pair::B1Clone => "B1->clone",
+            Pair::B2Clone => "B2->clone",
+        }
     }
 }
 
@@ -56,11 +121,13 @@ enum Agents {
     Idle,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum Target {
     Still,
     Strafe,
     Run,
+    /// The target is a bot too and fights back (gate C9; --era cw)
+    Fight,
 }
 
 #[derive(Subcommand)]
@@ -72,15 +139,20 @@ enum Command {
         /// Seeds: "7" or a range "1..16" (end exclusive)
         #[arg(long, default_value = "1..2")]
         seeds: String,
-        /// Soldiers per team, "28" or "imp=20,all=28" [default: the mission's]
+        /// Soldiers per team, "30" or "rep=24,cis=30" (by side key or team
+        /// number) [default: the era's, else the mission's]
         #[arg(long)]
         units: Option<TeamOverride<u16>>,
-        /// Starting tickets per team, "150" or "imp=150,all=100" [default: the mission's]
+        /// Starting tickets per team, "150" or "rep=150,cis=100" [default: the mission's]
         #[arg(long)]
         tickets: Option<TeamOverride<u16>>,
-        /// Bot difficulty, "normal" or "imp=hard,all=easy"
+        /// Bot difficulty, "normal" or "rep=hard,cis=easy"
         #[arg(long)]
         difficulty: Option<TeamOverride<Difficulty>>,
+        /// The probe shooter plays the human's slot (the era's player
+        /// side, soldier 0) for the whole match
+        #[arg(long)]
+        probe: bool,
         /// Simulated minutes before a match is stopped
         #[arg(long, default_value_t = 30.0)]
         minutes: f32,
@@ -102,19 +174,38 @@ enum Command {
         #[arg(long, value_name = "FILE", default_value = "out/lab/run.json")]
         out: PathBuf,
     },
-    /// Aim duels: one bot against a scripted target, many trials
+    /// Aim duels: one bot against a scripted target, many trials. With
+    /// --era cw the shooter and target classes come from --pair, on the
+    /// Clone Wars arena with the classes' real hitboxes
     Duel {
+        /// cw: duels by --pair on the Clone Wars arena; none: the GCW duel
+        /// (the arena's riflemen, mannequin hitboxes)
+        #[arg(long, value_name = "ERA")]
+        era: Option<String>,
+        /// Shooter and target, one series each (comma-separated)
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "clone-b1")]
+        pair: Vec<Pair>,
         #[arg(long, default_value = "normal")]
         difficulty: Difficulty,
-        /// Metres
-        #[arg(long, default_value_t = 25.0)]
-        range: f32,
-        #[arg(long, value_enum, default_value_t = Target::Still)]
-        target: Target,
+        /// Metres, one series each (comma-separated)
+        #[arg(long, value_delimiter = ',', default_value = "25")]
+        range: Vec<f32>,
+        /// still, strafe, run or fight, one series each (comma-separated)
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "still")]
+        target: Vec<Target>,
         #[arg(long, default_value_t = 200)]
         trials: u32,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Series run at once
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
+        /// With --era cw: the classes' rig hitboxes (from the install) or the mannequin
+        #[arg(long, value_enum, default_value_t = Hitboxes::Rig)]
+        hitboxes: Hitboxes,
+        /// The install's GameData/data/_lvl_pc folder [default: found from SWBF2_DIR or Steam]
+        #[arg(long, value_name = "DIR")]
+        lvl_dir: Option<PathBuf>,
     },
     /// Navigation soak: walkers on random paths, no shooting
     Walk {
@@ -151,7 +242,7 @@ enum Command {
         /// Seconds between listings of the bots in cover or fighting
         #[arg(long, default_value_t = 5.0)]
         every: f32,
-        /// Soldiers per team [default: the mission's]
+        /// Soldiers per team [default: the era's, else the mission's]
         #[arg(long)]
         units: Option<TeamOverride<u16>>,
         /// Starting tickets per team [default: the mission's]
@@ -185,8 +276,9 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
-    /// The player-shaped probe: a scripted shooter that cannot die opens
-    /// fire on a squad of four from in front, beside and behind
+    /// The player-shaped probe: a scripted shooter on the era's player
+    /// side that cannot die opens fire on an enemy squad (4 Rebels; 4 B1
+    /// and a B2) from in front, beside and behind
     Probe {
         #[command(flatten)]
         map: MapArgs,
@@ -198,6 +290,13 @@ enum Command {
         /// Probes run at once
         #[arg(long, default_value_t = 1)]
         jobs: usize,
+        /// Where the shooter appears, metres from the victim
+        #[arg(long, default_value = "20..40", conflicts_with = "open")]
+        range: battle_lab::probe::ProbeRange,
+        /// In the open about this many metres away: a clear line to every
+        /// member of the squad
+        #[arg(long, value_name = "METRES")]
+        open: Option<f32>,
         /// Write the trials as JSON
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
@@ -209,6 +308,21 @@ enum Command {
         #[arg(long, default_value = "out/nav/nav.png")]
         out: PathBuf,
     },
+}
+
+/// One line naming the lab's map, era and classes.
+fn describe(lab: &Lab) -> String {
+    let era = lab.era.as_ref().map_or("no era".to_string(), |e| e.name.clone());
+    let classes = lab
+        .setup(&MatchOverrides::default(), false)
+        .map(|s| s.class_names().join(", "))
+        .unwrap_or_else(|e| format!("({e})"));
+    format!("{} in {era}: classes {classes}", lab.scene.mission)
+}
+
+/// Half tickets as shown: "120", or "119.5" for an odd count.
+fn halves(h: u32) -> String {
+    if h.is_multiple_of(2) { format!("{}", h / 2) } else { format!("{}.5", h / 2) }
 }
 
 /// "7" or "1..16".
@@ -241,6 +355,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             units,
             tickets,
             difficulty,
+            probe,
             minutes,
             tick_hz,
             threads,
@@ -254,6 +369,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             for w in &lab.warnings {
                 eprintln!("warning: {w}");
             }
+            println!("{}", describe(&lab));
             if !map.arena {
                 let rigs: Vec<&str> = lab.rigs.keys().map(String::as_str).collect();
                 println!(
@@ -268,6 +384,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     difficulty: difficulty.unwrap_or_default(),
                     seed: None,
                     time_limit: None,
+                    ..MatchOverrides::default()
                 },
                 minutes,
                 config: MatchConfig {
@@ -286,22 +403,24 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     Agents::Walkers => AgentKind::Walkers,
                     Agents::Idle => AgentKind::Idle,
                 },
+                probe,
             };
             let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
-            let reports: Vec<_> = pool.install(|| seeds.par_iter().map(|&s| run_match(&lab, &run, s)).collect());
-            let reports = reports.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
+            let reports = pool.install(|| run_seeds(&lab, &run, &seeds, map.posts()))?;
             for r in &reports {
                 let m = &r.metrics;
                 let acc = |t: usize| m.teams[t].accuracy().map_or("-".to_string(), |a| format!("{:.0}%", a * 100.0));
+                let tickets = |t: usize| r.teams.get(t).map_or("-".to_string(), |t| halves(t.tickets_left_halves));
                 println!(
-                    "seed {:>4}: {} by {} after {:.0} s, tickets {}/{}, kills {}/{}, accuracy {}/{}, captures {}, \
+                    "seed {:>4}{}: {} by {} after {:.0} s, tickets {}/{}, kills {}/{}, accuracy {}/{}, captures {}, \
                      stuck {}, warps {}, audit {}, step {:.3} ms (p99 {:.3}), {:.1}x real time, hash {:016x}",
                     r.seed,
+                    if r.post_set() == "normal" { String::new() } else { format!(" ({})", r.post_set()) },
                     r.winner,
                     r.reason,
                     r.duration_s,
-                    m.teams[0].tickets_left,
-                    m.teams[1].tickets_left,
+                    tickets(0),
+                    tickets(1),
                     m.teams[0].kills,
                     m.teams[1].kills,
                     acc(0),
@@ -349,6 +468,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     units: units.unwrap_or_default(),
                     tickets: tickets.unwrap_or_default(),
                     difficulty: difficulty.unwrap_or_default(),
+                    swap_posts: map.posts() == Posts::Swapped,
                     ..Default::default()
                 },
                 minutes,
@@ -359,25 +479,107 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Duel { difficulty, range, target, trials, seed } => {
-            let target = match target {
-                Target::Still => DuelTarget::Still,
-                Target::Strafe => DuelTarget::Strafe,
-                Target::Run => DuelTarget::Run,
+        Command::Duel { era, pair, difficulty, range, target, trials, seed, jobs, hitboxes, lvl_dir } => {
+            let era = era
+                .as_deref()
+                .map(|k| battle_sim::Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw or gcw)")))
+                .transpose()?
+                .filter(|e| e.fits(&battle_scene::test_arena_cw()));
+            // The Clone Wars duel: the classes as the mission plays them
+            // (its unit numbers, the tuning's class blocks, the rigs).
+            let classes = match &era {
+                Some(e) => {
+                    let lab = Lab::mission(&e.mission, lvl_dir, Some(e.clone()))?;
+                    for w in &lab.warnings {
+                        eprintln!("warning: {w}");
+                    }
+                    let mode = match hitboxes {
+                        Hitboxes::Rig => HitboxMode::Rig,
+                        Hitboxes::Mannequin => HitboxMode::Mannequin,
+                    };
+                    let names: Vec<&str> = pair.iter().flat_map(|p| [p.classes().0, p.classes().1]).collect();
+                    let mut specs: Vec<battle_sim::classes::ClassSpec> = Vec::new();
+                    for n in names {
+                        if !specs.iter().any(|c| c.class == n) {
+                            specs.push(lab.class_spec(n, &Default::default(), mode));
+                        }
+                    }
+                    specs
+                }
+                None => Vec::new(),
             };
-            let r = run_duel(&DuelConfig { difficulty, range, target, trials, seed });
-            if let Some(note) = &r.note {
-                eprintln!("{note}");
-                return Ok(ExitCode::from(2));
+            let pairs: Vec<Option<Pair>> =
+                if era.is_some() { pair.iter().copied().map(Some).collect() } else { vec![None] };
+            let mut series = Vec::new();
+            for p in &pairs {
+                for &t in &target {
+                    for &r in &range {
+                        series.push((*p, t, r));
+                    }
+                }
             }
-            println!(
-                "{difficulty} at {range} m: {} trials, accuracy {:.1}%, time to kill {:.2} s, reaction {:.2} s",
-                r.trials,
-                r.accuracy() * 100.0,
-                r.time_to_kill,
-                r.reaction
-            );
-            Ok(ExitCode::SUCCESS)
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
+            let results: Vec<_> = pool.install(|| {
+                series
+                    .par_iter()
+                    .map(|&(p, t, r)| {
+                        let cfg = DuelConfig {
+                            difficulty,
+                            range: r,
+                            target: match t {
+                                Target::Still => DuelTarget::Still,
+                                Target::Strafe => DuelTarget::Strafe,
+                                Target::Run => DuelTarget::Run,
+                                Target::Fight => DuelTarget::Fight,
+                            },
+                            trials,
+                            seed,
+                            era: p.and(era.clone()),
+                            shooter_class: p.map(|p| p.classes().0.to_owned()),
+                            target_class: p.map(|p| p.classes().1.to_owned()),
+                            classes: classes.clone(),
+                        };
+                        run_duel(&cfg)
+                    })
+                    .collect()
+            });
+            let mut failed = false;
+            for ((p, t, range), r) in series.iter().zip(&results) {
+                if let Some(note) = &r.note {
+                    eprintln!("{note}");
+                    failed = true;
+                    continue;
+                }
+                println!(
+                    "{}{difficulty} at {range} m, {} target: {} trials, hit rate {:.1}% ({}/{}), head share {:.1}%, \
+                     damage per shot {:.1}, kills {}, time to kill {:.2} s, reaction {:.2} s, first shot {:.2} s{}{}",
+                    p.map_or(String::new(), |p| format!("{} ", p.name())),
+                    format!("{t:?}").to_ascii_lowercase(),
+                    r.trials,
+                    r.accuracy() * 100.0,
+                    r.hits,
+                    r.shots,
+                    100.0 * r.headshots as f32 / r.hits.max(1) as f32,
+                    r.damage_per_shot(),
+                    r.kills,
+                    r.time_to_kill,
+                    r.reaction,
+                    r.first_shot,
+                    if r.rig_hitboxes { ", rig hitboxes" } else { ", mannequin hitboxes" },
+                    if matches!(t, Target::Fight) {
+                        format!(
+                            ", won {} lost {} drawn {} ({:.1}% won)",
+                            r.kills,
+                            r.losses,
+                            r.trials - r.kills - r.losses,
+                            100.0 * r.kills as f32 / r.trials.max(1) as f32
+                        )
+                    } else {
+                        String::new()
+                    },
+                );
+            }
+            Ok(if failed { ExitCode::from(2) } else { ExitCode::SUCCESS })
         }
         Command::Walk { map, walkers, minutes, seed } => {
             let lab = map.load()?;
@@ -425,14 +627,19 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Summary { reports } => {
             for path in reports {
                 let r = battle_lab::baseline::read_reports(&path)?;
-                println!("{}", battle_lab::report::summary(&path.display().to_string(), &r));
-                println!("{}", battle_lab::report::reactions(&path.display().to_string(), &r));
+                let title = path.display().to_string();
+                println!("{}", battle_lab::report::summary_by_posts(&title, &r));
+                println!("{}", battle_lab::report::reactions(&title, &r));
+                // Per victim team (gate C22 reads the Republic's rows).
+                for slot in 0..2u8 {
+                    println!("{}", battle_lab::report::reactions_for(&title, &r, Some(slot)));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Gunplay { map, ranges, shots, bursts, seed, out } => {
             let lab = map.load()?;
-            let setup = battle_sim::MatchSetup::from_scene(&lab.scene, &MatchOverrides::default(), false)?;
+            let setup = lab.setup(&MatchOverrides::default(), false)?;
             let classes = lab.classes(&setup, &Default::default(), HitboxMode::Mannequin);
             let text = battle_lab::report::gunplay(&classes, &ranges, shots, bursts, seed);
             print!("{text}");
@@ -445,17 +652,35 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Probe { map, seeds, difficulty, jobs, out } => {
-            use battle_lab::probe::{Side, probe_summary, run_probe};
+        Command::Probe { map, seeds, difficulty, jobs, range, open, out } => {
+            use battle_lab::probe::{ProbeRange, Side, probe_summary, run_probe, squad_size};
             let seeds = parse_seeds(&seeds)?;
             let lab = map.load()?;
-            let cases: Vec<(u64, Side)> = Side::ALL.iter().flat_map(|&s| seeds.iter().map(move |&x| (x, s))).collect();
+            println!("{}", describe(&lab));
+            let range = open.map_or(range, ProbeRange::Open);
+            let mut cases: Vec<(bool, u64, Side)> = Vec::new();
+            for &swap in map.posts().swaps() {
+                for &side in &Side::ALL {
+                    cases.extend(seeds.iter().map(|&x| (swap, x, side)));
+                }
+            }
             let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
-            let trials: Vec<_> = pool
-                .install(|| cases.par_iter().map(|&(seed, side)| run_probe(&lab, difficulty, seed, side)).collect());
+            let trials: Vec<_> = pool.install(|| {
+                cases
+                    .par_iter()
+                    .map(|&(swap, seed, side)| run_probe(&lab, difficulty, seed, side, range, swap))
+                    .collect()
+            });
             let trials: Vec<_> =
                 trials.into_iter().collect::<anyhow::Result<Vec<_>>>()?.into_iter().flatten().collect();
-            print!("{}", probe_summary(&format!("probe, {difficulty}"), &trials));
+            let title = format!("probe, {difficulty}, {}, squad of {}", range.label(), squad_size(&lab));
+            print!("{}", probe_summary(&title, &trials));
+            if map.posts() == Posts::Both {
+                for swap in [false, true] {
+                    let set: Vec<_> = trials.iter().filter(|t| t.posts == Posts::label(swap)).cloned().collect();
+                    print!("{}", probe_summary(&format!("{title}, {} posts", Posts::label(swap)), &set));
+                }
+            }
             if let Some(out) = out {
                 if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
                     std::fs::create_dir_all(dir)?;
@@ -482,6 +707,41 @@ mod tests {
     fn cli_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// --era, --mission, --arena and --posts: the Clone Wars by default,
+    /// the mission wins, the arena stays GCW unless the Clone Wars are named.
+    #[test]
+    fn the_era_flags() {
+        let map = |args: &[&str]| {
+            let mut all = vec!["battle-lab", "run"];
+            all.extend(args);
+            match Cli::parse_from(all).command {
+                Command::Run { map, .. } => map,
+                _ => unreachable!(),
+            }
+        };
+        let pick = |args: &[&str]| map(args).choice().unwrap();
+        let c = pick(&[]);
+        assert_eq!(c.mission.as_deref(), Some("tat2c_con"));
+        assert_eq!(c.era.map(|e| e.player_side), Some("rep".into()));
+        let c = pick(&["--era", "gcw"]);
+        assert_eq!((c.mission.as_deref(), c.era.map(|e| e.player_side)), (Some("tat2g_con"), Some("imp".into())));
+        // The GCW invariance gate is run as --mission tat2g_con.
+        let c = pick(&["--mission", "tat2g_con"]);
+        assert_eq!(c.era.map(|e| e.name), Some("Galactic Civil War".into()));
+        let c = pick(&["--mission", "tat2c_con"]);
+        assert_eq!(c.era.map(|e| e.name), Some("Clone Wars".into()));
+        assert_eq!(pick(&["--mission", "kas2c_con"]).era, None, "decided by the scene");
+        assert_eq!(pick(&["--arena"]).era, None);
+        assert_eq!(pick(&["--arena", "--era", "gcw"]).era, None);
+        assert_eq!(pick(&["--arena", "--era", "cw"]).era.map(|e| e.mission), Some("tat2c_con".into()));
+        assert!(map(&["--era", "ww2"]).choice().is_err());
+        assert_eq!(map(&[]).posts(), Posts::Normal);
+        assert_eq!(map(&["--posts", "both"]).posts().swaps(), [false, true]);
+        assert_eq!(map(&["--posts", "swapped"]).posts().swaps(), [true]);
+        assert_eq!(halves(241), "120.5");
+        assert_eq!(halves(300), "150");
     }
 
     #[test]

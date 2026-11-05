@@ -10,6 +10,7 @@
 use bevy::light::GlobalAmbientLight;
 use bevy::prelude::*;
 
+use crate::era::EraPick;
 use crate::level::MapData;
 
 /// Pixels of the grid texture's side; it covers one 8 m terrain tile.
@@ -30,7 +31,23 @@ impl Plugin for ArenaPlugin {
 
 /// The arena as a map: the synthetic scene with the grid on its ground.
 pub fn data() -> MapData {
-    let mut scene = battle_scene::test_arena();
+    with_grid(battle_scene::test_arena())
+}
+
+/// The arena for an era pick: the Clone Wars arena (`rep` against `cis`,
+/// [`battle_scene::test_arena_cw`]) in the era that fits it (`--arena
+/// --era cw`), else the GCW arena with no era, as before eras.
+pub fn data_for(pick: &EraPick) -> MapData {
+    match pick {
+        EraPick::Era(e) if e.fits(&battle_scene::test_arena_cw()) => {
+            with_grid(battle_scene::test_arena_cw()).with_era(Some(e.clone()))
+        }
+        _ => data(),
+    }
+}
+
+/// A synthetic scene as a map, the grid on its ground.
+fn with_grid(mut scene: battle_scene::BattleScene) -> MapData {
     if let Some(t) = scene.render.terrain.as_mut()
         && let Some(layer) = t.layers.first_mut()
     {
@@ -83,6 +100,11 @@ mod tests {
         assert_eq!(t.layers[0].texture.as_deref(), Some("arena_grid"));
         let g = &d.scene.render.textures["arena_grid"];
         assert_eq!(g.rgba.len(), (g.width * g.height * 4) as usize);
-        assert!(d.player.is_none() && d.target.is_none(), "mannequins: no soldier assets");
+        assert!(d.class_assets.is_empty() && d.era.is_none(), "mannequins: no soldier assets, no era");
+        assert!(data_for(&EraPick::None).era.is_none());
+        let cw = data_for(&EraPick::Era(battle_sim::Era::clone_wars()));
+        assert_eq!(cw.scene.mission, "test_arena_cw");
+        assert_eq!(cw.era.map(|e| e.player_side), Some("rep".into()));
+        assert_eq!(data_for(&EraPick::Era(battle_sim::Era::galactic_civil_war())).scene.mission, d.scene.mission);
     }
 }

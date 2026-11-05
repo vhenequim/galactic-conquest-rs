@@ -27,13 +27,46 @@ pub struct EffectAssets {
 }
 
 impl EffectAssets {
-    /// The drawing components of a bolt.
-    pub fn bolt_bundle(&self, look: BoltLook) -> impl Bundle {
-        let material = match look {
-            BoltLook::Player => self.player_bolt.clone(),
-            BoltLook::Enemy => self.enemy_bolt.clone(),
+    /// The drawing components of a bolt: the team's material, or for a
+    /// bolt coloured by ordnance its class's (`material`).
+    pub fn bolt_bundle(&self, look: BoltLook, material: Option<Handle<StandardMaterial>>) -> impl Bundle {
+        let material = match (look, material) {
+            (BoltLook::Ordnance { .. }, Some(m)) => m,
+            (BoltLook::Player, _) => self.player_bolt.clone(),
+            (BoltLook::Enemy | BoltLook::Ordnance { .. }, _) => self.enemy_bolt.clone(),
         };
         (Mesh3d(self.bolt_mesh.clone()), MeshMaterial3d(material), NotShadowCaster, NotShadowReceiver)
+    }
+}
+
+/// A bolt's streak colour (linear): the tuning's team colours, or the
+/// ordnance's sRGB colour in linear light.
+pub fn look_colour(look: BoltLook, b: &crate::tuning::BoltTuning) -> [f32; 3] {
+    match look {
+        BoltLook::Player => b.color,
+        BoltLook::Enemy => b.enemy_color,
+        BoltLook::Ordnance { colour: [r, g, bl], .. } => {
+            let c = Color::srgb_u8(r, g, bl).to_linear();
+            [c.red, c.green, c.blue]
+        }
+    }
+}
+
+/// The light of an impact of a bolt with this look.
+pub fn impact_light(look: BoltLook) -> Color {
+    match look {
+        BoltLook::Player => Color::srgb(1.0, 0.35, 0.2),
+        BoltLook::Enemy => Color::srgb(0.3, 1.0, 0.35),
+        BoltLook::Ordnance { colour: [r, g, b], .. } => Color::srgb_u8(r, g, b),
+    }
+}
+
+/// The light of a muzzle firing a bolt with this look.
+pub fn muzzle_light(look: BoltLook) -> Color {
+    match look {
+        BoltLook::Player => Color::srgb(1.0, 0.4, 0.25),
+        BoltLook::Enemy => Color::srgb(0.35, 1.0, 0.4),
+        BoltLook::Ordnance { colour: [r, g, b], .. } => Color::srgb_u8(r, g, b),
     }
 }
 
@@ -209,10 +242,7 @@ pub fn spawn_impacts(
                 NotShadowCaster,
             ));
         }
-        let color = match imp.look {
-            BoltLook::Player => Color::srgb(1.0, 0.35, 0.2),
-            BoltLook::Enemy => Color::srgb(0.3, 1.0, 0.35),
-        };
+        let color = impact_light(imp.look);
         commands.spawn((
             Flash { life: 0.06, max_life: 0.06, intensity: 40_000.0 },
             PointLight { color, intensity: 40_000.0, range: 5.0, shadow_maps_enabled: false, ..default() },
@@ -250,10 +280,7 @@ pub fn spawn_impacts(
 /// A brief light at the muzzle of every bolt fired.
 pub fn muzzle_lights(mut commands: Commands, mut fire: MessageReader<MuzzleFlashAt>) {
     for f in fire.read() {
-        let color = match f.look {
-            BoltLook::Player => Color::srgb(1.0, 0.4, 0.25),
-            BoltLook::Enemy => Color::srgb(0.35, 1.0, 0.4),
-        };
+        let color = muzzle_light(f.look);
         commands.spawn((
             Flash { life: 0.045, max_life: 0.045, intensity: 60_000.0 },
             PointLight { color, intensity: 60_000.0, range: 7.0, shadow_maps_enabled: false, ..default() },
@@ -299,7 +326,7 @@ pub fn spawn_prewarm(commands: &mut Commands, assets: &EffectAssets, eye: Vec3, 
     for (i, look) in [BoltLook::Player, BoltLook::Enemy].into_iter().enumerate() {
         commands.spawn((
             Prewarm,
-            assets.bolt_bundle(look),
+            assets.bolt_bundle(look, None),
             Transform::from_translation(at + Vec3::X * (i as f32 * 0.3)).with_scale(Vec3::new(0.03, 0.03, 1.0)),
         ));
     }

@@ -21,9 +21,12 @@
 //!   capture rate.
 //! * Nobody inside: `charge` returns toward the owner's state (1 owned, 0
 //!   neutral) at `idle_return_rate` per second.
-//! * Tickets: one per death, one per `1 / bleed_rate` seconds while the
-//!   opponent holds more than half the posts' bleed value. A team at 0
-//!   loses.
+//! * Tickets: one per death (a class may cost half: the B1), one per
+//!   `1 / bleed_rate` seconds while the opponent holds more than half the
+//!   posts' bleed value. A team at 0 loses. Tickets are kept in half
+//!   tickets ([`ConquestState::halves`]); the shown, hashed and compared
+//!   value ([`ConquestState::tickets`]) is that rounded up, and a
+//!   `Tickets` event fires only when it changes.
 //! * Defeat timer (`multiplayer_rules`): when one team owns every post,
 //!   the other's tickets go to 0 after `defeat_timer_seconds`; any change
 //!   of ownership cancels it.
@@ -79,8 +82,13 @@ pub struct PostPresence {
 pub struct ConquestState {
     pub posts: Vec<PostState>,
     pub rules: Vec<PostRules>,
-    /// Per team slot.
+    /// Per team slot: the whole tickets left, half tickets rounded up (what
+    /// the HUD shows and the state hash holds). Always
+    /// `ceil(halves / 2)`.
     pub tickets: [u32; 2],
+    /// Per team slot: half tickets left (2 per starting ticket). A B1's
+    /// death costs 1, a clone's or a B2's 2, a bled ticket 2.
+    pub halves: [u32; 2],
     /// Seconds accumulated towards the next bled ticket, per team slot.
     pub bleed_clock: [f32; 2],
     pub bleeding: [bool; 2],
@@ -97,15 +105,17 @@ pub struct ConquestState {
 
 impl ConquestState {
     /// The posts with their starting owners (team 1 or 2; anything else is
-    /// neutral) and both teams' tickets.
+    /// neutral; swapped with [`MatchSetup::swap_posts`]) and both teams'
+    /// tickets.
     pub fn new(scene: &BattleScene, setup: &MatchSetup, tuning: &ConquestTuning) -> ConquestState {
+        let (one, two) = if setup.swap_posts { (TeamId::TWO, TeamId::ONE) } else { (TeamId::ONE, TeamId::TWO) };
         let posts = scene
             .command_posts
             .iter()
             .map(|cp| {
                 let owner = match cp.team {
-                    1 => Some(TeamId::ONE),
-                    2 => Some(TeamId::TWO),
+                    1 => Some(one),
+                    2 => Some(two),
                     _ => None,
                 };
                 PostState {
@@ -126,10 +136,12 @@ impl ConquestState {
                 bleed_value: tuning.bleed_value,
             })
             .collect();
+        let tickets = [u32::from(setup.teams[0].tickets), u32::from(setup.teams[1].tickets)];
         ConquestState {
             posts,
             rules,
-            tickets: [u32::from(setup.teams[0].tickets), u32::from(setup.teams[1].tickets)],
+            tickets,
+            halves: tickets.map(|t| 2 * t),
             bleed_clock: [0.0; 2],
             bleeding: [false; 2],
             defeat: None,
@@ -182,8 +194,10 @@ impl ConquestState {
             && self.outcome.is_none()
             && self.time >= limit
         {
+            self.sync_halves();
             let [a, b] = self.tickets;
-            let winner = match a.cmp(&b) {
+            // Equal whole tickets: the half tickets decide.
+            let winner = match a.cmp(&b).then(self.halves[0].cmp(&self.halves[1])) {
                 std::cmp::Ordering::Greater => Some(TeamId::ONE),
                 std::cmp::Ordering::Less => Some(TeamId::TWO),
                 std::cmp::Ordering::Equal => None,
@@ -317,7 +331,7 @@ impl ConquestState {
                 self.bleed_clock[slot] += dt;
                 while self.bleed_clock[slot] >= period && self.outcome.is_none() {
                     self.bleed_clock[slot] -= period;
-                    self.lose_ticket(team, out);
+                    self.lose_halves(team, 2, out);
                 }
             }
         }
@@ -342,6 +356,7 @@ impl ConquestState {
                     self.defeat = None;
                     out.push(MatchEvent::DefeatTimer { loser, seconds_left: Some(0.0) });
                     let slot = loser.slot();
+                    self.halves[slot] = 0;
                     if self.tickets[slot] > 0 {
                         self.tickets[slot] = 0;
                         out.push(MatchEvent::Tickets { team: loser, left: 0 });
@@ -367,17 +382,41 @@ impl ConquestState {
     /// A soldier of `team` died: one ticket less while any are left. A team
     /// at 0 tickets loses.
     pub fn on_death(&mut self, team: TeamId, out: &mut Vec<MatchEvent>) {
-        self.lose_ticket(team, out);
+        self.lose_halves(team, 2, out);
     }
 
-    fn lose_ticket(&mut self, team: TeamId, out: &mut Vec<MatchEvent>) {
-        let left = &mut self.tickets[team.slot()];
-        if *left > 0 {
-            *left -= 1;
-            out.push(MatchEvent::Tickets { team, left: *left });
+    /// A soldier of `team` whose death costs `halves` half tickets died (a
+    /// B1 1, anyone else 2).
+    pub fn on_death_cost(&mut self, team: TeamId, halves: u32, out: &mut Vec<MatchEvent>) {
+        self.lose_halves(team, halves, out);
+    }
+
+    /// `team` loses `n` half tickets while any are left; a `Tickets` event
+    /// only when the whole tickets shown change. A team at 0 half tickets
+    /// loses.
+    pub fn lose_halves(&mut self, team: TeamId, n: u32, out: &mut Vec<MatchEvent>) {
+        self.sync_halves();
+        let slot = team.slot();
+        if self.halves[slot] > 0 {
+            self.halves[slot] = self.halves[slot].saturating_sub(n);
+            let whole = self.halves[slot].div_ceil(2);
+            if whole != self.tickets[slot] {
+                self.tickets[slot] = whole;
+                out.push(MatchEvent::Tickets { team, left: whole });
+            }
         }
-        if *left == 0 {
+        if self.halves[slot] == 0 {
             self.finish(Some(team.other()), EndReason::Tickets, out);
+        }
+    }
+
+    /// Half tickets follow a whole value set from outside (debug tools and
+    /// tests write [`ConquestState::tickets`]).
+    fn sync_halves(&mut self) {
+        for slot in 0..2 {
+            if self.halves[slot].div_ceil(2) != self.tickets[slot] {
+                self.halves[slot] = 2 * self.tickets[slot];
+            }
         }
     }
 
@@ -667,5 +706,111 @@ mod tests {
         c.time_limit = Some(1.0);
         run_until(&mut c, &presence(2, 0, [0, 0]), &mut ev, 200, |c| c.outcome.is_some());
         assert_eq!(c.outcome.unwrap().winner, None, "equal tickets draw");
+    }
+
+    fn tickets_events(ev: &[MatchEvent]) -> Vec<(TeamId, u32)> {
+        ev.iter()
+            .filter_map(|e| match *e {
+                MatchEvent::Tickets { team, left } => Some((team, left)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Half tickets (`clone-wars.md` 4.2, D3): a B1 costs one half, a clone
+    /// or a B2 two; the shown value is the halves rounded up and its event
+    /// fires only when it changes.
+    #[test]
+    fn a_b1_costs_half_a_ticket() {
+        let mut c = arena_state("150");
+        assert_eq!((c.halves, c.tickets), ([300, 300], [150, 150]));
+        let mut ev = Vec::new();
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1]), (299, 150));
+        assert!(ev.is_empty(), "no change shown: {ev:?}");
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1]), (298, 149));
+        assert_eq!(tickets_events(&ev), [(TeamId::TWO, 149)]);
+        // A clone or a B2: a whole ticket, one event.
+        ev.clear();
+        c.on_death_cost(TeamId::ONE, 2, &mut ev);
+        c.on_death_cost(TeamId::TWO, 2, &mut ev);
+        assert_eq!((c.halves, c.tickets), ([298, 296], [149, 148]));
+        assert_eq!(tickets_events(&ev), [(TeamId::ONE, 149), (TeamId::TWO, 148)]);
+        // From an odd count a whole ticket shows one less too.
+        ev.clear();
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        c.on_death_cost(TeamId::TWO, 2, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1]), (293, 147));
+        assert_eq!(tickets_events(&ev), [(TeamId::TWO, 147)]);
+        assert!(c.outcome.is_none());
+    }
+
+    #[test]
+    fn a_team_at_one_half_ticket_that_loses_a_b1_loses() {
+        let mut c = arena_state("1");
+        let mut ev = Vec::new();
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1], c.outcome), (1, 1, None));
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1]), (0, 0));
+        let o = c.outcome.expect("over");
+        assert_eq!((o.winner, o.reason), (Some(TeamId::ONE), EndReason::Tickets));
+        assert_eq!(tickets_events(&ev), [(TeamId::TWO, 0)]);
+        // A clone's death at one half also ends it.
+        let mut c = arena_state("1");
+        c.on_death_cost(TeamId::ONE, 1, &mut ev);
+        c.on_death_cost(TeamId::ONE, 2, &mut ev);
+        assert_eq!((c.halves[0], c.outcome.map(|o| o.winner)), (0, Some(Some(TeamId::TWO))));
+    }
+
+    #[test]
+    fn bleeding_costs_a_whole_ticket_from_an_odd_count_too() {
+        let mut c = tat2_layout();
+        let rules = ConquestRules::default();
+        let t = ConquestTuning::default();
+        let mut ev = Vec::new();
+        let none = vec![PostPresence::default(); 6];
+        c.on_death_cost(TeamId::TWO, 1, &mut ev);
+        assert_eq!((c.halves[1], c.tickets[1]), (299, 150));
+        c.posts[2].owner = Some(TeamId::ONE);
+        for _ in 0..(3 * 120 + 1) {
+            c.step_with(DT, &none, &rules, &t, &mut ev);
+        }
+        assert_eq!((c.halves[1], c.tickets[1]), (297, 149), "one bled ticket: two halves");
+        assert_eq!(tickets_events(&ev), [(TeamId::TWO, 149)]);
+        // The defeat timer takes every half.
+        for p in &mut c.posts {
+            p.owner = Some(TeamId::ONE);
+        }
+        run_until(&mut c, &none, &mut ev, 5000, |c| c.outcome.is_some());
+        assert_eq!((c.halves[1], c.tickets[1]), (0, 0));
+    }
+
+    /// A post set swap: every post team 1 starts with goes to team 2 and
+    /// the reverse; neutral posts stay neutral.
+    #[test]
+    fn swapped_posts_start_with_the_other_team() {
+        let mut scene = battle_scene::test_arena();
+        let o = MatchOverrides { swap_posts: true, ..Default::default() };
+        let setup = MatchSetup::from_scene(&scene, &o, false).unwrap();
+        let c = ConquestState::new(&scene, &setup, &ConquestTuning::default());
+        assert_eq!((c.posts[0].owner, c.posts[1].owner), (Some(TeamId::TWO), Some(TeamId::ONE)));
+        assert_eq!(c.posts[0].charge, 1.0);
+        // The tat2 layout (posts 0, 1 and 5 team 1's, 2 to 4 team 2's) and a
+        // neutral seventh.
+        let cp = scene.command_posts[0].clone();
+        scene.command_posts =
+            [1, 1, 2, 2, 2, 1, 0].into_iter().map(|team| battle_scene::CommandPost { team, ..cp.clone() }).collect();
+        let owners = |swap: bool| {
+            let setup = MatchSetup { swap_posts: swap, ..setup.clone() };
+            ConquestState::new(&scene, &setup, &ConquestTuning::default())
+                .posts
+                .iter()
+                .map(|p| p.owner.map_or(0, |t| t.0))
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(owners(false), [1, 1, 2, 2, 2, 1, 0]);
+        assert_eq!(owners(true), [2, 2, 1, 1, 1, 2, 0]);
     }
 }

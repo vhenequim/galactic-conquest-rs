@@ -114,9 +114,13 @@ cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.
 ## Battle
 
 `battle` (crate `crates/battle`) is the first-person shooter: a Conquest
-match on Mos Eisley (`tat2g_con`) read from your install, the Empire
-against the Rebels, 28 soldiers and 150 reinforcement tickets a side, bots
-on both teams and you fighting for the Empire. The match itself is
+match on Mos Eisley read from your install, with bots on both teams. By
+default it plays the Clone Wars (`tat2c_con`): you are a clone trooper
+with the DC-15A, 24 clones against 25 droids (in each squad of 5, four B1
+battle droids with the E-5 and one B2 super battle droid), 150
+reinforcement tickets a side. `--era gcw` plays the Galactic Civil War as
+before (`tat2g_con`: you are a stormtrooper with the E-11, the Empire
+against the Rebels, 28 a side). The match itself is
 `battle_sim::Match`, the same simulation the headless lab plays (see
 `docs/design/s2-bots.md`); the bots are `battle_ai`'s, moving on
 `battle_nav`'s navigation. `--arena` plays an 8 v 8 match on a small
@@ -128,21 +132,55 @@ repository root. The install is found the same way as everywhere else (the
 `SWBF2_DIR` variable or the default Steam folder) and is only read.
 
 ```bash
-cargo run --release -p battle                       # Conquest on Mos Eisley
-cargo run --release -p battle -- --arena            # 8 v 8 in the test arena
-cargo run --release -p battle -- --units 12 --tickets 50 --difficulty imp=hard,all=easy --seed 7
+cargo run --release -p battle                       # Conquest on Mos Eisley, the Clone Wars
+cargo run --release -p battle -- --era gcw          # the Galactic Civil War (tat2g_con), as before
+cargo run --release -p battle -- --arena            # 8 v 8 in the test arena (the GCW's)
+cargo run --release -p battle -- --arena --era cw   # the Clone Wars test arena (24 v 30)
+cargo run --release -p battle -- --units 12 --tickets 50 --difficulty rep=hard,cis=easy --seed 7
 cargo run --release -p battle -- --spectate --seed 3  # all bots, free camera
 cargo run --release -p battle -- --bots off         # alone on the map
 cargo run --release -p battle -- --mission tat2g_con --lvl-dir "<install>/GameData/data/_lvl_pc"
+cargo run --release -p battle -- --class rep=cis_inf_marine  # every clone a B1 (tests and screenshots)
 cargo run --release -p battle -- --debug --tick-hz 240
 cargo run --release -p battle -- --tuning my.ron   # another tuning file
 cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then exit
 ```
 
+- Eras (`docs/design/clone-wars.md` section 9): `--era cw|gcw` loads
+  `crates/battle/assets/eras/<name>.ron`: the mission, the side you play,
+  each side's units, roster and squads, its name on the score, how bolts
+  are coloured and how hitboxes are fitted. The lab and gctool play the
+  same eras built into `battle-sim`; a test keeps the files equal to them.
+  `--mission` still wins: without `--era` a mission plays the era made for
+  it (`tat2c_con` the Clone Wars, `tat2g_con` the GCW), else the era whose
+  sides it has, else today's setup. `--arena` without `--era` is the GCW
+  arena. In the Clone Wars:
+  - every class has its own rig and hitboxes fitted to its model (the
+    clone, the B1, the B2); the B2 fires from its right wrist (its gun has
+    no model);
+  - bolts take the shooter's ordnance colour: the DC-15A blue, long and
+    thin; the E-5 red, short and fat; the B2's wrist blaster red and
+    doubled (`bolt_shapes` in the tuning file). You are always a clone, so
+    a red bolt is always enemy fire. The GCW keeps its team colours, and
+    the HUD and minimap stay friendly blue, enemy red in both eras;
+  - a destroyed droid breaks into its ODF's pieces (`bdroid_chunk1` to 5)
+    with its explosion (`cis_inf_droid_exp`; its particle effect is not
+    drawn: a flash, sparks and smoke stand in): a headshot pops a B1's
+    head up first, and 40% of limb kills throw an arm first. The B2 breaks
+    into the B1's pieces, larger and darkened (`wrecks` in the tuning
+    file). A body lying whole is a clone. Droids never flinch when hit;
+  - the kill feed names soldiers by call sign (`CT-5597`, `B1-214`,
+    `B2-031`, drawn from the seed) and rifle (`DC-15A`, `E-5`, `B2`); the
+    score says Republic and Separatists, a B1 death costs half a ticket
+    (the score shows whole tickets, rounded up);
+  - following a soldier shows its first-person arms: a B1's E-5, a B2's
+    arms (its gun is part of them), a clone's DC-15A (the GCW follow view
+    still has none). The sight point of each first-person rifle is tuned
+    on its own (`viewmodels`).
 - Match settings: `--units` (soldiers on the field per team, the human
   counts), `--tickets`, `--difficulty` (`easy`, `normal`, `hard`, `elite`;
   default normal) take one value for both teams or one per side
-  (`imp=20,all=28`, or team numbers `1=20,2=28`); `--seed` picks the match
+  (`rep=24,cis=30`, or team numbers `1=20,2=28`); `--seed` picks the match
   (a seed with the same settings plays the same match as `battle-lab`'s).
   `--spectate` leaves the human out: a free camera watches (WASD, Space and
   C up and down, Shift faster, the mouse to look; F follows the next
@@ -250,7 +288,7 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
   ordnance stop bolts; the invisible `com_inv_col` walls stop soldiers and
   let bolts through. Building meshes are open shells: they block from both
   faces.
-- Soldiers are both teams' riflemen (`imp_inf_rifleman`,
+- In the GCW, soldiers are both teams' riflemen (`imp_inf_rifleman`,
   `all_inf_rifleman`) with the original third-person rigs, animated by the
   original clips (walking, running, crouching, aiming, firing, reloading,
   hit reactions, death), hit through capsules fitted to their skeleton:
@@ -339,14 +377,21 @@ right`, `look right up [seconds]`, `lookat yaw pitch`,
 bolts; up to 8 fast-forwards), `aim SOLDIER|nearest|off` (keep the view on
 a soldier's chest, or on the nearest enemy in clear sight: a script aid,
 spread and kick still apply), `spawn POST` (a name like `cp1` or the spawn screen's number),
-`post POST imp|all|none CHARGE`, `difficulty imp|all LEVEL`,
+`post POST rep|cis|none CHARGE`, `difficulty rep|cis LEVEL`,
 `bots on|off`, `follow SOLDIER|me|none` (look through a soldier, by name
-like `ALL-03` or id), `select SOLDIER` and `aidebug on|off` (the F4 view),
+like `CT-5597` or id), `select SOLDIER` and `aidebug on|off` (the F4 view),
 `kill KILLER|none VICTIM [head]` (a made-up kill feed line),
-`end imp|all|none tickets|posts|timelimit` (the end screen now), `quit`.
-Scripts start on the spawn screen: `spawn` first. Without a human
-(`--spectate`), `tp`, `look` and `lookat` move the free camera. Map
-positions are scene space (metres, yaw 0 looks along -Z).
+`end rep|cis|none tickets|posts|timelimit` (the end screen now), `quit`
+(sides by key: `imp` and `all` in the GCW). Scripts start on the spawn
+screen: `spawn` first. Without a human (`--spectate`), `tp`, `look` and
+`lookat` move the free camera. Map positions are scene space (metres, yaw
+0 looks along -Z). Call signs change with the seed, so the Clone Wars
+scripts name soldiers by id (0 to 23 the clones, 0 being you; 24 to 48
+the droids, a B2 last in each squad of 5). The scripts below play the
+Clone Wars; `crates/battle/scripts/gcw/` keeps the GCW versions (run them
+with `--era gcw`; the arena ones with plain `--arena`). The tuning file's
+`camera.third_person` puts the camera beside you, to see your class
+animate (`--class rep=cis_inf_marine` plays a B1).
 
 ```bash
 cargo run --release -p battle -- --screenshot out/battle/spawn.png
@@ -354,24 +399,38 @@ cargo run --release -p battle -- --spectate --seed 3 --script crates/battle/scri
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/s2_player.txt --mute
 cargo run --release -p battle -- --script crates/battle/scripts/conquest.txt --mute
 cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
-cargo run --release -p battle -- --arena --script crates/battle/scripts/showcase.txt --mute
-cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
+cargo run --release -p battle -- --arena --era cw --script crates/battle/scripts/showcase.txt --mute
+cargo run --release -p battle -- --arena --era cw --script crates/battle/scripts/movement.txt --mute
 cargo run --release -p battle -- --bots off --script crates/battle/scripts/t12_scorch.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/t12_suppression.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/rb_reaction.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/rb_reaction_dbg.txt --mute
+cargo run --release -p battle -- --seed 1 --script crates/battle/scripts/cw1b_droids.txt --mute
+cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/cw1b_bolts.txt --mute
+cargo run --release -p battle -- --spectate --seed 3 --script crates/battle/scripts/cw1b_bolts_side.txt --mute
+cargo run --release -p battle -- --spectate --seed 1 --script crates/battle/scripts/cw1b_spectate.txt --mute
+cargo run --release -p battle -- --bots off --script crates/battle/scripts/cw1b_sight.txt --mute
+cargo run --release -p battle -- --era gcw --script crates/battle/scripts/gcw/conquest.txt --mute
 ```
+
+The `cw1b_*` scripts (screenshots in `out/cw1b/`) check the Clone Wars
+look: droids breaking apart, a B1's head popping, a B2's death, the
+bolts, the kill feed with call signs, spectating droids in first person
+and the DC-15A's sight. `cw1b_roles.txt`, `cw1b_hit_roles.txt` and
+`cw1b_b2_wrist.txt` play a droid with the side camera (their headers say
+how) to check the animation roles droids borrow from human clips and
+where the B2's bolts leave.
 
 `s2_spectate.txt` and `s2_player.txt` (screenshots in `out/s2/`) show real
 play: bots in the streets, a firefight, cover, a capture, the end of the
-match, and you shooting rebels. A spectated seed plays exactly the match
+match, and you shooting droids. A spectated seed plays exactly the match
 `battle-lab` plays for that seed, so `battle-lab trace --seed 3` (kills,
 captures and the bots in cover, with times and positions) is how to find
 moments to film. `t12_scorch.txt` fires 10-shot bursts at a wall 20 m away
 (standing aimed, standing from the hip, strafing) and photographs the
 scorch patterns; `t12_suppression.txt` stands in a firefight to show the
 hit flinch and suppression (screenshots in `out/t12/`). `rb_reaction.txt`
-opens fire on rebels coming up a street and photographs the next 4 s: the
+opens fire on droids coming up a street and photographs the next 4 s: the
 bot hit flinching and running for cover, its friends turning, taking
 cover or firing back, and their callouts (screenshots in
 `out/rb/final/shots/`); `rb_reaction_dbg.txt` takes the same frames with
@@ -390,22 +449,34 @@ sets both (drawing only).
 
 The headless match simulator, `battle-lab`, plays the same matches without
 rendering, every soldier a bot, deterministic for a seed, to measure the
-bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). A full
-28 v 28 match on Mos Eisley runs 6 to 7 times faster than real time on one
-core (several matches at once with `--jobs`).
+bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). Like
+`battle`, it plays the Clone Wars by default (`tat2c_con`: 24 clones
+against 20 B1 and 5 B2, each class with its own rig and hitboxes);
+`--era gcw` (or `--mission tat2g_con`) plays the GCW match exactly as
+before. `--mission` wins: without `--era` a mission takes the era made for
+it. `--arena` alone is the GCW test arena; `--arena --era cw` the Clone
+Wars one. `--posts both` plays every seed twice, each faction from its own
+starting posts and from the other's (`normal`, `swapped`), so map side and
+faction can be told apart. A Clone Wars match on Mos Eisley runs about 9
+times faster than real time alone, 3 to 4 times with 12 at once
+(`--jobs`).
 
 ```bash
-cargo run --release -p battle-lab -- run --seeds 1..21 --jobs 7          # 20 matches, normal
-cargo run --release -p battle-lab -- run --seeds 1..6 --difficulty imp=hard,all=easy
+cargo run --release -p battle-lab -- run --seeds 1..21 --jobs 7          # 20 Clone Wars matches, normal
+cargo run --release -p battle-lab -- run --posts both --units rep=24,cis=34 --seeds 1..21 --jobs 12
+cargo run --release -p battle-lab -- run --era gcw --seeds 1..6 --difficulty imp=hard,all=easy
+cargo run --release -p battle-lab -- run --probe --seeds 1..7 --jobs 6   # the probe shooter in your slot
 cargo run --release -p battle-lab -- run --arena --seeds 1..6 --tickets 50
 cargo run --release -p battle-lab -- trace --seed 3 --minutes 4           # what happens when
-cargo run --release -p battle-lab -- duel --difficulty hard --target strafe
+cargo run --release -p battle-lab -- duel --difficulty hard --target strafe   # the GCW duel
+cargo run --release -p battle-lab -- duel --era cw --pair clone-b1,b1-clone --range 15,30,50 --trials 1000 --jobs 6
 cargo run --release -p battle-lab -- walk --walkers 56 --minutes 10      # navigation soak
 cargo run --release -p battle-lab -- nav-image --out out/nav/tat2.png
-cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2g_con.ron
+cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2c_con.ron
 cargo run --release -p battle-lab -- summary out/lab/run.json             # Markdown tables
 cargo run --release -p battle-lab -- gunplay --ranges 20,40 --shots 10    # hit chance by shot number
 cargo run --release -p battle-lab -- probe --seeds 1..31 --jobs 12        # a shooter opens fire on a squad
+cargo run --release -p battle-lab -- probe --range 60..80 --posts both    # the same from 60 to 80 m
 ```
 
 `run` prints one line per match (winner, reason, duration, tickets, kills,
@@ -420,15 +491,30 @@ were fired standing still, by range) plus CSV files beside it. `summary`
 prints a run's wins, match length, kills and captures per minute and per
 team the accuracy by range, headshot share, time from the first hit to
 death, the share of kills by a single bolt, the median reaction and shots
-fired stopped, then the R1 reaction tables (`docs/design/reactive-bots.md`):
+fired stopped; the ticket loss per minute and the alive-on-field ratio
+(time-averaged soldiers alive, team 2 over team 1); per class (clone, B1,
+B2) kills, deaths, headshots by target class and the median seconds from
+a soldier's first damage in a life to its death; with both post sets, the
+same again per post set. Then the R1 reaction tables
+(`docs/design/reactive-bots.md`), for every victim and per victim team:
 what a bot does after a non-lethal hit (split by whether it knew the
 shooter), what its friends within 30 m do, cover use, threat levels,
 callouts and how far each direction cue was from the truth. `probe` is the
-player-shaped check: an Empire shooter that cannot die opens fire on a
-squad of four rebels from 20 to 40 m in front, beside or behind, and
-reports whether the bot hit hides and lives, how soon its friends respond
-and when the squad fires back (`GC_PROBE_TRACE=1` prints each trial every
-0.05 s). `gunplay` fires bursts with each team's rifle at a
+player-shaped check: a shooter on your side that cannot die (a clone with
+the DC-15A; the Empire's E-11 in the GCW) opens fire on an enemy squad (4
+B1 and a B2; four rebels in the GCW) from 20 to 40 m (`--range 60..80`,
+or `--open 30` for a spot with no cover between it and the squad) in
+front, beside or behind, and reports whether the bot hit hides and lives,
+how soon its friends respond and when the squad fires back
+(`GC_PROBE_TRACE=1` prints each trial every 0.05 s). `run --probe` plays
+the same shooter in your slot for whole matches. `duel --era cw --pair`
+duels one class against another (clone-b1, clone-b2, b1-clone, b2-clone)
+on the Clone Wars arena with the classes' real hitboxes and prints the
+hit rate, head share, damage per shot (each hit capped at the health
+the target had left), time to kill and reaction (each trial starts with a
+fresh rifle); `--target fight` makes the target a
+bot that fights back from its mark and counts who wins (gate C9: `duel
+--era cw --pair clone-b1 --range 30 --target fight --trials 1000`). `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the
 hip, strafing, after letting go of the keys, after a counter-strafe) and
 prints the hit chance by shot number.
@@ -448,6 +534,9 @@ cargo run -p gctool -- tree "<install>/GameData/data/_lvl_pc/gal/gal1.lvl" --dep
 cargo run -p gctool -- textures "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
 cargo run -p gctool -- scripts "<install>/GameData/data/_lvl_pc/shell.lvl" --filter freeform
 cargo run -p gctool -- models "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
+# A battle map, checked and drawn from above (the Clone Wars' tat2c_con by default;
+# --era gcw or a mission name such as tat2g_con; --verbose lists every class, the B1 too):
+cargo run --release -p gctool -- battle --headless --verbose
 # A sound property's parameters and samples, written as WAVs to listen to:
 cargo run --release -p gctool -- sound rep_weap_inf_rifle_fire cis_response_follow --sub tat2cw --out out/sound
 ```

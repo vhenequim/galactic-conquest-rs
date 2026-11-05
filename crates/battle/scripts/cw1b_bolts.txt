@@ -1,0 +1,29 @@
+# Clone Wars bolts (CW1b): from the street east of the cantina, where the
+# clones from cp1 meet the droids, you fire at the nearest droid: your
+# DC-15A's bolts leave blue, long and thin; the E-5s' come back red, short
+# and fat; the B2s' red and doubled. Slow motion catches the streaks.
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --seed 3 --mute --script crates/battle/scripts/cw1b_bolts.txt
+# Screenshots go to out/cw1b/.
+
+0.00  god     on
+0.30  spawn   cp1
+2.00  tp      76 0 86 90 0
+10.50 aim     nearest
+11.00 fire    on
+11.50 slowmo  0.1
+11.53 shot    out/cw1b/02_street_bolts_0.png
+11.56 shot    out/cw1b/02_street_bolts_1.png
+11.60 slowmo  1
+12.40 slowmo  0.1
+12.43 shot    out/cw1b/02_street_bolts_2.png
+12.50 slowmo  1
+13.20 slowmo  0.1
+13.23 shot    out/cw1b/02_street_bolts_3.png
+13.30 slowmo  1
+13.30 fire    off
+13.30 aim     off
+14.00 slowmo  0.1
+14.03 shot    out/cw1b/02_street_bolts_4.png
+14.10 slowmo  1
+14.50 quit

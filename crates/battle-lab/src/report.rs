@@ -2,8 +2,11 @@
 //! how long matches last, how fast soldiers die, and per team the accuracy
 //! by range, the headshot share, the time from the first hit to death, the
 //! share of kills by a single bolt, the reaction time and how often its bots
-//! stood still when they fired. Markdown, so a run can be pasted into notes
-//! as it is.
+//! stood still when they fired; per class (the Clone Wars' clone, B1 and
+//! B2) kills, deaths, headshots and the first hit to death (gate C4); the
+//! ticket loss per minute and the alive-on-field ratio (gate C8).
+//! [`summary_by_posts`] adds one summary per post set. Markdown, so a run
+//! can be pasted into notes as it is.
 
 use battle_sim::classes::ClassSpec;
 use battle_sim::gunplay::{CASES, REACT_SECONDS, TORSO_RADIUS, bench};
@@ -13,6 +16,129 @@ use crate::metrics::{BAND_NAMES, median};
 
 fn pct(v: Option<f32>) -> String {
     v.map_or("-".into(), |x| format!("{:.1}%", x * 100.0))
+}
+
+/// A short name for a class: `clone`, `B1`, `B2`, else the class name.
+pub fn class_label(class: &str) -> &str {
+    match class {
+        "rep_inf_ep3_rifleman" => "clone",
+        "cis_inf_marine" => "B1",
+        "cis_inf_rifleman" => "B2",
+        c => c,
+    }
+}
+
+/// The post sets of a run's reports, in order of first appearance.
+pub fn post_sets(reports: &[MatchReport]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in reports {
+        if !out.iter().any(|p| p == r.post_set()) {
+            out.push(r.post_set().to_owned());
+        }
+    }
+    out
+}
+
+/// The summary of a run, then (when it has both post sets) one summary per
+/// post set.
+pub fn summary_by_posts(title: &str, reports: &[MatchReport]) -> String {
+    let mut out = summary(title, reports);
+    let sets = post_sets(reports);
+    if sets.len() > 1 {
+        for set in sets {
+            let some: Vec<MatchReport> = reports.iter().filter(|r| r.post_set() == set).cloned().collect();
+            out.push('\n');
+            out.push_str(&summary(&format!("{title}, {set} posts"), &some));
+        }
+    }
+    out
+}
+
+/// Ticket loss per minute of each team slot (mean over the matches that
+/// know their starting tickets), in whole tickets.
+pub fn ticket_loss_per_minute(reports: &[MatchReport]) -> [Option<f32>; 2] {
+    std::array::from_fn(|slot| {
+        let v: Vec<f32> = reports
+            .iter()
+            .filter_map(|r| {
+                let t = r.teams.get(slot).filter(|t| t.tickets_start > 0)?;
+                let lost = (2 * t.tickets_start).saturating_sub(t.tickets_left_halves) as f32 / 2.0;
+                Some(lost / (r.duration_s / 60.0).max(1e-3))
+            })
+            .collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32)
+    })
+}
+
+/// The alive-on-field ratio (gate C8): per match, the time-averaged
+/// soldiers alive of team 2 over team 1's; the mean over matches.
+pub fn alive_ratio(reports: &[MatchReport]) -> Option<f32> {
+    let v: Vec<f32> = reports
+        .iter()
+        .filter_map(|r| {
+            let [a, b] = r.metrics.mean_alive();
+            (a > 0.0).then(|| b / a)
+        })
+        .collect();
+    (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32)
+}
+
+/// The per-class table: kills, deaths, headshots, headshots per target
+/// class and the first hit to death of the class's deaths (gate C4).
+fn class_table(reports: &[MatchReport]) -> String {
+    use crate::metrics::ClassMetrics;
+    let mut by: std::collections::BTreeMap<String, ClassMetrics> = Default::default();
+    for r in reports {
+        for (name, c) in &r.metrics.classes {
+            let e = by.entry(name.clone()).or_insert_with(|| ClassMetrics { team: c.team, ..Default::default() });
+            e.soldiers += c.soldiers;
+            e.kills += c.kills;
+            e.deaths += c.deaths;
+            e.shots += c.shots;
+            e.hits += c.hits;
+            e.headshots += c.headshots;
+            for (k, v) in &c.hits_on {
+                let x = e.hits_on.entry(k.clone()).or_default();
+                x[0] += v[0];
+                x[1] += v[1];
+            }
+            e.first_hit_to_death.extend(&c.first_hit_to_death);
+        }
+    }
+    if by.is_empty() {
+        return String::new();
+    }
+    let n = reports.len() as f32;
+    let side =
+        |team: u8| reports[0].teams.iter().find(|t| t.team == team).map_or(format!("team {team}"), |t| t.side.clone());
+    let mut out = String::from(
+        "\n| class | team | soldiers | kills/match | deaths/match | K/D | accuracy | headshots | headshots by target \
+         | first hit to death (median, as victim) | deaths timed |\n|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    let mut rows: Vec<(&String, &ClassMetrics)> = by.iter().collect();
+    rows.sort_by_key(|(name, c)| (c.team, (*name).clone()));
+    for (name, c) in rows {
+        let on: Vec<String> = c
+            .hits_on
+            .iter()
+            .map(|(k, v)| format!("{} {}", class_label(k), pct((v[0] > 0).then(|| v[1] as f32 / v[0] as f32))))
+            .collect();
+        out.push_str(&format!(
+            "| {} | {} | {:.0} | {:.1} | {:.1} | {:.2} | {} | {} | {} | {} | {} |\n",
+            class_label(name),
+            side(c.team),
+            c.soldiers as f32 / n,
+            c.kills as f32 / n,
+            c.deaths as f32 / n,
+            c.kills as f32 / c.deaths.max(1) as f32,
+            pct((c.shots > 0).then(|| c.hits as f32 / c.shots as f32)),
+            pct(c.headshot_share()),
+            if on.is_empty() { "-".to_string() } else { on.join(", ") },
+            median(&c.first_hit_to_death).map_or("-".into(), |m| format!("{m:.2} s")),
+            c.first_hit_to_death.len(),
+        ));
+    }
+    out
 }
 
 /// The summary of one run (several seeds of one setting).
@@ -97,6 +223,25 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
         }
         out.push('\n');
     }
+    let loss = ticket_loss_per_minute(reports);
+    let alive: Vec<[f32; 2]> = reports.iter().map(|r| r.metrics.mean_alive()).collect();
+    let mean_alive = |slot: usize| alive.iter().map(|a| a[slot]).sum::<f32>() / n;
+    out.push_str(&format!(
+        "\nticket loss per minute: {} {}, {} {}; alive on the field (mean): {} {:.1}, {} {:.1}; alive-on-field \
+         ratio {} : {} {}\n",
+        side(0),
+        loss[0].map_or("-".into(), |v| format!("{v:.2}")),
+        side(1),
+        loss[1].map_or("-".into(), |v| format!("{v:.2}")),
+        side(0),
+        mean_alive(0),
+        side(1),
+        mean_alive(1),
+        side(1),
+        side(0),
+        alive_ratio(reports).map_or("-".into(), |v| format!("{v:.2}")),
+    ));
+    out.push_str(&class_table(reports));
     out
 }
 
@@ -105,9 +250,26 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
 /// their allies, and the behaviour counters, per the gates of
 /// `docs/design/reactive-bots.md` section 4.2.
 pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
+    reactions_for(title, reports, None)
+}
+
+/// [`reactions`] for the victims of one team slot (0 or 1; `None`: every
+/// team): its hit episodes and its allies' episodes. The counters that are
+/// not kept per team (G9 to G13, threat levels, callouts, cost) stay those
+/// of every bot.
+pub fn reactions_for(title: &str, reports: &[MatchReport], victim_slot: Option<u8>) -> String {
     use crate::react::{AllyEpisode, HitEpisode, Reactions};
-    let mut out = format!("#### {title}: reactions\n\n");
-    let hits: Vec<&HitEpisode> = reports.iter().flat_map(|r| r.metrics.react.hits.iter()).collect();
+    let keep_team = |t: u8| victim_slot.is_none_or(|v| v == t);
+    let side = |slot: u8| {
+        reports
+            .first()
+            .and_then(|r| r.teams.get(usize::from(slot)))
+            .map_or(format!("team {}", slot + 1), |t| t.side.clone())
+    };
+    let who = victim_slot.map_or(String::new(), |v| format!(", {} victims", side(v)));
+    let mut out = format!("#### {title}: reactions{who}\n\n");
+    let hits: Vec<&HitEpisode> =
+        reports.iter().flat_map(|r| r.metrics.react.hits.iter()).filter(|e| keep_team(e.team)).collect();
     if hits.is_empty() {
         out.push_str("no hit episodes\n");
         return out;
@@ -123,7 +285,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
     );
     type HitFilter = Box<dyn Fn(&HitEpisode) -> bool>;
     let groups: [(&str, HitFilter); 3] = [
-        ("all", Box::new(|_| true)),
+        ("every", Box::new(|_| true)),
         ("shooter unknown at hit", Box::new(|e| !e.known)),
         ("shooter known at hit", Box::new(|e| e.known)),
     ];
@@ -153,7 +315,8 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
             share(shift.iter().filter(|&&t| t <= 0.6).count(), n),
         ));
     }
-    let allies: Vec<&AllyEpisode> = reports.iter().flat_map(|r| r.metrics.react.allies.iter()).collect();
+    let allies: Vec<&AllyEpisode> =
+        reports.iter().flat_map(|r| r.metrics.react.allies.iter()).filter(|a| keep_team(a.team)).collect();
     out.push_str(
         "\n| allies within 30 m | n | G7 response: faced and acted (median) | within 1.5 s | faced within 45 deg in \
          2 s | faced within 30 deg in 2 s | acted in 2 s | alert in 2 s | G8 fired at the attacker in 3 s \
@@ -161,7 +324,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
     );
     type AllyFilter = Box<dyn Fn(&AllyEpisode) -> bool>;
     let agroups: [(&str, AllyFilter); 5] = [
-        ("all", Box::new(|_| true)),
+        ("every", Box::new(|_| true)),
         ("not yet fighting or in cover (G7)", Box::new(|a| !a.busy)),
         ("squad mates", Box::new(|a| a.mate)),
         ("with a line to the attacker", Box::new(|a| a.los)),
@@ -187,7 +350,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
     let (mut spreads, mut pairs, mut same) = (Vec::new(), 0usize, 0usize);
     for r in reports {
         let mut by: std::collections::BTreeMap<u32, Vec<&AllyEpisode>> = Default::default();
-        for a in r.metrics.react.allies.iter().filter(|a| a.mate && !a.busy) {
+        for a in r.metrics.react.allies.iter().filter(|a| a.mate && !a.busy && keep_team(a.team)) {
             by.entry(a.event).or_default().push(a);
         }
         for g in by.values() {

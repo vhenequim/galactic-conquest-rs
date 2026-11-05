@@ -20,6 +20,9 @@ and pace on hard and elite (captures 62% and 65% of before). R1b (push,
 dangerous enemies, friends' fire, the sound list and sector heat, a radio
 line, slides, 6 m flybys) is not built.
 
+R1 was gated and blessed on the GCW mission `tat2g_con`; gate C22 of
+`docs/design/clone-wars.md` re-runs G1 to G22 on `tat2c_con` (clone victims).
+
 Your words: "It has better shooting, but the AI is still very lacking. They
 are not really trying much and don't seem very reactive. When I start
 shooting someone, the others around kinda don't care. And they don't look

@@ -351,6 +351,40 @@ fn the_b2_fires_from_its_right_wrist() {
     }
 }
 
+/// CW1b review: the B2's first-person hand stays on its wrist blaster.
+/// Its own clips (`sbdroidfp`) move the wrist 0.37 m from the elbow, the
+/// model is built for 0.27 m, and the hand floated off as a plate; the
+/// wrists now keep the bind length in every pose.
+#[test]
+fn the_b2_first_person_hand_stays_on_its_wrist() {
+    for class in [B2, B1, CLONE] {
+        let a = need!(class);
+        let fp = a.first_person.as_ref().expect("first-person arms");
+        let sk = &fp.rig.skeleton;
+        let mut vm = soldier::ViewmodelAnimator::default();
+        for m in [
+            soldier::ViewmodelMotion::default(),
+            soldier::ViewmodelMotion { speed: 4.0, ..Default::default() },
+            soldier::ViewmodelMotion { aiming: true, shots: 1, ..Default::default() },
+        ] {
+            for _ in 0..30 {
+                vm.update(&fp.rig, 1.0 / 60.0, &m);
+            }
+            let cam = vm.camera_space(&fp.rig);
+            for side in ["r", "l"] {
+                let (Some(f), Some(w)) =
+                    (sk.find(&format!("bone_{side}_forearm")), sk.find(&format!("bone_{side}_wrist")))
+                else {
+                    continue;
+                };
+                let posed = length(sub(cam[w].translation, cam[f].translation));
+                let bind = length(sk.joints[w].bind.translation);
+                assert!((posed - bind).abs() < 1e-3, "{class} {side}: wrist {posed} m from the elbow, model {bind} m");
+            }
+        }
+    }
+}
+
 /// The poses a class's gates cover: crouched for the clone only (the
 /// droids' crouch is not checked yet).
 fn gated(class: &str, m: &'static [PoseMeasure]) -> impl Iterator<Item = &'static PoseMeasure> {
@@ -427,7 +461,8 @@ fn pinned_extremes() {
     let pins: [(&str, Extremes); 3] = [
         (CLONE, [1.179, 1.285, 0.042, 0.100, 0.972, 1.263, 0.803, 0.032]),
         (B1, [1.151, 1.310, 0.084, 0.077, 0.858, 1.607, 0.806, 0.045]),
-        (B2, [1.118, 1.396, 0.053, 0.095, 0.694, 1.308, 0.629, 0.074]),
+        // CW1b: the B2's flat two-capsule head, seen from the side.
+        (B2, [1.121, 1.372, 0.054, 0.104, 0.955, 1.569, 0.832, 0.073]),
     ];
     let got: Vec<Option<Extremes>> = pins.iter().map(|p| extremes(p.0)).collect();
     for ((class, _), g) in pins.iter().zip(&got) {
@@ -449,7 +484,7 @@ fn pinned_fit_report() {
     let pins: [(&str, [f32; 6]); 3] = [
         (CLONE, [1.211, 1.243, 1.157, 1.291, 1.120, 0.905]),
         (B1, [1.226, 1.198, 1.393, 1.263, 1.202, 0.820]),
-        (B2, [1.288, 1.180, 1.203, 1.312, 0.928, 0.566]),
+        (B2, [1.287, 1.182, 1.257, 1.280, 1.138, 0.756]),
     ];
     for (class, _) in pins {
         let f = need!(class).hitbox_fit.as_ref().unwrap();
@@ -468,9 +503,9 @@ fn pinned_fit_report() {
 }
 
 /// Gate C21 (spec 5.3) as worded: hitboxes / visible model 1.15 to 1.35
-/// front and side in every gated pose. Every miss is listed.
+/// front and side in every gated pose. Every miss is listed. Met by every
+/// class since CW1b (the B2's last miss, 1.149 side-on, is 1.152).
 #[test]
-#[ignore = "CW1a misses C21 for the B2 (spec CW1a status)"]
 fn gate_c21_body_ratio() {
     let mut misses = Vec::new();
     for class in [CLONE, B1, B2] {
@@ -537,9 +572,14 @@ fn the_fit_follows_each_model() {
     let f = b2.hitbox_fit.as_ref().unwrap();
     // No B2 vertex is skinned to its neck or head: no neck capsule, and its
     // head is the chest above its shoulders (its dome, not its back plate),
-    // moving with the ribcage.
+    // moving with the ribcage: a flat dome, so two capsules lying across the
+    // body (its front and back half, CW1b), with the chest held under it
+    // and the top of the back plate a torso capsule of its own.
     assert_eq!(f.skipped, ["neck"]);
-    assert!(f.head_from_trunk && !f.split_head);
+    assert!(f.head_from_trunk && f.split_head);
+    assert_eq!(b2.hitboxes.capsules.iter().filter(|c| c.zone == Zone::Head).count(), 2);
+    let back = b2.hitboxes.find(soldier::hitbox::BACK_TOP).expect("the back plate's top");
+    assert_eq!((back.zone, b2.rig.skeleton.joints[back.joint].name.as_str()), (Zone::Torso, "bone_ribcage"));
     let head = b2.hitboxes.find("head").unwrap();
     assert_eq!(b2.rig.skeleton.joints[head.joint].name, "bone_ribcage");
     let at = b2.rig.skeleton.joints[head.joint]
@@ -578,4 +618,42 @@ fn equal_hitboxes_stay_the_default() {
     assert_eq!(plain.hitboxes, equal.hitboxes);
     assert!(plain.hitbox_fit.is_none());
     assert_eq!(plain.hitboxes.find("head").unwrap().radius, soldier::hitbox::HEAD_RADIUS);
+}
+
+/// The B2's head from the side (CW1b): a side shot on its dome is a head
+/// shot to at least 60% of the dome's rays, with the head zone 0.8 to 1.2
+/// times the dome side-on; from the front at least 85%; the head zone on
+/// at most 0.004 m² of its back; the head capsules within 7.4 cm of the
+/// dome's centre; the body 1.15 to 1.40 times the model front and side.
+#[test]
+fn the_b2_head_is_hit_from_the_side() {
+    let mut worst = (f32::MAX, f32::MAX, f32::MIN, f32::MAX);
+    for (pose, v, x) in cases(B2) {
+        let at = format!("B2 {pose} {}", v.name());
+        match v {
+            View::Side => {
+                assert!(x.head_rays_on_head >= 0.6, "{at}: side cover {:.4}", x.head_rays_on_head);
+                assert!((0.8..=1.2).contains(&x.head_ratio()), "{at}: side head ratio {:.4}", x.head_ratio());
+                worst.0 = worst.0.min(x.head_rays_on_head);
+                worst.2 = worst.2.max(x.head_ratio());
+            }
+            View::Front => {
+                assert!(x.head_rays_on_head >= 0.85, "{at}: front cover {:.4}", x.head_rays_on_head);
+                worst.1 = worst.1.min(x.head_rays_on_head);
+            }
+            View::Back | View::BackLeft => assert!(x.head_on_body <= 0.004, "{at}: {:.4}", x.head_on_body),
+            View::FrontLeft => {}
+        }
+        if matches!(v, View::Front | View::Side) {
+            assert!((1.15..=1.40).contains(&x.ratio()), "{at}: body ratio {:.4}", x.ratio());
+            worst.3 = worst.3.min(x.ratio());
+        }
+    }
+    let Some(m) = measured(B2) else { return };
+    let centre = gated(B2, m).filter_map(|p| p.head_centre_error).fold(0.0f32, f32::max);
+    eprintln!(
+        "B2: side cover from {:.4}, front cover from {:.4}, side head ratio up to {:.4}, body ratio from {:.4}, centre {centre:.4}",
+        worst.0, worst.1, worst.2, worst.3
+    );
+    assert!(centre <= 0.074, "head centre {centre:.4}");
 }

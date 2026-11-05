@@ -714,7 +714,13 @@ fn start_loading(
         lvl_dir,
         mission: setup.mission.clone(),
         classes: m.classes().iter().map(|c| c.class.clone()).collect(),
-        team_classes: [setup.teams[0].class.clone(), setup.teams[1].class.clone()],
+        // Each team's sounds (its voice, the enemy's rifle) are its first
+        // soldier's class's, looked up per class (the GCW: the team's one
+        // class, as before; the CIS: the B1).
+        team_classes: [battle_sim::TeamId::ONE, battle_sim::TeamId::TWO].map(|t| {
+            let i = setup.class_index(t, 0);
+            m.classes().get(i).map_or_else(|| setup.team(t).class.clone(), |c| c.class.clone())
+        }),
         viewer: setup.human.map_or(0, |t| t.slot()),
         table,
         dull_cutoff: tuning.0.audio.dull_cutoff,

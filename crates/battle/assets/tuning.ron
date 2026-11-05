@@ -31,6 +31,7 @@
         view_punch_return: 22.0,
         ads_kick_cut: 0.85,        // aimed, the rifle model kicks 85% less: the sight moves like the real recoil
         slide_roll_deg: 2.5,
+        third_person: None,        // Some((right, up, back)) metres: a camera beside you to check animations
     ),
     movement: (
         run_speed: 7.0,            // original rifleman
@@ -173,6 +174,42 @@
         hip_offset: (0.0, 0.0, 0.0),
         fov_deg: 55.0,             // the real arms' own camera (the box rifle uses camera.viewmodel_fov_deg)
     ),
+    // The same per first-person weapon model, whole; a weapon not listed
+    // (the E-11) uses `viewmodel` above. Tuned by eye with ADS screenshots:
+    // the sight on the crosshair at 10 and 50 m.
+    viewmodels: {
+        "rep_1st_weap_inf_rifle": (    // the DC-15A
+            sight: (0.0, 0.172, -0.14),
+            eye_relief: 0.2,
+            hip_offset: (0.0, 0.0, 0.0),
+            fov_deg: 55.0,
+        ),
+        "cis_1st_weap_inf_rifle": (    // the E-5 (a followed B1): a longer relief keeps its block off the view
+            sight: (0.0, 0.172, -0.14),
+            eye_relief: 0.34,
+            hip_offset: (0.0, 0.0, 0.0),
+            fov_deg: 55.0,
+        ),
+    },
+    // Bolts in the Clone Wars (coloured by the shooter's ordnance: the
+    // DC-15A blue, the E-5 and the wrist blaster red), per weapon class:
+    // length and thickness times `bolt`'s, streaks side by side. The match
+    // fires one bolt either way. The GCW keeps its team colours.
+    bolt_shapes: {
+        "rep_weap_inf_rifle": (length: 1.4, thickness: 0.75, streaks: 1, spacing: 0.0),          // long and thin
+        "cis_weap_inf_rifle": (length: 0.55, thickness: 1.8, streaks: 1, spacing: 0.0),          // short and fat
+        "cis_weap_inf_wrist_blaster": (length: 0.8, thickness: 1.1, streaks: 2, spacing: 0.06),  // doubled
+    },
+    wrecks: (                      // a destroyed droid breaks into its ODF's chunks (drawing only)
+        life: 8.0,                 // seconds the pieces lie...
+        fade: 1.0,                 // ...then they sink away over this
+        speed_scale: 0.5,          // times the ODF's ChunkSpeed (8 m/s)
+        head_pop: 6.5,             // a B1 killed by a headshot: its head flies up first, m/s
+        pop_lead: 0.08,            // seconds before the other pieces follow
+        arm_chance: 0.4,           // limb kills where the arm flies off first
+        scale: {"cis_inf_rifleman": 1.3}, // the B2 has no pieces of its own: the B1's, larger...
+        tint: {"cis_inf_rifleman": (0.3, 0.33, 0.4)}, // ...and darkened from tan to its gunmetal
+    ),
     map: (
         // On a real map the class's original numbers replace the ones above:
         // rate, clip, reload, damage, health (x unit_health_scale), run/strafe
@@ -266,12 +303,15 @@
                 pause_scale: (0.8, 0.6, 0.5, 0.3), // shorter pauses at higher levels (see docs/design/s2-bots.md, section 13)
             ),
         ),
-        // The Clone Wars classes (docs/design/clone-wars.md, section 3). Not
-        // played yet: CW1b puts them on the field. `name` is the kill-feed
-        // name, `movement` the class's speeds and whether it may sprint and
-        // slide, `taken` the damage it takes per zone, `fire_point` where a
-        // gun with no model fires from, `ticket_cost` what a death costs and
-        // `suppression` how much of it reaches the class.
+        // The Clone Wars classes (docs/design/clone-wars.md, section 3).
+        // `name` is the kill-feed name, `movement` the class's speeds and
+        // whether it may sprint, slide and crouch, `taken` the damage it
+        // takes per zone, `fire_point` where a gun with no model fires from,
+        // `ticket_cost` what a death costs (in half tickets: a B1 0.5),
+        // `suppression` how much of it reaches the class, `flinch` how much
+        // a hit jolts it (droids 0: no flinch, no hit reaction),
+        // `call_sign` its kill-feed name (a prefix and random digits) and
+        // `head_aim_range` how near bots must be to aim at its head.
         "rep_inf_ep3_rifleman": (  // the clone, DC-15A: the marksman's rifle, taps heads
             name: "DC-15A blaster rifle",
             health: 160.0,
@@ -280,6 +320,7 @@
                 sprint_speed: 9.1,
                 can_sprint: true,
                 can_slide: true,
+                can_crouch: true,
             ),
             damage: (
                 base: 75.0,        // B1: 2 torso hits (0.20 s); B2: 4 (0.60 s)
@@ -308,6 +349,7 @@
                 pause_scale: (0.8, 0.6, 0.5, 0.3),
             ),
             ticket_cost: 1.0,
+            call_sign: (prefix: "CT-", digits: 4), // CT-5597
         ),
         "cis_inf_marine": (        // the B1, E-5: the spray gun on a fragile droid
             name: "E-5 blaster rifle",
@@ -317,6 +359,7 @@
                 sprint_speed: 8.2,
                 can_sprint: true,
                 can_slide: true,
+                can_crouch: true,  // borrowed human crouch clips; off if they look wrong
             ),
             damage: (
                 base: 85.0,        // 2 torso hits kill a clone (170) to about 37 m, 3 beyond
@@ -325,12 +368,13 @@
                 limb: 0.75,
                 falloff: (start: 30.0, end: 60.0, min_scale: 0.75),
             ),
-            spread: (
+            spread: (              // the spray gun: loose aimed, blooms fast and in full with the sights up
                 hip_base: 0.9,     // twice the clone's hip cone
-                ads_base: 0.12,    // six times its aimed cone
+                ads_base: 0.5,     // 25 times its aimed cone
                 first_shot_scale: 1.0, // no first-shot bonus
-                bloom_per_shot: 0.45,
-                bloom_max: 2.2,
+                bloom_per_shot: 1.0,
+                bloom_max: 5.0,
+                ads_bloom_scale: 1.0, // the sights do not tame it (shared 0.4)
             ),
             recoil: (
                 vertical: 0.45,
@@ -341,15 +385,18 @@
                 jitter: 0.10,
             ),
             bots: (
-                close_burst: (8, 12), // sprays
-                mid_burst: (6, 10),
-                long_burst: (4, 8),
+                close_burst: (8, 12), // sprays: a lone B1 wins at 10 to 15 m
+                mid_burst: (8, 12),
+                long_burst: (3, 6),   // short bursts at range, where it loses (gate C9)
                 head_chance_bonus: (0.0, 0.0, 0.0, 0.0), // droids aim at centre mass
                 head_range: 30.0,
-                pause_scale: (0.6, 0.5, 0.4, 0.3),
+                pause_scale: (1.0, 1.0, 0.8, 0.6), // bots wait out the bloom (normal: in full)
             ),
             ticket_cost: 0.5,      // decided 2026-11-04: a B1 costs half a ticket
             suppression: 0.5,      // droids resist suppression at half strength
+            flinch: 0.0,           // droids do not flinch
+            call_sign: (prefix: "B1-", digits: 3),
+            head_aim_range: 0.0,   // bots aim at its chest at every range: its small head deals less per shot
         ),
         "cis_inf_rifleman": (      // the B2, wrist blaster: walking cover
             name: "B2 wrist blaster",
@@ -360,6 +407,7 @@
                 back_speed: 3.15,
                 can_sprint: false,
                 can_slide: false,
+                can_crouch: false, // it never ducks
             ),
             damage: (
                 base: 90.0,        // the original: 2 torso hits kill a clone to about 47 m, 3 beyond
@@ -380,6 +428,8 @@
             fire_point: (joint: "bone_r_forearm", offset: (0.424, -0.015, -0.024), forward: (1.0, 0.0, 0.0)), // the wrist end and the barrel along the forearm, measured from the model
             ticket_cost: 1.0,
             suppression: 0.5,
+            flinch: 0.0,
+            call_sign: (prefix: "B2-", digits: 3),
         ),
     },
 )

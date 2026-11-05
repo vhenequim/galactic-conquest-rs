@@ -2,7 +2,7 @@
 # ramp to the platform, a vault onto the crate, a jump and mantle onto the
 # 2 m platform and onto the 3 m block, a slide. The debug overlay shows
 # the state and the feet.
-#   cargo run --release -p battle -- --arena --script crates/battle/scripts/movement.txt --mute
+#   cargo run --release -p battle -- --arena --era cw --script crates/battle/scripts/movement.txt --mute
 # (S1's arena had stairs and a crawl space; the S2 arena is battle-scene's
 # synthetic map, the lab's, which has neither.)
 

@@ -92,6 +92,10 @@ const ARRIVED: f32 = 1.5;
 const REACT_DETOUR: f32 = 2.0;
 /// Without cover, a visible shooter this close is fought strafing, metres.
 const JIGGLE_RANGE: f32 = 15.0;
+/// Bots aim at a target's head only when a head hit on it does at least
+/// this many times a torso hit (`clone-wars.md` 7.1): a DC-15A on a clone
+/// or a B1 (2.5), never on a B2 (1.25) or with an E-5 (1.35).
+pub const HEAD_WORTH_MIN: f32 = 1.5;
 /// A lost target is kept this long while reacting or in cover (the first
 /// peek starts on it), seconds.
 const TRACK_LOST_COVER: f32 = 4.0;
@@ -101,6 +105,31 @@ const ALLY_ACT_RANGE: f32 = 30.0;
 /// What a friend's alert (eyes on or cover) scores for its 4 s: above the
 /// objective even when leapfrogging toward it.
 const ALLY_ALERT_SCORE: f32 = 0.8;
+
+/// How much more a head hit from a bot of class `shooter` does on soldier
+/// `target` than a torso hit ([`ClassSpec::head_worth`]). The target's
+/// class comes from the roster (public, like its model); 0 for a soldier
+/// not in it.
+pub fn head_worth(view: &MatchView<'_>, shooter: &ClassSpec, target: SoldierId) -> f32 {
+    view.roster()
+        .nth(target.index())
+        .filter(|r| r.id == target)
+        .and_then(|r| view.classes().get(r.class))
+        .map_or(0.0, |c| c.head_worth(&shooter.damage))
+}
+
+/// The range within which bots aim at soldier `target`'s head, metres: its
+/// class's `head_aim_range` (the B1's: its small head is worth a tap only
+/// up close), infinite for a class without one or a soldier not in the
+/// roster. The shooter's rifle `head_range` applies as well.
+pub fn head_aim_range(view: &MatchView<'_>, target: SoldierId) -> f32 {
+    view.roster()
+        .nth(target.index())
+        .filter(|r| r.id == target)
+        .and_then(|r| view.classes().get(r.class))
+        .map_or(f32::INFINITY, |c| c.head_aim_range)
+}
+
 /// True when the bot's team is losing tickets to posts (public) and its
 /// squad is attacking a post: it presses (shorter cover, holds farther out).
 fn pressing(ctx: &Ctx<'_, '_>, team: TeamId) -> bool {
@@ -462,6 +491,9 @@ pub struct Bot {
     prev_clip: Option<u32>,
     prev_crouch: bool,
     stuck: Stuck,
+    /// The class's run speed as a share of the nominal run (7 m/s), at most
+    /// 1: the stuck tests expect this share of their speeds (a B2 0.6).
+    speed_scale: f32,
     cover_roll: Option<(f32, bool)>,
     last_desired: Vec2,
     /// Seconds of fighting without a result, decaying out of fights.
@@ -566,6 +598,7 @@ impl Bot {
             prev_clip: None,
             prev_crouch: false,
             stuck: Stuck::default(),
+            speed_scale: 1.0,
             cover_roll: None,
             last_desired: Vec2::ZERO,
             fight_time: 0.0,
@@ -679,6 +712,12 @@ impl Bot {
         self.unblock_until = 0.0;
     }
 
+    /// Whether the trigger aims at its target's head (not its chest);
+    /// `None` while it aims at nobody.
+    pub fn aims_at_head(&self) -> Option<bool> {
+        self.trigger.for_target.map(|_| self.trigger.head)
+    }
+
     /// One tick: perceive, decide, act, aim and shoot.
     pub fn think(&mut self, ctx: &Ctx<'_, '_>, sight: Option<&[SightResult]>, input: &mut SoldierInput) {
         let view = ctx.view;
@@ -700,13 +739,20 @@ impl Bot {
             // Stagger first decisions.
             self.next_think = now + p.think_period * (self.id.0 % 8) as f32 / 8.0;
         }
+        let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
+        // The share of suppression that reaches this bot (droids half).
+        self.perception.suppression_scale = class.suppression;
+        // A class slower than the nominal run is not stuck at its own speed.
+        self.speed_scale = (class.movement.run_speed / SpeedMode::Run.nominal()).min(1.0);
         self.perception.update_with(self.id, view, p, sight);
         let gun = ctx.gun.unwrap_or(&me.gun);
-        let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
 
         self.observe_shots(me, gun, class, now, p);
         for _ in 0..self.perception.hits {
-            self.aim.flinch(p, &mut self.aim_rng);
+            // Droids (flinch 0) do not flinch: their aim holds when hit.
+            if class.flinch > 0.0 {
+                self.aim.flinch(p, &mut self.aim_rng);
+            }
             self.rethink = true;
         }
         // A near miss is a reason to think again, as a hit is.
@@ -787,7 +833,8 @@ impl Bot {
         // a steady stream of about three a second does within 2 to 3 s.
         let landed = (self.perception.near_misses.len() as f32 * 0.25
             + self.perception.impacts_near as f32 * IMPACT_SUPPRESSION)
-            * p.suppress_gain;
+            * p.suppress_gain
+            * self.perception.suppression_scale;
         self.cover_suppression = (self.cover_suppression - PIN_DECAY * dt).max(0.0) + landed;
         if self.cover_suppression >= p.pinned_at && now >= self.pinned_until {
             // Each spell in the same fight is shorter, so bots never freeze.
@@ -2339,6 +2386,7 @@ impl Bot {
                     radius: 0.35,
                     grounded: me.mover.grounded,
                     id: self.id.0,
+                    speed_scale: self.speed_scale,
                 };
                 let near: Vec<Neighbor> = ctx
                     .view
@@ -2455,7 +2503,9 @@ impl Bot {
     }
 
     /// Progress along the path under 30% of the commanded speed over about
-    /// a second raises stuck stages at 0.75, 2, 5 and 12 s.
+    /// a second raises stuck stages at 0.75, 2, 5 and 12 s. The speed is
+    /// scaled by the class's (`speed_scale`), so a B2 walking at its full
+    /// 4.2 m/s is not stuck.
     fn watch_progress(&mut self, me: &Soldier, now: f32, dt: f32, body: &Body) -> u8 {
         if now < self.halt_until + 0.25 {
             // Stopped to shoot: not stuck; measure afresh afterwards.
@@ -2476,7 +2526,7 @@ impl Bot {
         let span = now - t0;
         if span >= 0.75 {
             let speed = flat_dist(me.mover.feet, p0) / span;
-            if speed < 0.3 * 5.0 {
+            if speed < 0.3 * 5.0 * self.speed_scale {
                 s.time += dt;
             } else {
                 s.time = (s.time - 2.0 * dt).max(0.0);
@@ -2538,10 +2588,16 @@ impl Bot {
                     let ads = d > p.ads_min_range && self.rng.chance(p.ads_chance);
                     let level_head = slow && self.rng.chance(p.head_chance);
                     let rifle_head = ads && self.rng.chance(rifle.head_chance_bonus[self.difficulty as usize]);
+                    // Only at a head worth more than the torso (after the
+                    // draws, so the random streams do not move): centre mass
+                    // on a B2, and always with an E-5.
+                    let worth = head_worth(ctx.view, class, t) >= HEAD_WORTH_MIN;
+                    // The target's own limit too (the B1's chest beyond it).
+                    let head_range = rifle.head_range.min(head_aim_range(ctx.view, t));
                     self.trigger = Trigger {
                         for_target: Some(t),
                         ads,
-                        head: d < rifle.head_range && (level_head || rifle_head),
+                        head: d < head_range && (level_head || rifle_head) && worth,
                         stop: self.rng.chance(p.counter_strafe),
                         ..Default::default()
                     };
@@ -3064,5 +3120,26 @@ mod line_of_fire_tests {
         }
         let open = Vec3::new(-16.0, 0.0, 9.0);
         assert!(!cover_holds(&world, open, open + Vec3::Y * 1.75, shooter));
+    }
+
+    /// Droids resist suppression at half strength in cover too (CW1b
+    /// review): the same near miss adds half the pinning suppression to a
+    /// bot whose class takes 0.5 of it.
+    #[test]
+    fn cover_suppression_reaches_a_droid_at_half_strength() {
+        let p = BotProfile::for_difficulty(Difficulty::Normal);
+        let landed = |scale: f32| {
+            let mut bot = Bot::new(SoldierId(0), TeamId::ONE, Difficulty::Normal, None, 1);
+            bot.goal = Goal::TakeCover;
+            bot.script.phase = 2;
+            bot.perception.suppression_scale = scale;
+            bot.perception.near_misses = vec![(Vec3::ZERO, false)];
+            bot.perception.impacts_near = 1;
+            bot.cover_state(&p, 0.0, 0.0);
+            bot.cover_suppression
+        };
+        let (clone, droid) = (landed(1.0), landed(0.5));
+        assert!(clone > 0.0 && clone < p.pinned_at, "one miss does not pin: {clone}");
+        assert_eq!(droid, 0.5 * clone);
     }
 }

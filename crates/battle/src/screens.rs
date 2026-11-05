@@ -898,6 +898,13 @@ mod tests {
         MatchFactory::new(&data, Default::default(), Default::default(), true, 120).build().unwrap().0
     }
 
+    /// The Clone Wars arena: 24 clones (you are soldier 0) against 20 B1s
+    /// and 5 B2s (soldiers 24 to 48, a B2 last in each squad of 5).
+    fn arena_cw() -> Match {
+        let data = MapData::synthetic(battle_scene::test_arena_cw()).with_era(battle_sim::Era::named("cw"));
+        MatchFactory::new(&data, Default::default(), Default::default(), true, 120).build().unwrap().0
+    }
+
     #[test]
     fn feed_lines_name_killer_weapon_and_victim() {
         let m = arena();
@@ -916,6 +923,29 @@ mod tests {
         let line: String = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
         assert_eq!(line, "Post 1 neutralised by Rebels");
         assert!(feed_line(&m, &MatchEvent::Reload { soldier: SoldierId(0) }).is_none());
+    }
+
+    /// The CW twin: call signs (CT-, B1-, B2- and digits from the seed),
+    /// the rifles' short names and the era's team names.
+    #[test]
+    fn the_clone_wars_feed_names_call_signs_rifles_and_sides() {
+        let m = arena_cw();
+        let (me, b1, b2) = (SoldierId(0), SoldierId(24), SoldierId(28));
+        let name = |id: SoldierId| m.soldier(id).unwrap().name.clone();
+        let sign = |n: &str, prefix: &str, digits: usize| {
+            n.strip_prefix(prefix).is_some_and(|d| d.len() == digits && d.chars().all(|c| c.is_ascii_digit()))
+        };
+        assert!(sign(&name(me), "CT-", 4) && sign(&name(b1), "B1-", 3) && sign(&name(b2), "B2-", 3));
+        let e = MatchEvent::Killed { victim: b1, killer: Some(me), zone: Some(Zone::Head), distance: 20.0 };
+        let line: Vec<String> = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(line, [name(me), " [DC-15A] ".into(), name(b1), "  HEADSHOT".into()]);
+        assert_eq!((weapon_short(&m, b1), weapon_short(&m, b2)), ("E-5".into(), "B2".into()));
+        let e = MatchEvent::PostCaptured { post: PostId(1), team: TeamId::ONE, by: vec![] };
+        let line: String = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(line, "Republic captured Post 2");
+        let e = MatchEvent::PostNeutralized { post: PostId(0), from: TeamId::ONE, by: vec![] };
+        let line: String = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(line, "Post 1 neutralised by Separatists");
     }
 
     #[test]
@@ -946,5 +976,11 @@ mod tests {
         assert_eq!(LastDeath::default().line(), "Killed by the world");
         let m = arena();
         assert_eq!(weapon_short(&m, SoldierId(9)), "A280", "rebels carry their own rifle");
+        // The CW twin: a B1 kills you with its E-5.
+        let m = arena_cw();
+        let b1 = m.soldier(SoldierId(30)).unwrap().name.clone();
+        let d =
+            LastDeath { killer: Some((b1.clone(), weapon_short(&m, SoldierId(30)))), distance: 31.6, headshot: false };
+        assert_eq!(d.line(), format!("Killed by {b1} (E-5, 32 m)"));
     }
 }

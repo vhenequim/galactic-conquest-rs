@@ -1,5 +1,5 @@
 # T2 hit feedback in a real fight on Mos Eisley: the street east of the
-# cantina where the squads from cp1 meet the rebels (as s2_player.txt),
+# cantina where the squads from cp1 meet the droids (as s2_player.txt),
 # standing in the open so bolts pass close. Near misses darken the screen's
 # edges and sway the view (suppression); hits flinch it and redden it.
 # God mode keeps the player alive. Run from the repository root:
