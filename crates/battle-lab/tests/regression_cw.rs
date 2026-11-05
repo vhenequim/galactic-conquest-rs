@@ -1,5 +1,5 @@
 //! The lab's regression tests for the Clone Wars era (`tat2c_con`: 24
-//! Republic clones against 30 droids, 24 B1 and 6 B2, in squads of 5);
+//! Republic clones against 25 droids, 20 B1 and 5 B2, in squads of 5);
 //! the GCW era keeps its own in `regression.rs`.
 //!
 //! Always: determinism on the Clone Wars arena, in both post sets and for

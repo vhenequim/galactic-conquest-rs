@@ -613,8 +613,8 @@ mod tests {
         let setup = battle_sim::MatchSetup::from_era(&scene, &cw, &o, true).unwrap();
         assert_eq!(
             match_line(&setup, false),
-            "match: rep rep_inf_ep3_rifleman (24 units, 50 tickets, normal) vs cis 24 cis_inf_marine + \
-             6 cis_inf_rifleman (30 units, 50 tickets, normal), seed 2, the human plays for Republic against \
+            "match: rep rep_inf_ep3_rifleman (24 units, 50 tickets, normal) vs cis 20 cis_inf_marine + \
+             5 cis_inf_rifleman (25 units, 50 tickets, normal), seed 2, the human plays for Republic against \
              Separatists"
         );
         let gcw = battle_sim::MatchSetup::from_scene(&battle_scene::test_arena(), &o, false).unwrap();

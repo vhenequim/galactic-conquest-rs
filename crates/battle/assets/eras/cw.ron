@@ -1,6 +1,6 @@
 // The Clone Wars on Mos Eisley, the default era (docs/design/clone-wars.md
 // sections 4.1 and 9): you play a clone with the DC-15A; 24 clones in
-// fireteams of 4 against 30 droids in squads of 5 (4 B1s and 1 B2).
+// fireteams of 4 against 25 droids in squads of 5 (4 B1s and 1 B2).
 // `battle --era cw` (the default) loads this file. The lab and gctool use
 // the same era built into battle-sim (`Era::named("cw")`); a test in
 // crates/battle/src/era.rs keeps the two equal, so change both together.
@@ -28,7 +28,7 @@
         ),
         "cis": (
             display: "Separatists",
-            units: 30, // swept by gate C1
+            units: 25, // chosen by gate C1's sweep (clone-wars.md 4.1): five full squads
             roster: [("cis_inf_marine", 0.8), ("cis_inf_rifleman", 0.2)],
             extra_classes: ["cis_inf_marine"], // not in tat2c_con's AddUnitClass
             // One B2 in every squad of 4 or 5, last; smaller squads all B1;

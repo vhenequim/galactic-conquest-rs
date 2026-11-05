@@ -518,7 +518,8 @@ pub enum BoltColours {
 
 impl Era {
     /// The Clone Wars on Mos Eisley (`clone-wars.md` 4.1 and 9): 24 clones
-    /// in fireteams of 4 against 30 droids in squads of 5, one B2 in each.
+    /// in fireteams of 4 against 25 droids in squads of 5, one B2 in each
+    /// (the headcount gate C1 picked from the sweep, balance step 3).
     pub fn clone_wars() -> Era {
         let rep = SideRules {
             display: "Republic".into(),
@@ -538,7 +539,7 @@ impl Era {
         };
         let cis = SideRules {
             display: "Separatists".into(),
-            units: 30,
+            units: 25,
             roster: vec![RosterEntry("cis_inf_marine".into(), 0.8), RosterEntry("cis_inf_rifleman".into(), 0.2)],
             extra_classes: vec!["cis_inf_marine".into()],
             squad: SquadRules {
@@ -710,22 +711,23 @@ mod tests {
         assert_eq!((era.mission.as_str(), era.player_side.as_str()), ("tat2c_con", "rep"));
         assert_eq!(era.extra_classes(), ["cis_inf_marine"]);
         let (rep, cis) = (era.side("rep").unwrap(), era.side("CIS").unwrap());
-        assert_eq!((rep.units, cis.units), (24, 30));
+        assert_eq!((rep.units, cis.units), (24, 25));
         assert_eq!((rep.on_zero_health, cis.on_zero_health), (ZeroHealth::Downed, ZeroHealth::Destroyed));
         assert_eq!((rep.wave_seconds, cis.wave_seconds), (12.0, 15.0));
         // 24 clones: six fireteams of four.
         let teams = rep.squads(rep.units);
         assert_eq!(teams.len(), 6);
         assert!(teams.iter().all(|t| t.len() == 4 && t.iter().all(|c| c == "rep_inf_ep3_rifleman")));
-        // 30 droids: six squads of 4 B1 and 1 B2 (24 and 6).
+        // 25 droids: five squads of 4 B1 and 1 B2 (20 and 5).
         let squads = cis.squads(cis.units);
-        assert_eq!(squads.len(), 6);
+        assert_eq!(squads.len(), 5);
         for s in &squads {
             assert_eq!(s.len(), 5);
             assert_eq!(s.iter().filter(|c| *c == "cis_inf_rifleman").count(), 1);
         }
+        assert_eq!(cis.class_counts(25), [("cis_inf_marine".to_owned(), 20), ("cis_inf_rifleman".to_owned(), 5)]);
         assert_eq!(cis.class_counts(30), [("cis_inf_marine".to_owned(), 24), ("cis_inf_rifleman".to_owned(), 6)]);
-        // The headcount sweep (24 / 28 / 34): a last squad under 4 is all
+        // The headcount sweep (24 to 34): a last squad under 4 is all
         // B1; never more than one B2 a squad; at most 8.
         assert_eq!(cis.class_counts(24), [("cis_inf_marine".to_owned(), 19), ("cis_inf_rifleman".to_owned(), 5)]);
         assert_eq!(cis.class_counts(28), [("cis_inf_marine".to_owned(), 23), ("cis_inf_rifleman".to_owned(), 5)]);
@@ -795,7 +797,7 @@ mod tests {
         assert_eq!((s.class_index(TeamId::ONE, 3), s.class_index(TeamId::TWO, 3)), (0, 1));
     }
 
-    /// The Clone Wars on the CW arena: 24 clones against 30 droids (24 B1
+    /// The Clone Wars on the CW arena: 24 clones against 25 droids (20 B1
     /// and a B2 at every fifth slot), the human a clone.
     #[test]
     fn from_era_fields_one_class_per_soldier() {
@@ -806,7 +808,7 @@ mod tests {
         let s = MatchSetup::from_era(&scene, &era, &MatchOverrides::default(), true).unwrap();
         let (rep, cis) = (&s.teams[0], &s.teams[1]);
         assert_eq!((rep.side.as_str(), cis.side.as_str()), ("rep", "cis"));
-        assert_eq!((rep.units, cis.units), (24, 30));
+        assert_eq!((rep.units, cis.units), (24, 25));
         assert_eq!((rep.tickets, cis.tickets), (50, 50), "the mission's tickets");
         assert_eq!((rep.squad_size, cis.squad_size), (4, 5));
         assert_eq!((rep.display.as_deref(), cis.display.as_deref()), (Some("Republic"), Some("Separatists")));
@@ -814,10 +816,10 @@ mod tests {
         assert_eq!((s.era.as_deref(), s.human), (Some("Clone Wars"), Some(TeamId::ONE)));
         assert_eq!(s.class_of(TeamId::ONE, 0), CLONE, "the human plays the clone");
         assert!(rep.classes.len() == 24 && rep.classes.iter().all(|c| c == CLONE));
-        assert_eq!(cis.classes.len(), 30);
-        let b2s: Vec<usize> = (0..30).filter(|&n| s.class_of(TeamId::TWO, n) == B2).collect();
-        assert_eq!(b2s, [4, 9, 14, 19, 24, 29], "the B2 last in every squad of 5");
-        assert_eq!(cis.classes.iter().filter(|c| *c == B1).count(), 24);
+        assert_eq!(cis.classes.len(), 25);
+        let b2s: Vec<usize> = (0..25).filter(|&n| s.class_of(TeamId::TWO, n) == B2).collect();
+        assert_eq!(b2s, [4, 9, 14, 19, 24], "the B2 last in every squad of 5");
+        assert_eq!(cis.classes.iter().filter(|c| *c == B1).count(), 20);
         assert_eq!(s.class_names(), [CLONE, B1, B2]);
         assert_eq!(s.class_index(TeamId::ONE, 23), 0);
         assert_eq!((s.class_index(TeamId::TWO, 0), s.class_index(TeamId::TWO, 4)), (1, 2));

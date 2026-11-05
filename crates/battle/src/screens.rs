@@ -898,8 +898,8 @@ mod tests {
         MatchFactory::new(&data, Default::default(), Default::default(), true, 120).build().unwrap().0
     }
 
-    /// The Clone Wars arena: 24 clones (you are soldier 0) against 24 B1s
-    /// and 6 B2s (soldiers 24 to 53, a B2 last in each squad of 5).
+    /// The Clone Wars arena: 24 clones (you are soldier 0) against 20 B1s
+    /// and 5 B2s (soldiers 24 to 48, a B2 last in each squad of 5).
     fn arena_cw() -> Match {
         let data = MapData::synthetic(battle_scene::test_arena_cw()).with_era(battle_sim::Era::named("cw"));
         MatchFactory::new(&data, Default::default(), Default::default(), true, 120).build().unwrap().0

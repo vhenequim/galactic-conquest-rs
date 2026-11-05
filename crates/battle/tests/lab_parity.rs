@@ -55,7 +55,7 @@ fn a_spectated_seed_plays_the_labs_match() {
     parity("tat2g_con", Era::for_mission("tat2g_con"));
 }
 
-/// The Clone Wars twin: 24 clones against 24 B1 and 6 B2, a rig and a
+/// The Clone Wars twin: 24 clones against 20 B1 and 5 B2, a rig and a
 /// hitbox fit per class, half tickets.
 #[test]
 #[ignore = "needs the install"]

@@ -116,7 +116,7 @@ cargo run --release -p gc-map -- --load out/battle.json --screenshot out/battle.
 `battle` (crate `crates/battle`) is the first-person shooter: a Conquest
 match on Mos Eisley read from your install, with bots on both teams. By
 default it plays the Clone Wars (`tat2c_con`): you are a clone trooper
-with the DC-15A, 24 clones against 30 droids (in each squad of 5, four B1
+with the DC-15A, 24 clones against 25 droids (in each squad of 5, four B1
 battle droids with the E-5 and one B2 super battle droid), 150
 reinforcement tickets a side. `--era gcw` plays the Galactic Civil War as
 before (`tat2g_con`: you are a stormtrooper with the E-11, the Empire
@@ -451,7 +451,7 @@ The headless match simulator, `battle-lab`, plays the same matches without
 rendering, every soldier a bot, deterministic for a seed, to measure the
 bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). Like
 `battle`, it plays the Clone Wars by default (`tat2c_con`: 24 clones
-against 24 B1 and 6 B2, each class with its own rig and hitboxes);
+against 20 B1 and 5 B2, each class with its own rig and hitboxes);
 `--era gcw` (or `--mission tat2g_con`) plays the GCW match exactly as
 before. `--mission` wins: without `--era` a mission takes the era made for
 it. `--arena` alone is the GCW test arena; `--arena --era cw` the Clone

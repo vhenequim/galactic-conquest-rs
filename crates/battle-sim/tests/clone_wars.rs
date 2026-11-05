@@ -89,13 +89,13 @@ fn shoot(m: &mut Match, shooter: SoldierId, target: SoldierId, aim_at: Vec3, sho
 #[test]
 fn the_era_puts_one_class_on_each_soldier() {
     let m = cw_arena(MatchOverrides::default());
-    assert_eq!(m.soldiers().len(), 54);
+    assert_eq!(m.soldiers().len(), 49);
     let names: Vec<&str> = m.classes().iter().map(|c| c.class.as_str()).collect();
     assert_eq!(names, [CLONE, B1, B2]);
     let count = |c: &str| m.soldiers().iter().filter(|s| class_of(&m, s.id) == c).count();
-    assert_eq!((count(CLONE), count(B1), count(B2)), (24, 24, 6));
+    assert_eq!((count(CLONE), count(B1), count(B2)), (24, 20, 5));
     // The B2 last in each squad of 5, and each class's numbers.
-    for n in 0..30u16 {
+    for n in 0..25u16 {
         let id = SoldierId(24 + n);
         assert_eq!(class_of(&m, id) == B2, n % 5 == 4, "CIS soldier {n}");
     }

@@ -158,7 +158,7 @@ fn rig_hitboxes_follow_the_animated_skeleton() {
 }
 
 /// The `tat2c_con` twin: a Clone Wars match from the era on the real Mos
-/// Eisley (`clone-wars.md` 9 and 11.2): 24 clones against 24 B1s and 6
+/// Eisley (`clone-wars.md` 9 and 11.2): 24 clones against 20 B1s and 5
 /// B2s, 60 s of scripted rushers (mannequin hitboxes). B1s and B2s spawn,
 /// a B1's death costs the CIS half a ticket, and nothing panics.
 #[test]
@@ -184,7 +184,7 @@ fn a_clone_wars_match_plays_on_tat2c_con() {
     let scene = Arc::new(scene);
     let world = Arc::new(SceneWorld::build(&scene));
     let setup = MatchSetup::from_era(&scene, &era, &MatchOverrides::default(), false).unwrap();
-    assert_eq!((setup.teams[0].units, setup.teams[1].units), (24, 30));
+    assert_eq!((setup.teams[0].units, setup.teams[1].units), (24, 25));
     assert_eq!((setup.teams[0].tickets, setup.teams[1].tickets), (150, 150));
     let config = MatchConfig { hitboxes: HitboxMode::Mannequin, ..Default::default() };
     let mut m = Match::new(scene.clone(), world, SimTuning::default(), setup, config, Vec::new());
