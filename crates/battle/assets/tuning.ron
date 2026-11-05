@@ -368,12 +368,13 @@
                 limb: 0.75,
                 falloff: (start: 30.0, end: 60.0, min_scale: 0.75),
             ),
-            spread: (
+            spread: (              // the spray gun: loose aimed, blooms fast and in full with the sights up
                 hip_base: 0.9,     // twice the clone's hip cone
-                ads_base: 0.12,    // six times its aimed cone
+                ads_base: 0.5,     // 25 times its aimed cone
                 first_shot_scale: 1.0, // no first-shot bonus
-                bloom_per_shot: 0.45,
-                bloom_max: 2.2,
+                bloom_per_shot: 1.0,
+                bloom_max: 5.0,
+                ads_bloom_scale: 1.0, // the sights do not tame it (shared 0.4)
             ),
             recoil: (
                 vertical: 0.45,
@@ -389,7 +390,7 @@
                 long_burst: (4, 8),
                 head_chance_bonus: (0.0, 0.0, 0.0, 0.0), // droids aim at centre mass
                 head_range: 30.0,
-                pause_scale: (0.6, 0.5, 0.4, 0.3),
+                pause_scale: (1.0, 1.0, 0.8, 0.6), // bots wait out the bloom (normal: in full)
             ),
             ticket_cost: 0.5,      // decided 2026-11-04: a B1 costs half a ticket
             suppression: 0.5,      // droids resist suppression at half strength

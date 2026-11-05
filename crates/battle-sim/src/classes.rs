@@ -431,10 +431,15 @@ mod clone_wars_tests {
         assert_eq!((m.strafe_speed, m.back_speed, m.sprint_speed), (3.15, 3.15, 4.2));
         assert!(m.slide_min_speed > 1e6);
         assert!(b1.spec.movement.slide_min_speed < 100.0 && clone.spec.movement.slide_min_speed < 100.0);
-        // Aim: the E-5's loose cone and no first-shot bonus, the B2's
-        // sightless 1.2 degrees, the shared moving penalty for all (D4).
-        assert_eq!((b1.spec.weapon.spread.hip_base, b1.spec.weapon.spread.ads_base), (0.9, 0.12));
-        assert_eq!(b1.spec.weapon.spread.first_shot_scale, 1.0);
+        // Aim: the E-5's loose cone, no first-shot bonus and its spray
+        // (bloom 1.0 a shot to 5.0, in full with the sights up; balance
+        // step 2), the B2's sightless 1.2 degrees, the shared moving
+        // penalty for all (D4).
+        let e5 = &b1.spec.weapon.spread;
+        assert_eq!((e5.hip_base, e5.ads_base, e5.first_shot_scale), (0.9, 0.5, 1.0));
+        assert_eq!((e5.bloom_per_shot, e5.bloom_max, e5.ads_bloom_scale), (1.0, 5.0, 1.0));
+        assert_eq!(clone.spec.weapon.spread.ads_bloom_scale, 0.4, "the DC-15A keeps the shared value");
+        assert_eq!(b1.spec.bots.pause_scale, [1.0, 1.0, 0.8, 0.6]);
         assert_eq!((b2.spec.weapon.spread.hip_base, b2.spec.weapon.spread.ads_base), (1.2, 1.2));
         for f in [&clone, &b1, &b2] {
             assert_eq!((f.spec.weapon.spread.hip_move, f.spec.weapon.spread.ads_move), (3.0, 1.2));

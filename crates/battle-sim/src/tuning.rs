@@ -640,12 +640,16 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             limb: Some(0.75),
             falloff: Some(Some(Falloff { start: 30.0, end: 60.0, min_scale: 0.75 })),
         },
+        // The spray gun (balance step 2): a loose aimed cone, and bloom that
+        // grows fast, counts in full with the sights up and caps high, so a
+        // long burst sprays and a bot waits for it to settle.
         spread: SpreadPatch {
             hip_base: Some(0.9),
-            ads_base: Some(0.12),
+            ads_base: Some(0.5),
             first_shot_scale: Some(1.0),
-            bloom_per_shot: Some(0.45),
-            bloom_max: Some(2.2),
+            bloom_per_shot: Some(1.0),
+            bloom_max: Some(5.0),
+            ads_bloom_scale: Some(1.0),
             ..Default::default()
         },
         recoil: RecoilPatch {
@@ -663,7 +667,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             long_burst: [4, 8],
             head_chance_bonus: [0.0; 4],
             head_range: 30.0,
-            pause_scale: [0.6, 0.5, 0.4, 0.3],
+            // Bots wait out the bloom (normal: in full).
+            pause_scale: [1.0, 1.0, 0.8, 0.6],
         },
         ticket_cost: Some(0.5),
         suppression: Some(DROID_SUPPRESSION),
