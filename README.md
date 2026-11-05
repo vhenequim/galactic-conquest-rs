@@ -448,22 +448,34 @@ sets both (drawing only).
 
 The headless match simulator, `battle-lab`, plays the same matches without
 rendering, every soldier a bot, deterministic for a seed, to measure the
-bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). A full
-28 v 28 match on Mos Eisley runs 6 to 7 times faster than real time on one
-core (several matches at once with `--jobs`).
+bots over many seeds (`docs/design/s2-bots.md`, "Headless lab"). Like
+`battle`, it plays the Clone Wars by default (`tat2c_con`: 24 clones
+against 24 B1 and 6 B2, each class with its own rig and hitboxes);
+`--era gcw` (or `--mission tat2g_con`) plays the GCW match exactly as
+before. `--mission` wins: without `--era` a mission takes the era made for
+it. `--arena` alone is the GCW test arena; `--arena --era cw` the Clone
+Wars one. `--posts both` plays every seed twice, each faction from its own
+starting posts and from the other's (`normal`, `swapped`), so map side and
+faction can be told apart. A Clone Wars match on Mos Eisley runs about 9
+times faster than real time alone, 3 to 4 times with 12 at once
+(`--jobs`).
 
 ```bash
-cargo run --release -p battle-lab -- run --seeds 1..21 --jobs 7          # 20 matches, normal
-cargo run --release -p battle-lab -- run --seeds 1..6 --difficulty imp=hard,all=easy
+cargo run --release -p battle-lab -- run --seeds 1..21 --jobs 7          # 20 Clone Wars matches, normal
+cargo run --release -p battle-lab -- run --posts both --units rep=24,cis=34 --seeds 1..21 --jobs 12
+cargo run --release -p battle-lab -- run --era gcw --seeds 1..6 --difficulty imp=hard,all=easy
+cargo run --release -p battle-lab -- run --probe --seeds 1..7 --jobs 6   # the probe shooter in your slot
 cargo run --release -p battle-lab -- run --arena --seeds 1..6 --tickets 50
 cargo run --release -p battle-lab -- trace --seed 3 --minutes 4           # what happens when
-cargo run --release -p battle-lab -- duel --difficulty hard --target strafe
+cargo run --release -p battle-lab -- duel --difficulty hard --target strafe   # the GCW duel
+cargo run --release -p battle-lab -- duel --era cw --pair clone-b1,b1-clone --range 15,30,50 --trials 1000 --jobs 6
 cargo run --release -p battle-lab -- walk --walkers 56 --minutes 10      # navigation soak
 cargo run --release -p battle-lab -- nav-image --out out/nav/tat2.png
-cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2g_con.ron
+cargo run --release -p battle-lab -- compare out/lab/run.json crates/battle-lab/baselines/tat2c_con.ron
 cargo run --release -p battle-lab -- summary out/lab/run.json             # Markdown tables
 cargo run --release -p battle-lab -- gunplay --ranges 20,40 --shots 10    # hit chance by shot number
 cargo run --release -p battle-lab -- probe --seeds 1..31 --jobs 12        # a shooter opens fire on a squad
+cargo run --release -p battle-lab -- probe --range 60..80 --posts both    # the same from 60 to 80 m
 ```
 
 `run` prints one line per match (winner, reason, duration, tickets, kills,
@@ -478,15 +490,26 @@ were fired standing still, by range) plus CSV files beside it. `summary`
 prints a run's wins, match length, kills and captures per minute and per
 team the accuracy by range, headshot share, time from the first hit to
 death, the share of kills by a single bolt, the median reaction and shots
-fired stopped, then the R1 reaction tables (`docs/design/reactive-bots.md`):
+fired stopped; the ticket loss per minute and the alive-on-field ratio
+(time-averaged soldiers alive, team 2 over team 1); per class (clone, B1,
+B2) kills, deaths, headshots by target class and the median seconds from
+a soldier's first damage in a life to its death; with both post sets, the
+same again per post set. Then the R1 reaction tables
+(`docs/design/reactive-bots.md`), for every victim and per victim team:
 what a bot does after a non-lethal hit (split by whether it knew the
 shooter), what its friends within 30 m do, cover use, threat levels,
 callouts and how far each direction cue was from the truth. `probe` is the
-player-shaped check: an Empire shooter that cannot die opens fire on a
-squad of four rebels from 20 to 40 m in front, beside or behind, and
-reports whether the bot hit hides and lives, how soon its friends respond
-and when the squad fires back (`GC_PROBE_TRACE=1` prints each trial every
-0.05 s). `gunplay` fires bursts with each team's rifle at a
+player-shaped check: a shooter on your side that cannot die (a clone with
+the DC-15A; the Empire's E-11 in the GCW) opens fire on an enemy squad (4
+B1 and a B2; four rebels in the GCW) from 20 to 40 m (`--range 60..80`,
+or `--open 30` for a spot with no cover between it and the squad) in
+front, beside or behind, and reports whether the bot hit hides and lives,
+how soon its friends respond and when the squad fires back
+(`GC_PROBE_TRACE=1` prints each trial every 0.05 s). `run --probe` plays
+the same shooter in your slot for whole matches. `duel --era cw --pair`
+duels one class against another (clone-b1, clone-b2, b1-clone, b2-clone)
+on the Clone Wars arena with the classes' real hitboxes and prints the
+hit rate, head share, time to kill and reaction. `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the
 hip, strafing, after letting go of the keys, after a counter-strafe) and
 prints the hit chance by shot number.
@@ -506,6 +529,9 @@ cargo run -p gctool -- tree "<install>/GameData/data/_lvl_pc/gal/gal1.lvl" --dep
 cargo run -p gctool -- textures "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
 cargo run -p gctool -- scripts "<install>/GameData/data/_lvl_pc/shell.lvl" --filter freeform
 cargo run -p gctool -- models "<install>/GameData/data/_lvl_pc/gal/gal1.lvl"
+# A battle map, checked and drawn from above (the Clone Wars' tat2c_con by default;
+# --era gcw or a mission name such as tat2g_con; --verbose lists every class, the B1 too):
+cargo run --release -p gctool -- battle --headless --verbose
 # A sound property's parameters and samples, written as WAVs to listen to:
 cargo run --release -p gctool -- sound rep_weap_inf_rifle_fire cis_response_follow --sub tat2cw --out out/sound
 ```

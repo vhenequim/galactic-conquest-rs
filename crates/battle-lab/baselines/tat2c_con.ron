@@ -1,0 +1,266 @@
+(
+    mission: "tat2c_con",
+    run: "battle-lab run --era cw --seeds 1..4 --minutes 5 (tat2c_con, normal posts, brains, rig hitboxes fitted to each model, CIS 24 B1 + 6 B2 against 24 clones; CW1b, 2026-11-05)",
+    metrics: {
+        "accuracy_1": (
+            value: 0.106211476,
+            lo: 0.0062114745,
+            hi: 0.20621148,
+        ),
+        "accuracy_2": (
+            value: 0.16075616,
+            lo: 0.060756154,
+            hi: 0.26075616,
+        ),
+        "alive_ratio": (
+            value: 1.3073455,
+            lo: 0.9151418,
+            hi: 1.6995492,
+        ),
+        "bleed_s_1_per_match": (
+            value: 84.116394,
+            lo: 58.881477,
+            hi: 109.35131,
+        ),
+        "bleed_s_2_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "captures_1_per_match": (
+            value: 0.6666667,
+            lo: 0.0,
+            hi: 2.6666667,
+        ),
+        "captures_2_per_match": (
+            value: 1.3333334,
+            lo: 0.0,
+            hi: 3.3333335,
+        ),
+        "deaths_b1_per_match": (
+            value: 61.333332,
+            lo: 42.933334,
+            hi: 79.73333,
+        ),
+        "deaths_b2_per_match": (
+            value: 9.333333,
+            lo: 6.533333,
+            hi: 12.133333,
+        ),
+        "deaths_clone_per_match": (
+            value: 110.666664,
+            lo: 77.46666,
+            hi: 143.86667,
+        ),
+        "duration_s_median": (
+            value: 271.975,
+            lo: 190.3825,
+            hi: 353.5675,
+        ),
+        "finished_share": (
+            value: 0.6666667,
+            lo: 0.46666667,
+            hi: 0.8666667,
+        ),
+        "first_contact_s_median": (
+            value: 7.5000005,
+            lo: 5.25,
+            hi: 9.750001,
+        ),
+        "first_damage_s_median": (
+            value: 9.991667,
+            lo: 6.9941664,
+            hi: 12.989167,
+        ),
+        "first_hit_to_death_b1_median": (
+            value: 1.5791779,
+            lo: 0.0,
+            hi: 3.5791779,
+        ),
+        "first_hit_to_death_b2_median": (
+            value: 6.958334,
+            lo: 4.8708334,
+            hi: 9.045835,
+        ),
+        "first_hit_to_death_clone_median": (
+            value: 2.1833363,
+            lo: 0.18333626,
+            hi: 4.1833363,
+        ),
+        "headshot_share_1": (
+            value: 0.13095239,
+            lo: 0.030952387,
+            hi: 0.23095238,
+        ),
+        "headshot_share_2": (
+            value: 0.14311759,
+            lo: 0.04311759,
+            hi: 0.2431176,
+        ),
+        "headshot_share_b1": (
+            value: 0.14242728,
+            lo: 0.04242728,
+            hi: 0.24242729,
+        ),
+        "headshot_share_b2": (
+            value: 0.15,
+            lo: 0.050000004,
+            hi: 0.25,
+        ),
+        "headshot_share_clone": (
+            value: 0.13095239,
+            lo: 0.030952387,
+            hi: 0.23095238,
+        ),
+        "kill_zone_deaths_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "kills_1_per_match": (
+            value: 70.666664,
+            lo: 49.466663,
+            hi: 91.86667,
+        ),
+        "kills_2_per_match": (
+            value: 110.666664,
+            lo: 77.46666,
+            hi: 143.86667,
+        ),
+        "kills_b1_per_match": (
+            value: 100.666664,
+            lo: 70.46666,
+            hi: 130.86667,
+        ),
+        "kills_b2_per_match": (
+            value: 10.0,
+            lo: 7.0,
+            hi: 13.0,
+        ),
+        "kills_clone_per_match": (
+            value: 70.666664,
+            lo: 49.466663,
+            hi: 91.86667,
+        ),
+        "kills_per_minute": (
+            value: 40.977566,
+            lo: 28.684296,
+            hi: 53.270836,
+        ),
+        "matches": (
+            value: 3.0,
+            lo: 3.0,
+            hi: 3.0,
+        ),
+        "max_path_failures_one": (
+            value: 2.0,
+            lo: 0.0,
+            hi: 4.0,
+        ),
+        "objective_share": (
+            value: 0.61293507,
+            lo: 0.42905456,
+            hi: 0.7968156,
+        ),
+        "omniscience_notes_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "omniscience_per_match": (
+            value: 1.0,
+            lo: 0.0,
+            hi: 3.0,
+        ),
+        "overlap_s_per_match": (
+            value: 1.9333326,
+            lo: 0.0,
+            hi: 3.9333324,
+        ),
+        "path_failures_per_match": (
+            value: 7.6666665,
+            lo: 5.366667,
+            hi: 9.966666,
+        ),
+        "post_flips_per_10min": (
+            value: 8.9975,
+            lo: 6.29825,
+            hi: 11.696751,
+        ),
+        "reaction_1_median": (
+            value: 0.69166756,
+            lo: 0.0,
+            hi: 2.6916676,
+        ),
+        "reaction_2_median": (
+            value: 0.6875,
+            lo: 0.0,
+            hi: 2.6875,
+        ),
+        "snaps_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "spawn_deaths_per_match": (
+            value: 0.33333334,
+            lo: 0.0,
+            hi: 2.3333333,
+        ),
+        "stopped_share_1": (
+            value: 0.9152837,
+            lo: 0.64069855,
+            hi: 1.0,
+        ),
+        "stopped_share_2": (
+            value: 0.8936108,
+            lo: 0.6255275,
+            hi: 1.0,
+        ),
+        "stuck_per_match": (
+            value: 241.66667,
+            lo: 169.16666,
+            hi: 314.1667,
+        ),
+        "take_cover_share": (
+            value: 0.25732762,
+            lo: 0.15732762,
+            hi: 0.3573276,
+        ),
+        "teamkills_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "time_to_kill_1_median": (
+            value: 0.7000046,
+            lo: 0.0,
+            hi: 2.7000046,
+        ),
+        "time_to_kill_2_median": (
+            value: 1.0499945,
+            lo: 0.0,
+            hi: 3.0499945,
+        ),
+        "wall_shot_share": (
+            value: 0.0003041594,
+            lo: 0.0,
+            hi: 0.100304164,
+        ),
+        "warps_per_match": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 2.0,
+        ),
+        "wins_1": (
+            value: 0.0,
+            lo: 0.0,
+            hi: 0.1,
+        ),
+        "wins_2": (
+            value: 0.6666667,
+            lo: 0.46666667,
+            hi: 0.8666667,
+        ),
+    },
+)
