@@ -1,6 +1,6 @@
 # The S2 player run on Mos Eisley: the spawn screen, spawning at cp1 with
-# the Imperial bots, then the street east of the cantina where the
-# squads from cp1 meet the rebels, shooting at the nearest rebel in sight.
+# the clone bots, then the street east of the cantina where the
+# squads from cp1 meet the droids, shooting at the nearest droid in sight.
 # Run from the repository root (needs the install):
 #   cargo run --release -p battle -- --seed 3 --mute --script crates/battle/scripts/s2_player.txt
 # `aim nearest` keeps the view on the nearest enemy in clear sight (a
@@ -10,12 +10,12 @@
 0.00  god     on
 0.05  shot    out/s2/spawn_screen.png
 
-# Spawn at cp1 among the Imperial bots.
+# Spawn at cp1 among the clone bots.
 0.30  spawn   cp1
 1.60  shot    out/s2/player_spawned.png
 
 # Into the street the squads from cp1 take toward the cantina, facing
-# west, then aimed bursts at the nearest rebel in sight.
+# west, then aimed bursts at the nearest droid in sight.
 2.00  tp      76 0 86 90 0
 11.00 aim     nearest
 11.00 ads     on

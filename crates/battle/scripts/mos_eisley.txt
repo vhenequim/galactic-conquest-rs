@@ -1,8 +1,8 @@
-# A tour of Mos Eisley (tat2g_con) and the gunplay on it: the spawn view,
+# A tour of Mos Eisley (tat2c_con) and the gunplay on it: the spawn view,
 # a street, the stairs up to a roof, the docking bay, the cantina door,
-# hip fire and ADS down a street, the rebels at cp3 under fire, bolts seen
+# hip fire and ADS down a street, the droids at cp3 under fire, bolts seen
 # from the side and their scorch marks. (S1 shot a placeholder guard down
-# the street; S2's rebels are the match's bots, standing at their posts
+# the street; now the droids are the match's bots, standing at their posts
 # until the AI moves them.)
 # Run from the repository root (needs the install):
 #   cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
@@ -13,7 +13,7 @@
 0.00  spawn   cp1
 0.00  god     on
 
-# The Empire spawn at cp1, then a run down the street ahead.
+# The Republic spawn at cp1, then a run down the street ahead.
 0.10  shot    out/battle/me_spawn.png
 0.20  move    1 0
 0.95  move    0 0
@@ -52,12 +52,12 @@
 8.62  fire    off
 8.62  ads     off
 
-# The rebels at cp3, inside the cantina: aimed fire at them.
+# The droids at cp3, inside the cantina: aimed fire at them.
 8.80  tp      39.3 0.6 73 150 -3
-9.20  shot    out/battle/me_rebels.png
+9.20  shot    out/battle/me_droids.png
 9.30  ads     on
 9.60  fire    on
-9.95  shot    out/battle/me_rebels_fire.png
+9.95  shot    out/battle/me_droids_fire.png
 10.00 fire    off
 10.00 ads     off
 

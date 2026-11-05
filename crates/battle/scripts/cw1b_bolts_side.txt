@@ -1,0 +1,16 @@
+# Clone Wars bolts from the side (CW1b): the free camera over the street
+# east of the cantina where the clones from cp1 meet the droids (seed 3,
+# all bots), in slow motion: blue DC-15A bolts one way, red E-5 and B2
+# bolts the other. Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --spectate --seed 3 --mute --script crates/battle/scripts/cw1b_bolts_side.txt
+# Screenshots go to out/cw1b/.
+
+0.00  tp      70 14 104 0 -25
+14.00 slowmo  0.1
+14.20 shot    out/cw1b/02_side_bolts_0.png
+15.00 shot    out/cw1b/02_side_bolts_1.png
+16.00 shot    out/cw1b/02_side_bolts_2.png
+17.00 shot    out/cw1b/02_side_bolts_3.png
+18.00 shot    out/cw1b/02_side_bolts_4.png
+19.00 shot    out/cw1b/02_side_bolts_5.png
+19.10 quit

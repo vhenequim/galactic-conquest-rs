@@ -1,0 +1,54 @@
+# GCW copy (CW1b): today's script for the Galactic Civil War, unchanged below.
+# Run it with --era gcw, and scripts/gcw/s2_spectate.txt in place of scripts/s2_spectate.txt.
+# The S2 spectator run on Mos Eisley: seed 3, all bots, normal difficulty.
+# Bots moving through the streets, a firefight between squads seen from
+# above and through a bot's eyes, a rebel peeking from cover, the rebels
+# taking post 2 (cp2) with the HUD's capture ring, the F4 AI view and the
+# end screen of the match played to its end. Run from the repository root
+# (needs the install):
+#   cargo run --release -p battle -- --spectate --seed 3 --mute --script crates/battle/scripts/s2_spectate.txt
+# A spectated seed plays the same match as `battle-lab run --seeds 3`;
+# `battle-lab trace --seed 3` lists its kills, captures and the bots in
+# cover with times, which is how the moments below were picked. Times are
+# match seconds; without a human `tp` and `lookat` move the free camera
+# (yaw 0 looks along -Z). Screenshots go to out/s2/.
+
+# An Imperial squad from cp1 running west toward the cantina (cp3).
+0.00   tp      100 8 100 45 -16
+14.20  shot    out/s2/street_squad.png
+
+# A rebel by the cantina peeking out at the stormtroopers.
+14.60  follow  ALL-19
+15.20  shot    out/s2/cover_peek.png
+15.30  follow  none
+
+# The firefight down the street east of the cantina: Imperials at x 75
+# to 95, rebels at x 40 to 60.
+15.40  tp      70 18 110 0 -30
+17.60  shot    out/s2/firefight_overview.png
+17.70  follow  IMP-06
+18.30  shot    out/s2/firefight_imperial_view.png
+18.40  follow  none
+
+# Fast forward to the rebels' attack on post 2 (cp2: neutral at 148.4 s,
+# theirs at 171.8 s), seen from above: the pip's ring drains blue, then
+# fills red, and the Imperials come back for it.
+18.50  slowmo  4
+138.00 slowmo  1
+138.00 tp      33 30 -45 0 -50
+146.00 shot    out/s2/capture_neutralising.png
+165.00 shot    out/s2/capture_overview.png
+
+# The AI debug view on ALL-22, one of the rebels taking cp2.
+165.10 tp      20 18 -60 300 -40
+165.10 select  ALL-22
+165.10 aidebug on
+165.70 shot    out/s2/ai_debug.png
+165.80 aidebug off
+
+# Fast forward to the end (the Empire wins on tickets at 421.8 s).
+165.90 tp      70 40 60 30 -35
+165.90 slowmo  8
+415.00 slowmo  1
+426.00 shot    out/s2/end_screen.png
+426.20 quit

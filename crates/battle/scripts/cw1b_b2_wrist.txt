@@ -1,0 +1,24 @@
+# The B2's fire point (CW1b): its wrist blaster has no model, so its bolts
+# leave the fire point on its right forearm, past the wrist, doubled. You
+# play a B2 (`--class rep=cis_inf_rifleman`) with the camera beside you
+# (`camera.third_person` in a copy of the tuning file, as cw1b_roles.txt)
+# and fire down an empty street (no bots). Run from the repository root
+# (needs the install):
+#   cargo run --release -p battle -- --class rep=cis_inf_rifleman --bots off --mute \
+#     --tuning out/cw1b/roles_tuning.ron --script crates/battle/scripts/cw1b_b2_wrist.txt
+# Screenshots go to out/cw1b/.
+
+0.00  god     on
+0.30  spawn   cp1
+1.50  tp      76 0 86 90 0
+2.50  fire    on
+2.70  slowmo  0.02
+2.752 shot    out/cw1b/06_b2_wrist_0.png
+2.760 shot    out/cw1b/06_b2_wrist_1.png
+3.002 shot    out/cw1b/06_b2_wrist_2.png
+3.010 shot    out/cw1b/06_b2_wrist_3.png
+3.252 shot    out/cw1b/06_b2_wrist_4.png
+3.260 shot    out/cw1b/06_b2_wrist_5.png
+3.30  slowmo  1
+3.40  fire    off
+3.60  quit

@@ -1,4 +1,4 @@
-# T1 gunplay check on Mos Eisley: three 10-shot E-11 bursts at the long
+# T1 gunplay check on Mos Eisley: three 10-shot DC-15A bursts at the long
 # wall west of the town (x -139.7), 20 m away, each leaving its own
 # scorch pattern, then a close look at each pattern. The crosshair (screen
 # centre) in each close-up is where the burst was aimed.

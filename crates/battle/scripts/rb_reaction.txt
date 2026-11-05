@@ -1,4 +1,4 @@
-# R1 reactive bots on Mos Eisley: the player opens fire on the rebels
+# R1 reactive bots on Mos Eisley: the player opens fire on the droids
 # coming up the street east of the cantina (the s2_player.txt spot) and
 # keeps tapping the nearest one; frames over the next 2 s show the one hit
 # flinching and running for cover, its friends turning and taking cover or

@@ -1,0 +1,27 @@
+# The DC-15A's sight (CW1b): aimed taps at the long wall west of the town
+# (x -139.7) from 10 m and 50 m, no bots. The scorch mark is where the
+# bolt went (the screen centre: bolts leave the eye); the sight should sit
+# on it. Tunes `viewmodels."rep_1st_weap_inf_rifle"` in tuning.ron. Run
+# from the repository root (needs the install):
+#   cargo run --release -p battle -- --bots off --mute --script crates/battle/scripts/cw1b_sight.txt
+# Screenshots go to out/cw1b/.
+
+0.00  god     on
+0.10  spawn   cp1
+
+# 10 m.
+1.00  tp      -129.7 0.1 -9 90 0
+1.60  ads     on
+2.20  fire    on
+2.22  fire    off
+2.60  shot    out/cw1b/01_sight_10m.png
+2.70  ads     off
+2.90  shot    out/cw1b/01_hip_10m.png
+
+# 50 m.
+3.20  tp      -89.7 0.1 -18 90 0
+3.80  ads     on
+4.40  fire    on
+4.42  fire    off
+4.80  shot    out/cw1b/01_sight_50m.png
+4.90  quit

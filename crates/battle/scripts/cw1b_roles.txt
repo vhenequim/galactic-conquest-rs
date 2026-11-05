@@ -1,0 +1,56 @@
+# The droids' fallback animation roles (docs/design/clone-wars.md 8.3):
+# the roles a droid plays from human clips on its own skeleton, seen from
+# the side at 5 m. You play the droid (`--class rep=<class>`: every
+# Republic soldier is that class), with no bots, and a camera beside you
+# (`camera.third_person` in a copy of the tuning file). Run from the
+# repository root (needs the install), once per droid:
+#   cp crates/battle/assets/tuning.ron out/cw1b/roles_tuning.ron
+#   (set `third_person: (5.0, 0.4, 0.0),` in its camera block)
+#   cargo run --release -p battle -- --class rep=cis_inf_marine --bots off --mute \
+#     --tuning out/cw1b/roles_tuning.ron --script crates/battle/scripts/cw1b_roles.txt
+# and with --class rep=cis_inf_rifleman for the B2 (it cannot crouch or
+# sprint: those frames show it standing). Screenshots go to
+# out/cw1b/roles/ and are overwritten by the next class's run, so copy
+# them aside (the commit message of CW1b part B has the pass/drop table).
+
+0.00  god     on
+0.30  spawn   cp1
+# A flat street east of the cantina, facing west.
+1.50  tp      76 0 86 90 0
+2.50  shot    out/cw1b/roles/00_stand.png
+
+# Crouch: idle, walk, shoot.
+2.60  crouch  on
+3.40  shot    out/cw1b/roles/01_crouch_idle.png
+3.50  move    1 0
+3.90  shot    out/cw1b/roles/02_crouch_walk.png
+4.20  move    0 0
+4.30  fire    on
+4.55  shot    out/cw1b/roles/03_crouch_shoot.png
+4.70  fire    off
+4.80  crouch  off
+
+# Run backward.
+5.50  tp      76 0 86 90 0
+5.60  move    -1 0
+6.10  shot    out/cw1b/roles/04_run_backward.png
+6.40  move    0 0
+
+# Turning on the spot, left then right.
+6.80  tp      76 0 86 90 0
+7.00  look    -70 0 0.5
+7.20  shot    out/cw1b/roles/05_turn_left.png
+8.20  look    70 0 0.5
+8.40  shot    out/cw1b/roles/06_turn_right.png
+
+# A jump on the flat.
+9.40  tp      76 0 86 90 0
+10.00 press   jump
+10.20 shot    out/cw1b/roles/07_jump.png
+
+# A fall from 6 m up, and the landing.
+11.00 tp      76 6 86 90 0
+11.45 shot    out/cw1b/roles/08_fall.png
+11.95 shot    out/cw1b/roles/09_land.png
+12.20 shot    out/cw1b/roles/10_land_after.png
+12.50 quit

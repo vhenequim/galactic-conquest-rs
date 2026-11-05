@@ -1,0 +1,82 @@
+# GCW copy (CW1b): today's script for the Galactic Civil War, unchanged below.
+# Run it with --era gcw, and scripts/gcw/mos_eisley.txt in place of scripts/mos_eisley.txt.
+# A tour of Mos Eisley (tat2g_con) and the gunplay on it: the spawn view,
+# a street, the stairs up to a roof, the docking bay, the cantina door,
+# hip fire and ADS down a street, the rebels at cp3 under fire, bolts seen
+# from the side and their scorch marks. (S1 shot a placeholder guard down
+# the street; S2's rebels are the match's bots, standing at their posts
+# until the AI moves them.)
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --script crates/battle/scripts/mos_eisley.txt --mute
+# Positions are scene space (metres, see the battle-scene docs); yaw 0
+# looks along -Z. Screenshots go to out/battle/.
+
+# The player spawns at cp1 and takes no lasting damage during the tour.
+0.00  spawn   cp1
+0.00  god     on
+
+# The Empire spawn at cp1, then a run down the street ahead.
+0.10  shot    out/battle/me_spawn.png
+0.20  move    1 0
+0.95  move    0 0
+2.00  shot    out/battle/me_street.png
+
+# The stairs between two houses by cp1, up to the roof, and the view
+# back over the town from the top.
+2.10  tp      120 0 52.5 180 12
+2.30  shot    out/battle/me_stairs.png
+2.40  move    1 0
+4.40  move    0 0
+4.50  lookat  340 -12
+4.80  debug   on
+4.90  shot    out/battle/me_roof.png
+5.00  debug   off
+
+# The docking bay, from its gate.
+5.10  tp      -55 0 -5 144 0
+5.40  shot    out/battle/me_docking_bay.png
+
+# The cantina's door.
+5.50  tp      2 0 57.5 270 0
+5.80  shot    out/battle/me_cantina_door.png
+
+# Back near the spawn: hip fire down the street...
+6.00  tp      131.8 0 49.3 185.9 -1.4
+6.50  fire    on
+6.52  shot    out/battle/me_hip_fire.png
+6.70  fire    off
+# ...then aimed, pulling down against the climb.
+7.20  ads     on
+7.60  shot    out/battle/me_ads.png
+7.70  fire    on
+7.70  look    0 -2.0 0.9
+7.95  shot    out/battle/me_ads_fire.png
+8.62  fire    off
+8.62  ads     off
+
+# The rebels at cp3, inside the cantina: aimed fire at them.
+8.80  tp      39.3 0.6 73 150 -3
+9.20  shot    out/battle/me_rebels.png
+9.30  ads     on
+9.60  fire    on
+9.95  shot    out/battle/me_rebels_fire.png
+10.00 fire    off
+10.00 ads     off
+
+# A bolt down the street, seen from the side: one shot over the guard's
+# head in slow motion (1/50 of the time per frame), a turn while it flies.
+10.20 tp      131.8 0 49.3 185.9 4
+10.50 press   reload
+12.30 slowmo  0.02
+12.30 fire    on
+12.309 fire   off
+12.318 look   -30 0
+12.320 shot   out/battle/me_bolts_side.png
+12.322 slowmo 1
+
+# A burst into the wall next to the spawn: sparks and scorch marks.
+12.60 tp      131.8 0 49.3 132 -5
+13.00 fire    on
+13.80 fire    off
+13.85 shot    out/battle/me_scorch.png
+13.90 quit

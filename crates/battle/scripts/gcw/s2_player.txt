@@ -1,0 +1,45 @@
+# GCW copy (CW1b): today's script for the Galactic Civil War, unchanged below.
+# Run it with --era gcw, and scripts/gcw/s2_player.txt in place of scripts/s2_player.txt.
+# The S2 player run on Mos Eisley: the spawn screen, spawning at cp1 with
+# the Imperial bots, then the street east of the cantina where the
+# squads from cp1 meet the rebels, shooting at the nearest rebel in sight.
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --seed 3 --mute --script crates/battle/scripts/s2_player.txt
+# `aim nearest` keeps the view on the nearest enemy in clear sight (a
+# script aid: the rifle's spread and kick still apply); god mode keeps the
+# player alive for the whole run. Screenshots go to out/s2/.
+
+0.00  god     on
+0.05  shot    out/s2/spawn_screen.png
+
+# Spawn at cp1 among the Imperial bots.
+0.30  spawn   cp1
+1.60  shot    out/s2/player_spawned.png
+
+# Into the street the squads from cp1 take toward the cantina, facing
+# west, then aimed bursts at the nearest rebel in sight.
+2.00  tp      76 0 86 90 0
+11.00 aim     nearest
+11.00 ads     on
+11.30 fire    on
+12.10 fire    off
+12.50 shot    out/s2/player_shooting_1.png
+12.60 fire    on
+13.40 fire    off
+13.80 fire    on
+14.00 shot    out/s2/player_shooting_2.png
+14.60 fire    off
+15.00 fire    on
+15.80 fire    off
+16.00 shot    out/s2/player_shooting_3.png
+16.20 fire    on
+17.00 fire    off
+17.40 fire    on
+18.00 shot    out/s2/player_shooting_4.png
+18.20 fire    off
+18.60 fire    on
+19.40 fire    off
+20.00 shot    out/s2/player_shooting_5.png
+20.10 aim     off
+20.10 ads     off
+20.50 quit

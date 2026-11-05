@@ -1,0 +1,26 @@
+# The droids' hit reactions (docs/design/clone-wars.md 8.3), which droids
+# never play: their class blocks set `flinch: 0.0` (no aim flinch, no
+# hit-reaction clip, no drawn flinch). To see the human clip they would
+# borrow, set `flinch: 1.0` on the droid's block in the copy of the tuning
+# file cw1b_roles.txt uses, and play the droid in the open street where
+# the droids arrive (god mode keeps you standing):
+#   cargo run --release -p battle -- --class rep=cis_inf_marine --seed 3 --mute \
+#     --tuning out/cw1b/roles_tuning.ron --script crates/battle/scripts/cw1b_hit_roles.txt
+# Screenshots go to out/cw1b/roles/ (hit_*.png).
+
+0.00  god     on
+0.30  spawn   cp1
+1.50  tp      76 0 86 90 0
+10.00 shot    out/cw1b/roles/hit_00.png
+10.50 shot    out/cw1b/roles/hit_01.png
+11.00 shot    out/cw1b/roles/hit_02.png
+11.50 shot    out/cw1b/roles/hit_03.png
+12.00 shot    out/cw1b/roles/hit_04.png
+12.50 shot    out/cw1b/roles/hit_05.png
+13.00 shot    out/cw1b/roles/hit_06.png
+13.50 shot    out/cw1b/roles/hit_07.png
+14.00 shot    out/cw1b/roles/hit_08.png
+15.00 shot    out/cw1b/roles/hit_09.png
+16.00 shot    out/cw1b/roles/hit_10.png
+17.00 shot    out/cw1b/roles/hit_11.png
+17.20 quit

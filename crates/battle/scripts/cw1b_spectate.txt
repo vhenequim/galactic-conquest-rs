@@ -1,0 +1,15 @@
+# Spectating droids in first person (CW1b): a followed B1 shows its own
+# arms and E-5 (`cis_1st_bdroid`), a followed B2 its arms only
+# (`cis_1st_sbdroid`: its gun is part of its arm), a clone the DC-15A.
+# Soldiers by id (seed 1): 24 is a B1, 28 its squad's B2, 1 a clone.
+# Run from the repository root (needs the install):
+#   cargo run --release -p battle -- --spectate --seed 1 --mute --script crates/battle/scripts/cw1b_spectate.txt
+# Screenshots go to out/cw1b/.
+
+8.00  follow  24
+12.00 shot    out/cw1b/07_follow_b1.png
+16.10 follow  28
+22.00 shot    out/cw1b/07_follow_b2.png
+22.10 follow  1
+24.00 shot    out/cw1b/07_follow_clone.png
+24.20 quit

@@ -1,0 +1,76 @@
+# Droid deaths and the Clone Wars look (CW1b): you, a clone with the
+# DC-15A, shoot droids standing in the cantina (cp3): a B1 breaking into
+# its five pieces with its explosion, a B1 losing its head to a headshot,
+# a B2 breaking into the B1's pieces, larger; then the droids fight back:
+# red E-5 bolts passing, your blue bolts leaving, the kill feed with call
+# signs and the score with the Republic and the Separatists. The bots stop
+# thinking after the first wave spawns (so the droids stand where they
+# spawned) and start again for the firefight. Seed 1 puts B1s 26 and 27
+# and the B2 28 in the cantina. Run from the repository root (needs the
+# install):
+#   cargo run --release -p battle -- --seed 1 --mute --script crates/battle/scripts/cw1b_droids.txt
+# Screenshots go to out/cw1b/.
+
+0.00  god     on
+0.30  spawn   cp1
+1.00  bots    off
+
+# In the cantina, looking south at three droids by cp3 (B1s 27 and 31, the B2 28).
+1.10  tp      33 0.5 72 0 0
+1.50  shot    out/cw1b/03_cantina.png
+1.60  aim     27
+1.60  ads     on
+2.00  shot    out/cw1b/03_b1_in_sights.png
+
+# A B1: two DC-15A hits to the chest.
+2.10  fire    on
+2.45  fire    off
+2.50  shot    out/cw1b/03_b1_death_0.1s.png
+2.75  shot    out/cw1b/03_b1_death_0.3s.png
+3.40  shot    out/cw1b/03_b1_death_1.0s.png
+
+# A headshot on another B1: aim at its chest, then up toward its head in
+# steps, one tap each (a body hit alone does not kill a B1: 75 of 120).
+3.60  aim     26
+4.00  aim     off
+4.00  look    -1.9 2.8 0.05
+4.20  fire    on
+4.22  fire    off
+4.27  shot    out/cw1b/04_b1_head_pop_a_0.05s.png
+4.42  shot    out/cw1b/04_b1_head_pop_a_0.2s.png
+4.50  look    0 0.4 0.05
+4.70  fire    on
+4.72  fire    off
+4.77  shot    out/cw1b/04_b1_head_pop_b_0.05s.png
+4.92  shot    out/cw1b/04_b1_head_pop_b_0.2s.png
+5.00  look    0.6 -0.2 0.05
+5.20  fire    on
+5.22  fire    off
+5.27  shot    out/cw1b/04_b1_head_pop_c_0.05s.png
+5.42  shot    out/cw1b/04_b1_head_pop_c_0.2s.png
+5.70  shot    out/cw1b/04_b1_head_pop_c_0.5s.png
+
+# The B2, 10 m off: four hits to the chest (head x0.5).
+5.80  aim     28
+6.20  fire    on
+7.40  fire    off
+7.50  shot    out/cw1b/05_b2_death_0.1s.png
+7.80  shot    out/cw1b/05_b2_death_0.4s.png
+8.50  shot    out/cw1b/05_b2_death_1.1s.png
+8.60  ads     off
+8.60  aim     off
+
+# The kill feed (your kills, by call sign) and the score.
+8.70  shot    out/cw1b/08_feed_and_score.png
+
+# The droids fight back: red bolts passing, blue bolts leaving.
+8.80  bots    on
+8.80  aim     nearest
+10.00 fire    on
+10.30 shot    out/cw1b/02_bolts_0.png
+10.80 shot    out/cw1b/02_bolts_1.png
+11.30 shot    out/cw1b/02_bolts_2.png
+11.80 shot    out/cw1b/02_bolts_3.png
+12.00 fire    off
+12.50 shot    out/cw1b/02_bolts_4.png
+13.00 quit
