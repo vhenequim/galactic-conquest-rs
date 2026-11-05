@@ -295,9 +295,9 @@ fn the_clone_wars_classes_play_their_blocks_on_tat2c_con() {
         ["DC-15A blaster rifle", "E-5 blaster rifle", "B2 wrist blaster"]
     );
     assert_eq!([clone, b1, b2].map(|c| c.movement.run_speed), [7.0, 6.3, 4.2]);
-    // Every rig has a head (the B1's skull and snout are two capsules);
-    // the B2 takes half of a DC-15A headshot.
-    for (c, heads) in [(clone, 1), (b1, 2), (b2, 1)] {
+    // Every rig has a head (the B1's skull and snout are two capsules, the
+    // B2's flat dome too); the B2 takes half of a DC-15A headshot.
+    for (c, heads) in [(clone, 1), (b1, 2), (b2, 2)] {
         let rig = c.rig.as_ref().unwrap();
         let n = rig.hitboxes.capsules.iter().filter(|k| k.zone == soldier::Zone::Head).count();
         assert_eq!(n, heads, "{}", c.class);
