@@ -953,66 +953,101 @@ GCW plays exactly as before with `--era gcw` or `--mission tat2g_con`.
   and the `battle-nav` install test have `tat2c_con` twins. The new
   baseline `crates/battle-lab/baselines/tat2c_con.ron` is blessed;
   `tat2g_con.ron` is unchanged.
+- **Review fixes** (three reviews: code and gates, numbers, the screen).
+  - *Stuck tests by class speed.* The follower's stuck test (30% of the
+    nominal speed) and the brain's (1.5 m/s) took a B2 at its full
+    4.2 m/s for stuck. Both now scale with the class's run speed as a
+    share of 7 m/s, at most 1 (`SteerAgent::speed_scale`): a clone and
+    every GCW class keep exactly 1. This changes Clone Wars play, so
+    `tat2c_con.ron` was blessed again; the GCW hashes did not move.
+  - *The B2's first-person hand.* Its own clips (`sbdroidfp`) put the
+    wrist 0.37 m from the elbow, the model is built for 0.27 m, and the
+    hand floated beside the wrist blaster as a flat plate. A droid's own
+    first-person bank now keeps the wrists at their bind length.
+  - *The GCW follow view* is master's again: following a soldier shows
+    its first-person arms in the Clone Wars only.
+  - *Smaller ones.* The E-5 has its own view-model entry (a followed,
+    aiming B1 no longer fills the bottom third of the view); the
+    view-model muzzle flash takes the ordnance colour in the Clone Wars
+    (the DC-15A flashes blue); the start line names the class you really
+    play (`--class`); the era path never falls back to a GCW class name;
+    tests for the cover suppression that pins droids at half strength and
+    for a B2 shooter's centre-mass aim.
+  - *Docs.* G22 reads as a miss on its survival clause, the duels show
+    their kill counts, C14 is split by post set, the sweep shows its
+    noise, the B2's head rows and the 45-degree body ratio are below.
 
 **Measured** (2026-11-05, this machine, 20 threads, release `battle-lab`;
-normal, 40-minute cap, CIS 30, both post sets, unless noted).
+normal, 40-minute cap, CIS 30, both post sets, unless noted). Every
+number below was measured again after the review fixes (commit
+`0806b3b`; the stuck tests now scale with the class's speed, which
+changes Clone Wars play), except the AI cost and the C2, C15 and 20 to
+40 m probes, which are from part C's runs before the fixes. The duels
+came out identical before and after.
 
 *GCW invariance (C23).* `battle-lab run --mission tat2g_con --seeds 1..7
 --jobs 6` prints master's hashes for seeds 1 to 6 (e63335099c08ddf8,
 5ace0b467bbc5d79, 331a2493bc946e40, e99303b362fdea1a, 074f13811e13988f,
-5190ea98981386e8), and `tat2g_con.ron` passes.
+5190ea98981386e8), and `tat2g_con.ron` passes, after the last commit.
 
-*Determinism (C20).* Seed 1 twice and with `--threads 8`: normal posts
-`1d518606d8cd6521`, swapped `21a977c3a7176117`, all three runs equal.
+*Determinism (C20).* Seeds 1 and 2 twice and with `--threads 8`, both
+post sets: all three runs equal (seed 1: normal posts `1adc52e52215de69`,
+swapped `389892745c0ee7df`).
 
 *Cost.* One `tat2c_con` match alone: 373 s simulated in 41 s wall (9.4x
-real time). 12 at once: 3 to 4x. AI cost (G18, C19), 2 seeds with
-`--jobs 2`: CIS 30 normal, AI p99 2.72 ms, step p99 4.23 ms; CIS 34 elite,
-2.58 and 4.07 ms. Both inside 4.5 ms.
+real time). 12 at once: 3 to 4x; the 80 CIS-30 matches took 565 s at 12
+jobs (7 s a match), so 400 seeds in each post set (800 matches) fit in
+about 1.6 hours: one night is plenty. AI cost (G18, C19), 2 seeds with
+`--jobs 2`, before the fixes: CIS 30 normal, AI p99 2.72 ms, step p99
+4.23 ms; CIS 34 elite, 2.58 and 4.07 ms. Both inside 4.5 ms.
 
 *Headcount sweep (4.1) and C1 (reported; gated in CW2a).* 24 Republic
-against CIS N. Seeds 1..21 per post set (CIS 30: 1..41). Republic win
-rate:
+against CIS N: Republic wins out of matches (with the binomial standard
+error). Seeds 1..21 in each post set (CIS 30: 1..41):
 
 | CIS | ratio | normal posts | swapped posts | mean | median match | tickets lost per minute, Republic / CIS | alive on the field, Republic / CIS (ratio) |
 |---|---|---|---|---|---|---|---|
-| 24 | 1.00 | 15% | 0% | 8% | 6.5 min | 23.8 / 13.4 | 22.2 / 22.6 (1.02) |
-| 28 | 1.17 | 0% | 0% | 0% | 5.2 min | 30.5 / 10.7 | 21.8 / 26.6 (1.22) |
-| 30 | 1.25 | 0% | 2% | 1% | 5.1 min | 30.7 / 10.7 | 21.8 / 28.6 (1.31) |
-| 34 | 1.42 | 0% | 0% | 0% | 4.2 min | 35.9 / 10.7 | 21.5 / 32.4 (1.50) |
+| 24 | 1.00 | 6/20, 30% (±10) | 2/20, 10% (±7) | 8/40, 20% (±6) | 6.4 min | 24.4 / 13.6 | 22.2 / 22.6 (1.02) |
+| 28 | 1.17 | 0/20 | 0/20 | 0/40 | 5.5 min | 28.9 / 11.3 | 21.8 / 26.5 (1.21) |
+| 30 | 1.25 | 0/40 | 1/40, 2.5% (±2.5) | 1/80, 1% (±1) | 5.3 min | 30.1 / 10.8 | 21.8 / 28.6 (1.31) |
+| 34 | 1.42 | 0/20 | 0/20 | 0/40 | 4.4 min | 34.6 / 10.5 | 21.6 / 32.4 (1.50) |
 
 No headcount comes near the 35 to 65% guard: the CIS wins almost every
-match even at 24 against 24. The point nearest 50% is CIS 24 (8%), and it
-is outside the guard, so the data does not favour any swept ratio. The
-default stays 30. Other levels at CIS 30 (seeds 1..11, both post sets):
-the Republic wins 0 of 20 on easy, hard and elite alike. Why, from the
-numbers: clone bots hit 10.5% of their shots, droids 16.3% (B1 16.5%);
-clones die 123 times a match, B1s 67 and B2s 13, and a B1 costs half a
-ticket, so the Republic loses tickets three times as fast. The duels
-below show the same: a clone hits a B1 at 30 m 10.6% of the time, a B1
-hits a clone 24.9%. This is the first lever of 12.2 (the B1's aim
-overlay) and the headcount, both for CW2a; CW1b changes neither.
+match even at 24 against 24. The point nearest 50% is CIS 24 (20%), and
+it is outside the guard, so the data does not favour any swept ratio. The
+default stays 30. The CIS-24 split between post sets (6 of 20 against 2
+of 20) is within noise (Fisher exact p about 0.24). With 20 seeds a post
+set the error is about ±10 points; spec 12.1's ±7.9 assumes 40. Other
+levels at CIS 30 (seeds 1..11, both post sets): the Republic wins 0 of 20
+on easy, hard and elite alike. Why, from the numbers: clone bots hit
+10.4% of their shots, droids 16.2% (B1 16.4%, B2 14.9%); each match,
+clones die 126 times, B1s 70 and B2s 13, and a B1 costs half a ticket, so
+the Republic loses tickets three times as fast. The duels below show the
+same: a clone hits a B1 at 30 m 10.6% of the time, a B1 hits a clone
+24.9%. This is the first lever of 12.2 (the B1's aim overlay) and the
+headcount, both for CW2a; CW1b changes neither.
 
 *Duels (C5).* `battle-lab duel --era cw --pair ... --trials 1000`, normal,
-rig hitboxes, seed 1. Hit rate (head share of the hits; median time to
-kill):
+rig hitboxes, seed 1. Hit rate (head share of the hits; kills out of
+1,000 trials; median time to kill over the trials that killed within the
+10 s trial limit, so it reads low where many trials do not kill):
 
 | pair | 15 m still | 30 m still | 50 m still | 30 m strafing |
 |---|---|---|---|---|
-| clone -> B1 | 13.1% (49.5%; 2.00 s) | 10.6% (28.8%; 2.90 s) | 7.8% (16.7%; 3.81 s) | 5.2% (18.6%; 4.27 s) |
-| clone -> B2 | 50.5% (3.0%; 1.62 s) | 36.9% (3.9%; 2.46 s) | 26.5% (5.0%; 3.58 s) | 26.9% (4.3%; 3.43 s) |
-| B1 -> clone | 35.1% (6.2%; 1.36 s) | 24.9% (7.4%; 2.09 s) | 18.5% (10.4%; 3.33 s) | 14.0% (8.6%; 3.69 s) |
-| B2 -> clone | 38.1% (5.2%; 1.53 s) | 26.5% (7.6%; 2.38 s) | 19.1% (9.9%; 3.88 s) | 13.6% (9.2%; 4.35 s) |
+| clone -> B1 | 13.1% (49.5%; 1000; 2.00 s) | 10.6% (28.8%; 978; 2.90 s) | 7.8% (16.7%; 850; 3.81 s) | 5.2% (18.6%; 657; 4.27 s) |
+| clone -> B2 | 50.5% (3.0%; 999; 1.62 s) | 36.9% (3.9%; 999; 2.46 s) | 26.5% (5.0%; 999; 3.58 s) | 26.9% (4.3%; 999; 3.43 s) |
+| B1 -> clone | 35.1% (6.2%; 999; 1.36 s) | 24.9% (7.4%; 999; 2.09 s) | 18.5% (10.4%; 994; 3.33 s) | 14.0% (8.6%; 972; 3.69 s) |
+| B2 -> clone | 38.1% (5.2%; 999; 1.53 s) | 26.5% (7.6%; 999; 2.38 s) | 19.1% (9.9%; 985; 3.88 s) | 13.6% (9.2%; 906; 4.35 s) |
 
 Reaction (spot to first shot, median): 0.42 to 0.43 s at 15 m, 0.47 to
 0.48 s at 30 m, 0.53 s at 50 m, 0.48 to 0.50 s strafing. These are the
-numbers CW2a holds within 2 points. The clone aims at a B1's head (the
+hit rates CW2a holds within 2 points. The clone aims at a B1's head (the
 DC-15A's head is worth 2.5 torsos) and at a B2's chest.
 
 *First hit to death (C4).* Median seconds from a victim's first damage in
 that life to its death, CIS 30, normal posts (40 matches): clone killed
-2.20 s (4,826 deaths), B1 killed 1.70 s (2,698), B2 killed 8.25 s (489).
-Swapped posts: 2.75, 1.35 and 6.30 s.
+2.28 s (4,649 deaths), B1 killed 1.44 s (2,637), B2 killed 7.63 s (497).
+Swapped posts: 2.59, 1.26 and 8.71 s.
 
 *R1 gates on clone victims (C22).* From the 80 CIS-30 matches (both post
 sets); G22 from the easy, hard and elite runs. Rows marked "every bot"
@@ -1020,43 +1055,86 @@ are not kept per team.
 
 | Gate | Clone victims on `tat2c_con` | Target | |
 |---|---|---|---|
-| G1 change of motion (median) / within 0.6 s | 0.36 s / 61% (first move 0.19 s) | <= 0.40 s / 80% | median pass, share miss |
+| G1 change of motion (median) / within 0.6 s | 0.37 s / 60% (first move 0.16 s) | <= 0.40 s / 80% | median pass, share miss |
 | G2 moved in 1 s | 0.78 m | >= 2.5 m | miss |
-| G3 hidden or in cover by 2 s | 43% (at its spot 53%) | >= 60% | miss |
+| G3 hidden or in cover by 2 s | 43% (at its spot 54%) | >= 60% | miss |
 | G4 exposed in 3 s | 1.06 s | <= 0.6 s | miss |
 | G5 alive at 3 s | 48% | >= 60% | miss |
-| G6 fire back within 3 s / first shot after cover | 44% / 0.54 s | >= 51% / <= 1.2 s | miss / pass |
+| G6 fire back within 3 s / first shot after cover | 42% / 0.58 s | >= 51% / <= 1.2 s | miss / pass |
 | G7 allies not yet fighting: median / within 1.5 s | 0.89 s / 70% | <= 0.9 s / >= 60% | pass |
-| G8 allies firing at the attacker (with a line) | 9% (27%) | >= 30% | miss |
-| G9 squad spread / same-tick pairs | 0.16 s / 4% | >= 0.1 s / <= 10% | pass |
+| G8 allies firing at the attacker (with a line) | 9% (26%) | >= 30% | miss |
+| G9 squad spread / same-tick pairs | 0.18 s / 3% | >= 0.1 s / <= 10% | pass |
 | G10 moving to cover with a target, still (every bot) | 12% | <= 15% | pass |
 | G11 frozen cover episodes (every bot) | 0% | < 10% | pass |
-| G12 cover switches per bot-minute (every bot) | 1.03 | <= 0.92 (1.2 x 0.77) | miss |
-| G13 investigate share (every bot) | 0% (react 3%, eyes on 4%) | >= 1% | miss |
-| G14 captures per minute | 0.49 | >= 0.52 (85% of 0.61) | miss |
-| G15 objective share (every bot) | 60% | >= 55% | pass |
-| G16 median match / every match ends | 5.1 min / yes | >= 4.1 min | pass |
-| G17 shots fired stopped (clones) | 92% | >= 80% | pass |
-| G18 AI p99 / step p99 (2 jobs) | 2.72 / 4.23 ms | <= 4.5 ms | pass |
-| G19 omniscience notes / audit shots | 0 / 0.1 a match (median 0, most 2) | about 0 | pass |
+| G12 cover switches per bot-minute (every bot) | 1.06 | <= 0.92 (1.2 x 0.77) | miss |
+| G13 investigate share (every bot) | 0% (react 3%, eyes on 3%) | >= 1% | miss |
+| G14 captures per minute | 0.47 | >= 0.52 (85% of 0.61) | miss |
+| G15 objective share (every bot) | 60% (part C's run, before the fixes) | >= 55% | pass |
+| G16 median match / every match ends | 5.3 min / yes | >= 4.1 min | pass |
+| G17 shots fired stopped (clones) | 91.5% | >= 80% | pass |
+| G18 AI p99 / step p99 (2 jobs, before the fixes) | 2.72 / 4.23 ms | <= 4.5 ms | pass |
+| G19 omniscience notes / audit shots | 0 / 0.2 a match (median 0; 77 of 80 matches 0, one match 8) | about 0 | pass on the median; the match with 8 is worth a look |
 | G20 determinism | same hash twice and with 8 threads, both post sets | | pass |
 | G21 Republic wins | 1% | 40 to 60% | miss |
-| G22 ladder easy / normal / hard / elite | change of motion 0.46 / 0.36 / 0.26 / 0.21 s; G7 1.19 / 0.89 / 0.79 / 0.71 s; alive at 3 s 52 / 48 / 46 / 45% | monotone; easy >= 0.45 s | pass (alive at 3 s falls with the level, as both sides improve) |
+| G22 ladder easy / normal / hard / elite | change of motion 0.43 / 0.37 / 0.28 / 0.22 s; G7 1.13 / 0.89 / 0.81 / 0.70 s; alive at 3 s 53 / 48 / 45 / 44% | G1, G7 and alive at 3 s monotone from easy to elite; easy change of motion >= 0.45 s | G1 and G7 monotone: pass; easy 0.43 s: miss (0.46 s before the fixes); alive at 3 s falls with the level: miss |
 
 G2 to G6, G8, G12 and G13 also missed on `tat2g_con` after R1's review
 (s2-bots.md 14.2: 0.95 m, 45%, 1.16 s, 52%, 42%, 10%, 1.11, 0.4%); the
-clone numbers are close to those. New misses on `tat2c_con`: G14 (0.49
-captures a minute, as matches end sooner) and G21 (the balance above).
-The misses are reported, not fixed, in CW1b.
+clone numbers are close to those. New misses on `tat2c_con`: G14 (0.47
+captures a minute, as matches end sooner), G21 (the balance above) and
+G22's survival clause: on clone victims, alive at 3 s falls as the level
+rises, because the droids' aim improves with the level as much as the
+clones' reactions do. How G22 should read in a two-faction match is
+your call. The misses are reported, not fixed, in CW1b.
+
+*Stuck recoveries.* Stage 1 and 2 stuck events (a sidestep and jump, a
+new path) per soldier per match, seeds 1 to 3, both post sets: clone 4.0,
+B1 3.9, B2 19.1 (seed 1, normal posts: B2 24.7 before the fixes, 18.0
+after). None reach stage 3 or 4. Over the 80 CIS-30 matches, 259 stuck
+events a match (274 before).
 
 *Probes (first readings).* The Republic probe shooter against a CIS squad
-of 5, seeds 1..15, three sides, both post sets. At 20 to 40 m (87 trials):
-victim hidden by 2 s 38%, alive at 3 s 30%, the squad's first return shot
-1.02 s (median), return fire within 2 s 78%. At 60 to 80 m (C14, 38
-trials): first return shot 2.65 s (median), within 2 s 11%. In the open
-at 30 m (C15, normal posts, only 9 trials found an open spot): first
-return shot 0.85 s. `run --probe` (C2), seeds 1..6, CIS 30, normal posts:
-the Republic won 0 of 6. None of these is a gate yet.
+of 5, seeds 1..15, three sides, both post sets. At 20 to 40 m (87 trials,
+before the fixes): victim hidden by 2 s 38%, alive at 3 s 30%, the
+squad's first return shot 1.02 s (median), return fire within 2 s 78%.
+At 60 to 80 m (C14): only 38 of the 90 planned trials found a spot, so
+this is under-sampled; the squad's first return shot is 1.52 s (median,
+20 trials) from the normal posts and 3.37 s (18 trials) from the swapped
+posts, 2.70 s pooled; return fire within 2 s 15% and 6%. More seeds
+before CW2b gates it. In the open at 30 m (C15, normal posts, only 9
+trials found an open spot): first return shot 0.85 s. `run --probe` (C2),
+seeds 1..6, CIS 30, normal posts: the Republic won 0 of 6. None of these
+is a gate yet.
+
+*The B2's head (part A).* The B2 rows of the CW1a table, after CW1b (the
+clone's and the B1's rows are unchanged, bit for bit):
+
+| Class, view | Hitboxes ÷ model | Holes | Limb seen as torso | Head zone ÷ visible head | Cover |
+|---|---|---|---|---|---|
+| B2 front | 1.21 to 1.34 | 1 to 3% | 3 to 4% | 1.19 to 1.57 | 85 to 87% |
+| B2 45° | 1.12 to 1.18 | 4 to 5% | 4 to 8% | 1.20 to 1.40 | 83 to 87% |
+| B2 side | 1.15 to 1.21 | 3 to 5% | 5 to 8% | 0.95 to 1.20 | 69 to 73% |
+| B2 135° / back | 1.21 to 1.37 | 1 to 3% | 6 to 10% | (next to no head seen) | |
+
+Side cover went from 10 to 39% to 69 to 73% (target 60%), the side head
+ratio from 0.69 to 0.81 to 0.95 to 1.20 (target 0.8 to 1.2), front cover
+stays 85 to 87% (floor 85%), the head zone on the back fell from 0.0026
+to 0.0003 m² (0.0020 m² at 135 degrees), and the head centre sits 5.3 to
+7.3 cm from the visible head's (was 5.5 to 7.4). The fit holds the chest,
+the upper arms and a new back-top capsule under the dome, and fits the
+dome with two capsules lying across the body, sized to at most 1.08 times
+its area (`TRUNK_HEAD_AREA_MAX`). That limit was found by measuring the
+B2: 1.1 put the side head ratio at 1.20, 1.05 dropped front cover to 83%,
+so it is in effect a B2 tuning value with thin margins (front cover
+85.4%, side ratio up to 1.197); `the_b2_head_is_hit_from_the_side` and the
+pins catch any later drift. The cost: the front head ratio rose to 1.57
+(was 1.31) and limb seen as torso from 135 degrees to 10.4% (was 9.5%).
+The body ratio gate covers front and side, as C21 words it (1.15 to 1.34
+now: met by every class); at 45 degrees the B2 stays at 1.12 to 1.18, as
+before CW1b. The B2's front "on body" head area (0.0045 to 0.0099 m²) is
+not gated. Hits to kill are unchanged from 3.4 and pinned by tests: a
+DC-15A head hit on a B2 does 93.75, a torso hit 75, the fourth torso hit
+kills; a B1 dies to one DC-15A head hit (187.5) or two torso hits.
 
 **Deviations from the plan, and why.**
 
@@ -1079,12 +1157,34 @@ the Republic won 0 of 6. None of these is a gate yet.
   cost stay "every bot", because `react.rs` keeps them as match totals.
 - `gctool` gains a dependency on `battle-sim` (for `Era`).
 
-**Left for CW2a or your call.** The balance: the Republic wins 0 to 15%
+**Left for CW2a or your call.** The balance: the Republic wins 0 to 20%
 at every swept headcount, so C1 cannot pick a ratio until the B1's aim
 (the tuning order's second lever) or the clones' head aim on B1s changes.
 The default stays 30 until you agree to another. The player bonus (C2)
 waits on that too. C14 and C15 have first readings only; the volley tell
-does not exist yet (CW2b).
+does not exist yet (CW2b). Also open:
+
+- How G22 should read with two factions (alive at 3 s falls as both
+  sides improve), and the easy level's change of motion (0.43 s against
+  0.45 s).
+- The B2 still sets off 5 times as many stage 1 and 2 stuck recoveries as
+  a clone (19 against 4 a match): most come while it stops to shoot and
+  starts again at about 0.2 m/s. Nav cells that need a crouch are not
+  blocked for a class that cannot crouch; none of these events reached
+  stage 3 or 4, so that is unconfirmed.
+- With the DC-15A aimed, its front sight post (about 0.4 m wide at 10 m)
+  hides a B1's torso at 10 m: a feel question for CW2a (a thinner post or
+  a sight point above it). `cw1b_sight.txt` fires at a wall that is not
+  there on `tat2c_con`.
+- The baseline is blessed with a 5-minute cap that ends one of its three
+  matches by time, and it holds no ticket-loss rate; `regression_cw`
+  checks neither wins nor ticket rates per post set.
+- The GCW duel has the long-series ammo and respawn problems the CW duel
+  fixed (refill every trial, put the target back on its mark); its tests
+  run 200 trials, where they do not show.
+- HUD text sometimes misses a frame (an empty callout plate, a missing
+  ammo digit), on master too: egui likely adds a glyph size to its atlas
+  one frame late.
 
 ### 11.3 T3 "Downed and revive", with the era rule
 
