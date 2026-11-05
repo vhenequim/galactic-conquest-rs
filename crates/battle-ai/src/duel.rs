@@ -184,10 +184,10 @@ impl Agents for DuelAgents {
         }
     }
 
-    fn spawn_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
-        // Each at its own team's post (team 1 at the first).
-        let team = view.roster().find(|r| r.id == soldier).map_or(TeamId::ONE, |r| r.team);
-        Some(if team == TeamId::ONE { PostId(0) } else { PostId(1) })
+    fn spawn_choice(&mut self, _view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+        // The bot's team holds the first post (the posts are swapped when
+        // it plays team 2), the target's the second.
+        Some(if soldier == self.bot { PostId(0) } else { PostId(1) })
     }
 
     // The brains' notes stay with the duel (the match keeps only stuck notes).
@@ -247,8 +247,19 @@ fn duel_match(cfg: &DuelConfig) -> Result<DuelMatch, String> {
     }
     overrides.class.sides.insert(shooter_side.clone(), shooter);
     overrides.class.sides.insert(target_side, target);
+    // The bot stands at the first post (cp1, team 1's): a bot on team 2
+    // gets that post by swapping the starting posts, or it would capture
+    // team 1's only post and end the match.
+    let bot_team = (1..=2u8)
+        .map(TeamId)
+        .find(|&t| {
+            scene
+                .team(i32::from(t.0))
+                .is_some_and(|x| x.side.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&shooter_side)))
+        })
+        .unwrap_or(TeamId::ONE);
+    overrides.swap_posts = bot_team != TeamId::ONE;
     let setup = MatchSetup::from_era(&scene, era, &overrides, false).map_err(|e| e.to_string())?;
-    let bot_team = setup.teams.iter().find(|t| t.side == shooter_side).map_or(TeamId::ONE, |t| t.team);
     let rigged = !cfg.classes.is_empty() && cfg.classes.iter().all(|c| c.rig.is_some());
     let mode = if rigged { HitboxMode::Rig } else { HitboxMode::Mannequin };
     Ok((scene, setup, mode, cfg.classes.clone(), bot_team))
@@ -332,8 +343,29 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                 s.health = s.max_health;
             }
         }
+        // Clone Wars duels start every trial with a full rifle: over many
+        // trials the bot would otherwise empty its reserve and stop firing.
+        // (The GCW duel keeps its old behaviour.)
+        if cfg.era.is_some()
+            && let Some(s) = m.debug_soldier_mut(bot)
+        {
+            let full = WeaponState::new(&class.weapon, 0);
+            s.gun.clip = full.clip;
+            s.gun.reserve = full.reserve;
+            s.gun.reload = None;
+        }
         let mut ready = false;
         for _ in 0..(RESET_TIME / dt) as u32 {
+            // A Clone Wars soldier killed by a bolt still in flight after
+            // the trial respawns at its post, maybe behind a wall: put it
+            // back on its mark. (The GCW duel keeps its old behaviour.)
+            if cfg.era.is_some() {
+                for (id, mark, view) in [(bot, BOT_MARK, bot_view(offset)), (target, target_mark, target_view)] {
+                    if m.soldier(id).is_some_and(|s| s.is_alive() && s.mover.feet.distance(mark) > 3.0) {
+                        m.debug_place(id, mark, view.x, view.y);
+                    }
+                }
+            }
             let b_alive = m.soldier(bot).is_some_and(|s| s.is_alive());
             let t_alive = m.soldier(target).is_some_and(|s| s.is_alive());
             let (bi, bs) = if b_alive { walk_to(&m, bot, BOT_MARK, bot_view(offset)) } else { Default::default() };
@@ -455,6 +487,10 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                     break;
                 }
             }
+            if m.outcome().is_some() {
+                report.note = Some(format!("trial {trial}: the match ended ({:?})", m.outcome()));
+                break;
+            }
             let events = m.step(&mut agents);
             if match_bolts {
                 for e in events {
@@ -490,6 +526,9 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                     _ => {}
                 }
             }
+        }
+        if m.outcome().is_some() {
+            break;
         }
         // Bolts still flying when the trial ends are not counted.
         if !match_bolts {
