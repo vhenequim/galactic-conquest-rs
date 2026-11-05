@@ -377,6 +377,13 @@ mod clone_wars_tests {
             (7.0, 6.3, 4.2)
         );
         assert_eq!(b1.spec.movement.sprint_speed, 8.2);
+        // The B2 walks: no direction and no sprint is faster than 4.2 m/s,
+        // and it never starts a slide. The others keep sprint and slide.
+        let m = &b2.spec.movement;
+        assert!(m.sprint_speed.max(m.strafe_speed).max(m.back_speed) <= m.run_speed, "{m:?}");
+        assert_eq!((m.strafe_speed, m.back_speed, m.sprint_speed), (3.15, 3.15, 4.2));
+        assert!(m.slide_min_speed > 1e6);
+        assert!(b1.spec.movement.slide_min_speed < 100.0 && clone.spec.movement.slide_min_speed < 100.0);
         // Aim: the E-5's loose cone and no first-shot bonus, the B2's
         // sightless 1.2 degrees, the shared moving penalty for all (D4).
         assert_eq!((b1.spec.weapon.spread.hip_base, b1.spec.weapon.spread.ads_base), (0.9, 0.12));
@@ -532,5 +539,33 @@ mod clone_wars_tests {
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    /// Mixes outside the 5% rule (two or more head or limb hits) that sit
+    /// within about 4% of a kill (CW1a review): allowed, and pinned so a
+    /// tuning change that flips one shows.
+    #[test]
+    fn near_misses_outside_the_rule_stay_misses() {
+        let (clone, b1, b2) = (fighter(CLONE), fighter(B1), fighter(B2));
+        let fallback = b2_fallback();
+        let sum =
+            |s: &Fighter, t: &Fighter, zones: &[Zone], d: f32| zones.iter().map(|&z| hit(s, t, z, d)).sum::<f32>();
+        // DC-15A on a B2 (265): 262.5, one point short, three ways.
+        for zones in [&[Torso, Head, Head][..], &[Torso, Torso, Limb, Limb], &[Head, Limb, Limb, Limb]] {
+            assert_eq!(sum(&clone, &b2, zones, 0.0), 262.5, "{zones:?}");
+            assert_eq!(hits(&clone, &b2, zones, 0.0), zones.len() + 1, "{zones:?} does not kill");
+        }
+        // The fallback B2 (190): a head and a limb, or a torso and two
+        // limbs, make 187.5.
+        assert_eq!(sum(&clone, &fallback, &[Head, Limb], 0.0), 187.5);
+        assert_eq!(sum(&clone, &fallback, &[Torso, Limb, Limb], 0.0), 187.5);
+        assert_eq!(hits(&clone, &fallback, &[Head, Limb], 0.0), 3);
+        // The E-5 beyond 60 m on a clone (160): a torso and two limbs make
+        // 159.375 and do not kill.
+        assert_eq!(sum(&b1, &clone, &[Torso, Limb, Limb], 100.0), 159.375);
+        assert_eq!(hits(&b1, &clone, &[Torso, Limb, Limb], 100.0), 4);
+        // The wrist blaster beyond 60 m: a torso and two limbs (165.6) kill.
+        assert!(sum(&b2, &clone, &[Torso, Limb, Limb], 100.0) > 160.0);
+        assert_eq!(hits(&b2, &clone, &[Torso, Limb, Limb], 100.0), 3);
     }
 }

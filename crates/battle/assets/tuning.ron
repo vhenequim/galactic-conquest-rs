@@ -329,6 +329,8 @@
             health: 265.0,         // 4 DC-15A torso hits (decided 2026-11-04); fallback 190 with head x0.7
             movement: (
                 run_speed: 4.2,    // walks; no sprint, no slide
+                strafe_speed: 3.15, // 0.75 of its walk, as 5.25 is of 7
+                back_speed: 3.15,
                 can_sprint: false,
                 can_slide: false,
             ),
@@ -348,7 +350,7 @@
                 bloom_per_shot: 0.30,
                 bloom_max: 1.8,
             ),
-            fire_point: (joint: "bone_r_forearm", offset: (0.424, -0.015, -0.024)), // the wrist end, measured from the model
+            fire_point: (joint: "bone_r_forearm", offset: (0.424, -0.015, -0.024), forward: (1.0, 0.0, 0.0)), // the wrist end and the barrel along the forearm, measured from the model
             ticket_cost: 1.0,
             suppression: 0.5,
         ),

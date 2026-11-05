@@ -572,6 +572,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         health: Some(160.0),
         movement: MovementPatch {
             run_speed: Some(7.0),
+            strafe_speed: None,
+            back_speed: None,
             sprint_speed: Some(9.1),
             can_sprint: Some(true),
             can_slide: Some(true),
@@ -609,6 +611,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         health: Some(120.0),
         movement: MovementPatch {
             run_speed: Some(6.3),
+            strafe_speed: None,
+            back_speed: None,
             sprint_speed: Some(8.2),
             can_sprint: Some(true),
             can_slide: Some(true),
@@ -655,6 +659,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         health: Some(B2_HEALTH),
         movement: MovementPatch {
             run_speed: Some(4.2),
+            strafe_speed: Some(B2_SIDE_SPEED),
+            back_speed: Some(B2_SIDE_SPEED),
             sprint_speed: None,
             can_sprint: Some(false),
             can_slide: Some(false),
@@ -675,7 +681,7 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             ..Default::default()
         },
         taken: TakenPatch { head: Some(0.5), ..Default::default() },
-        fire_point: Some(FirePoint { joint: "bone_r_forearm".into(), offset: B2_FIRE_POINT }),
+        fire_point: Some(FirePoint { joint: "bone_r_forearm".into(), offset: B2_FIRE_POINT, forward: B2_FIRE_FORWARD }),
         ticket_cost: Some(1.0),
         suppression: Some(DROID_SUPPRESSION),
         ..Default::default()
@@ -687,12 +693,22 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
     ])
 }
 
+/// The B2's strafe and backward speed, m/s: 0.75 of its 4.2 m/s walk, the
+/// shared ratio (5.25 against 7), so it never moves sideways or backwards
+/// faster than forwards.
+pub const B2_SIDE_SPEED: f32 = 3.15;
+
 /// Where the B2's bolts leave its wrist blaster, in the frame of
 /// `bone_r_forearm` on the `sbdroid` rig (metres, scene space): the wrist
 /// end of the forearm's own vertices, 0.42 m from the elbow, as the
 /// `soldier` crate measures it (`soldier::firepoint`; the install test
 /// `the_b2_fire_point_matches_the_model` checks the two agree).
 pub const B2_FIRE_POINT: [f32; 3] = [0.424, -0.015, -0.024];
+
+/// The B2's barrel direction in the frame of `bone_r_forearm`: along the
+/// forearm, elbow to wrist (`soldier::firepoint::BodyFirePoint`'s +Z, in
+/// the joint's frame).
+pub const B2_FIRE_FORWARD: [f32; 3] = [1.0, 0.0, 0.0];
 
 /// Optional values over a struct: each `Some` replaces the struct's field.
 macro_rules! patch {
@@ -840,9 +856,12 @@ impl ClassTuning {
 pub struct MovementPatch {
     /// m/s.
     pub run_speed: Option<f32>,
+    pub strafe_speed: Option<f32>,
+    pub back_speed: Option<f32>,
     pub sprint_speed: Option<f32>,
     /// May the class sprint, and slide (crouching from a sprint)? Unset:
-    /// yes. The B2 does neither.
+    /// yes. The B2 does neither: [`MovementPatch::apply`] holds its sprint
+    /// at its run speed and never lets a slide start.
     pub can_sprint: Option<bool>,
     pub can_slide: Option<bool>,
     /// The player's turn limit, degrees per second (unset: none). Bot turn
@@ -851,14 +870,28 @@ pub struct MovementPatch {
 }
 
 impl MovementPatch {
-    /// Write the speeds set here into `to`.
+    /// Write the speeds set here into `to`. A class that may not sprint
+    /// sprints at its run speed, and one that may not slide never starts a
+    /// slide (its slide threshold is out of reach).
     pub fn apply(&self, to: &mut MoveTuning) {
         let ok = |v: &Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0);
         if let Some(v) = ok(&self.run_speed) {
             to.run_speed = v;
         }
+        if let Some(v) = ok(&self.strafe_speed) {
+            to.strafe_speed = v;
+        }
+        if let Some(v) = ok(&self.back_speed) {
+            to.back_speed = v;
+        }
         if let Some(v) = ok(&self.sprint_speed) {
             to.sprint_speed = v;
+        }
+        if !self.can_sprint() {
+            to.sprint_speed = to.run_speed;
+        }
+        if !self.can_slide() {
+            to.slide_min_speed = f32::MAX;
         }
     }
 
@@ -896,10 +929,14 @@ impl TakenPatch {
     }
 }
 
-/// A point on the class's skeleton that bolts leave from: a joint and an
-/// offset in its frame (metres, scene space, +Z along the barrel).
+/// A point on the class's skeleton that bolts leave from: a joint, the
+/// point in the joint's frame and the barrel's direction in that frame
+/// (metres, scene space). The B2's barrel runs along its forearm, which is
+/// the forearm joint's +X, not its +Z: bolts fire along `forward`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FirePoint {
     pub joint: String,
     pub offset: [f32; 3],
+    /// Unit vector along the barrel, in the joint's frame.
+    pub forward: [f32; 3],
 }
