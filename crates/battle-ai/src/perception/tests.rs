@@ -221,11 +221,17 @@ fn danger_needs_a_personal_stimulus_and_levels_have_hysteresis() {
     per.personal_at = Some(9.8);
     per.update_level(10.0, &p);
     assert_eq!(per.level, Level::Danger);
-    // Between the leave and enter thresholds the level holds.
-    per.personal_at = None;
+    // Between the leave and enter thresholds the level holds while the
+    // personal stimulus is fairly recent...
+    per.personal_at = Some(15.0);
     per.threat = 0.5 * (p.danger_at[0] + p.danger_at[1]);
     per.update_level(20.0, &p);
     assert_eq!(per.level, Level::Danger);
+    // ...and falls to alert once it is not, whatever the threat.
+    per.update_level(15.0 + 2.0 * PERSONAL_SECONDS + 0.1, &p);
+    assert_eq!(per.level, Level::Alert, "danger without a personal stimulus for {} s", 2.0 * PERSONAL_SECONDS);
+    per.level = Level::Danger;
+    per.personal_at = Some(20.5);
     per.threat = 0.5 * (p.alert_at[1] + p.danger_at[1]);
     per.update_level(21.0, &p);
     assert_eq!(per.level, Level::Alert);
@@ -235,11 +241,38 @@ fn danger_needs_a_personal_stimulus_and_levels_have_hysteresis() {
     per.threat = 0.5 * p.alert_at[1];
     per.update_level(23.0, &p);
     assert_eq!(per.level, Level::Calm);
-    // The hearing cap sits below danger on every level.
+    // The hearing cap sits below danger's leave threshold on every level.
     for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Elite] {
         let q = BotProfile::for_difficulty(d);
-        assert!(q.threat_heard_cap < q.danger_at[0], "{d:?}");
+        assert!(q.threat_heard_cap < q.danger_at[1], "{d:?}");
     }
+}
+
+/// R1 review: under steady gunfire heard nearby, a bot shot at once falls
+/// from danger to alert within about 6 s of the shot (hearing alone never
+/// holds danger up), and stays alert while the noise goes on.
+#[test]
+fn danger_fades_under_steady_heard_fire() {
+    let p = BotProfile::for_difficulty(Difficulty::Normal);
+    let mut per = Perception { personal_at: Some(0.0), threat: 0.6, ..Default::default() };
+    let dt = 1.0 / 60.0;
+    let mut t = 0.0;
+    let mut left = None;
+    while t < 12.0 {
+        t += dt;
+        per.threat *= p.threat_keep.powf(dt);
+        // A burst heard from 15 m every half second, as `hear` adds it.
+        if (t / 0.5).fract() < dt / 0.5 && per.threat < p.threat_heard_cap {
+            per.threat = (per.threat + p.threat_heard / 20.0).min(p.threat_heard_cap);
+        }
+        per.update_level(t, &p);
+        if per.level < Level::Danger && left.is_none() {
+            left = Some(t);
+        }
+    }
+    let left = left.expect("left danger");
+    assert!(left <= 2.0 * PERSONAL_SECONDS + 0.1, "danger held {left} s after the shot");
+    assert_eq!(per.level, Level::Alert, "steady fire nearby keeps it alert");
 }
 
 /// R1 (design A8): a team mate's callout gives the caller's estimate as an

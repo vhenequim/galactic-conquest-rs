@@ -141,7 +141,8 @@ pub struct BotProfile {
     /// Threat level thresholds: alert enter and leave, danger enter and leave.
     pub alert_at: [f32; 2],
     pub danger_at: [f32; 2],
-    /// Suppression (from near misses in cover) that pins a bot, and how long.
+    /// Suppression landing on a bot in cover (near misses, and bolts
+    /// striking beside it) that pins it, and how long.
     pub pinned_at: f32,
     pub pinned_time: [f32; 2],
     /// Least time in cover once there, by the level when it arrived (alert,
@@ -213,11 +214,11 @@ impl BotProfile {
             threat_ally_killed: 0.4,
             threat_callout: 0.15,
             threat_heard: 1.0,
-            threat_heard_cap: 0.3,
+            threat_heard_cap: 0.22,
             threat_keep: 0.6,
             alert_at: [0.15, 0.08],
             danger_at: [0.40, 0.25],
-            pinned_at: 1.0,
+            pinned_at: 0.75,
             pinned_time: [3.0, 6.0],
             hold_alert: [1.0, 2.5],
             hold_danger: [1.5, 3.5],
@@ -329,8 +330,9 @@ mod tests {
                 assert!(r[0] <= r[1], "{d}: {r:?}");
             }
             assert!(p.alert_at[1] < p.alert_at[0] && p.danger_at[1] < p.danger_at[0]);
-            // Hearing alone stays below danger (it needs a personal stimulus).
-            assert!(p.threat_heard_cap < p.danger_at[0]);
+            // Hearing alone stays below danger, entering or leaving it (it
+            // needs a personal stimulus, and cannot hold danger up).
+            assert!(p.threat_heard_cap < p.danger_at[1]);
         }
     }
 
