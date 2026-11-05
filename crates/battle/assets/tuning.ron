@@ -385,9 +385,9 @@
                 jitter: 0.10,
             ),
             bots: (
-                close_burst: (8, 12), // sprays
-                mid_burst: (6, 10),
-                long_burst: (4, 8),
+                close_burst: (8, 12), // sprays: a lone B1 wins at 10 to 15 m
+                mid_burst: (8, 12),
+                long_burst: (3, 6),   // short bursts at range, where it loses (gate C9)
                 head_chance_bonus: (0.0, 0.0, 0.0, 0.0), // droids aim at centre mass
                 head_range: 30.0,
                 pause_scale: (1.0, 1.0, 0.8, 0.6), // bots wait out the bloom (normal: in full)

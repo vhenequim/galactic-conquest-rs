@@ -662,9 +662,11 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             ..Default::default()
         },
         bots: BotRifleTuning {
+            // Long sprays up close (a lone B1 wins at 10 to 15 m), short
+            // bursts at range (it loses there; gate C9).
             close_burst: [8, 12],
-            mid_burst: [6, 10],
-            long_burst: [4, 8],
+            mid_burst: [8, 12],
+            long_burst: [3, 6],
             head_chance_bonus: [0.0; 4],
             head_range: 30.0,
             // Bots wait out the bloom (normal: in full).
