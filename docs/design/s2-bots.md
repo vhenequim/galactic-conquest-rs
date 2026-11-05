@@ -1378,10 +1378,156 @@ What it means:
   first measured build kept bots in cover as long as they could see a
   fight (50%, captures 0.39 and 0.32 per minute); leaving after the hold
   unless still shot at brought most of it back.
-- **Faction balance moved toward even on every level** (elite 95 -> 55%
-  Empire, normal over 40 seeds 60 -> 52%) without touching a weapon
-  number: the first hit no longer decides as many fights. Easy now
-  favours the Rebels (30% Empire); still your decision.
+- **Faction balance** (corrected by the review, 40 seeds a level: 20
+  seeds swing 20 to 40 points): Empire wins easy 50 -> 40%, normal 60 ->
+  52%, hard 78 -> 78%, elite 80 -> 70%. Hard and elite still favour the
+  Empire about 3 to 1; the seeds 1 to 20 figures above (elite 95 -> 55%)
+  were mostly seed noise. Still your decision.
 - **Cost:** AI p99 per tick +10% and the step p99 +13% with both builds
   run the same way; the 4.5 ms absolute target was already missed before
   on this machine.
+
+### 14.2 Review fixes (2026-11-04)
+
+Four reviewers looked at R1a (correctness, your complaint, what the player
+sees, pace and balance). What changed, each checked against the code and
+the lab first:
+
+**Reactions.**
+- The duel rule now works for a bot hit while walking. A reaction counted
+  as "displacing" from its first tick, so a bot walking to its post (half
+  of all reactions) stopped firing at the shooter on the hit tick; now it
+  displaces only once its own move starts.
+- A friend hit beside a bot raises it to danger but no longer starts a
+  reaction of its own: the friend's cue does (eyes on with a line,
+  otherwise cover).
+- In cover, the spot counts as hiding when it hides from the estimate or
+  from most points 15 degrees either side of it at 10, 20 and 40 m. A
+  ducked bot stays unless hit where it ducks, or shot at from a new side.
+  (17% of reactions left a spot that hid them from the true shooter.)
+- "Taking fire!" after a near miss is said only when the bot moves.
+- The reaction also tries a step behind whatever stands beside the bot
+  (1.5 to 3.5 m on the far side, round the crate or pillar); a path over
+  twice the straight distance (plus 3 m) is refused; it hands over to the
+  cover goal only within 1.5 m of the spot. A cover spot where a friend
+  stands is taken (no stacks in one doorway).
+- An enemy in sight within 8 m is fought even while displacing.
+- A friend in the line of fire for 0.3 s: the bot steps across the line.
+- Eyes on looks for a line to the estimate's 15-degree fan; with none,
+  the bot takes cover instead of going straight back to its post.
+- Pinning reads near misses and enemy bolts striking within 1.5 m of the
+  chest (`pinned_at` 0.75, decaying 0.5/s); it was unreachable (0%).
+- On the squad's drill, a peek fires at a named contact a friend called
+  out (or the bot saw) near the threat in the last 2.5 s.
+- A squad mate killed outright is known to the squad at any distance: each
+  mate hears "Man down" after its callout delay with its own estimate (a
+  gunshot it heard), and turns to it. It does not start the drill (drills
+  on every death stalled attacks: captures down a fifth).
+- The drill keeps a running flank and may still send one flanker.
+- A hit or near-miss estimate keeps the bolt's slope (+-3 degrees).
+
+**Threat and pace.**
+- Danger needs a personal stimulus within 6 s to last;
+  `threat_heard_cap` 0.3 -> 0.22, below danger's leave threshold. Heard
+  gunfire and friends seen hit raise threat only within 40 m.
+- The objective keeps its calm bonus and its sprint below danger (they
+  needed calm, a third of bot time).
+- An attacker at its post (within 20 m, 40 m while its team bleeds) that
+  nothing shot at keeps the post rather than hiding for a friend. Cover
+  holds are halved for a bot not shot at, and halved again while its team
+  bleeds and attacks.
+
+**What you see.** Callout labels on a dark plate (they had about 1.5:1
+contrast on the sand), pushed clear of each other and of the post
+markers, with a tick to the caller; a label stays (faded) when its caller
+ducks after you saw it; "Man down!" stays 2.5 s; `callout_range` 50 m.
+The flinch now moves across the bolt (a 15 cm dip, a 25 cm stagger, the
+shoulders rolling about the bolt, 0.4 s), so the shooter sees it; the hit
+marker leaves the chest clear. `rb_reaction_dbg.txt` takes the
+screenshots with the AI debug overlay.
+
+**Lab.** G1 is also measured as the first visible change of motion (over
+2 m/s on a heading 45 degrees off the motion at the hit or from standing,
+a crouch, or hidden): the old G1 counted a bot already running to its
+post as reacting at once. Flanking has its own share. The audit clears a
+shot when an enemy the shooter knew of is within 5 m of its line, and
+counts footsteps heard.
+
+**Tried and dropped** (measured on 16 to 20 seeds): firing from a peek at
+a target that just ducked (captures 0.48 against 0.38 per minute without
+it, no gain in G6), a drill on every squad death (0.50 against 0.38),
+keeping the leapfrog onto a post through a drill, and reaction cover only
+toward the post being attacked (hard: no change), and bots stepping off
+their own spawn points (it stalled the arena's pushes).
+
+Measured (`out/rb/final/`, `run.sh`; before is `8739aa0` rebuilt with
+this lab, which reproduces its state hashes; R1a is `a3dfba0`). Normal
+over 40 seeds unless noted:
+
+| Gate | Before | R1a | Now | Target | |
+|---|---|---|---|---|---|
+| G1 first change of motion (median) / within 0.6 s | 1.54 s / 34% | | 0.34 s / 62% | <= 0.40 s / 80% | median passes, share short |
+| G1 old measure (goal switch) | 1.87 s | 0.13 s | 0.14 s | | |
+| G2 moved in 1 s (median) | 0.22 m | 0.90 m | 0.95 m | >= 2.5 m | short |
+| G3 hidden or crouched in cover by 2 s | 18% | 45% | 45% (at its spot 55%) | >= 60% | short |
+| G4 exposed in 3 s (median) | 1.52 s | 1.16 s | 1.16 s | <= 0.6 s | short |
+| G5 alive at 3 s | 45% | 54% | 52% | >= 60% | short |
+| G6 fire back within 3 s (all / unknown / known shooter) | 56 / 20 / 59% | 42 / 17 / 45% | 42 / 17 / 46% | >= 51% | fails |
+| G6 first shot after reaching cover | 0.80 s | 0.75 s | 0.71 s | <= 1.2 s | pass |
+| G7 allies not yet fighting: median / within 1.5 s | 27% | 0.73 s / 72% | 0.89 s / 69% | <= 0.9 s / >= 60% | pass |
+| G8 allies firing at the attacker in 3 s (with a line) | 15% (35%) | 9% (27%) | 10% (28%) | >= 30% | fails |
+| G9 squad spread / same-tick pairs | 0.30 s / 1% | 0.13 s / 8% | 0.14 s / 3% | / <= 10% | pass |
+| G10 moving to cover with a target, still | 48% | 7% | 8% | <= 15% | pass |
+| G11 frozen cover episodes | 0% | 0% | 0% (pinned 1% of bot time) | < 10% | pass |
+| G12 cover switches per bot-minute | 0.77 | 1.50 | 1.11 (1.44x) | <= 1.2x | fails, closer |
+| G13 investigate / react / eyes on / flank share | 0 / 0 / 0 / 1% | 2 / 3 / 2 / - | 0.4 / 2.8 / 3.5 / 0% | >= 1% investigate | fails |
+| G14 captures per minute | 0.61 | 0.49 (80%) | 0.53 (87%) | >= 85% | pass |
+| G15 objective share | 75% | 55% | 60% | >= 55% (spec) | pass (65% in 14.1: fails) |
+| G16 median match | 4.05 min | 5.29 min | 4.89 min, all end | | pass |
+| G17 shots fired stopped | 88% | 92% | 91% | >= 80% | pass |
+| G18 AI p99 / step p99, both builds seeds 1..7 at once | 6.38 / 7.93 ms | | 6.26 / 7.95 ms | step +15% | pass |
+| G19 omniscience notes / audit shots in 40 matches | 0 / 3 | 0 / 11 | 0 / 0 | about 0 | pass |
+| G20 determinism | | | thread and repeat tests pass | | pass |
+| G21 Empire wins (ticket lead) | 60% (+9.4) | 52% (+3.0) | 52% (+0.0) | 40 to 60% | pass |
+| G22 ladder easy / normal / hard / elite: change of motion | 0.67 / 1.54 / 1.90 / 2.82 s | | 0.40 / 0.34 / 0.26 / 0.21 s | monotone, easy >= 0.45 | monotone, easy 0.40 |
+| G22 G7 median | | 0.95 / 0.73 / 0.62 / 0.56 s | 1.17 / 0.89 / 0.78 / 0.70 s | monotone | pass |
+
+Pace and balance over 40 seeds a level (before -> now):
+
+| | Empire wins (lead) | median match | kills / min | captures / min | post flips per 10 min | objective / cover share |
+|---|---|---|---|---|---|---|
+| easy | 50% (+1.2) -> 42% (-2.2) | 5.16 -> 5.63 min | 48.3 -> 40.7 | 0.72 -> 0.63 (88%) | 14.4 -> 12.6 | 70 / 17 -> 60 / 23% |
+| normal | 60% (+9.4) -> 52% (+0.0) | 4.05 -> 4.89 min | 60.9 -> 46.8 | 0.61 -> 0.53 (87%) | 13.2 -> 11.6 | 75 / 15 -> 60 / 27% |
+| hard | 78% (+18.6) -> 78% (+23.3) | 3.60 -> 4.81 min | 73.5 -> 52.6 | 0.42 -> 0.26 (62%) | 10.0 -> 4.8 | 76 / 15 -> 58 / 29% |
+| elite | 80% (+20.8) -> 88% (+23.3) | 3.28 -> 4.46 min | 82.0 -> 59.5 | 0.26 -> 0.17 (65%) | 5.6 -> 1.0 | 77 / 14 -> 56 / 31% |
+
+The player-shaped probe (normal, 86 trials; before -> R1a -> now): victim
+hidden by 2 s 35 -> 48 -> 48%, alive at 3 s 19 -> 31 -> 27%, allies
+responding within 1.5 s 52 -> 81 -> 79%, allies in cover by 2 s 75 -> 70
+-> 52% (more of them fight or get eyes on), the squad's first return shot
+0.90 -> 1.17 -> 1.10 s, return fire within 2 s 72 -> 58 -> 60%.
+
+The user-ask reviewer's scenarios (a scripted shooter that cannot die
+against a squad of four; before -> R1a -> now): squad mates with a line
+firing within 3 s: hit 71 -> 68 -> 74%, kill 80 -> 80 -> 90%, elevated
+93 -> 73 -> 93%, suppress 85 -> 73 -> 82%, two shooters 89 -> 69 -> 86%;
+squad mates with no response in 3 s after a one-bolt kill 45 -> 22 ->
+12%; squads all reacting on one tick in the kill scenario 22 -> 50 ->
+23%; the victim firing back within 3 s after a hit 34 -> 26 -> 28%.
+
+What it means:
+- **Being shot at:** the visible first move now comes 0.34 s after the
+  hit on the median (1.54 s before); the old 0.13 s counted bots already
+  running. Hiding and survival stay where R1a put them.
+- **Friends:** allies with a line now fire back as often as before R1a or
+  more; allies without one still rarely do in 3 s (G8 counts all allies
+  within 30 m, 88% of them have no line).
+- **Pace:** normal and easy are back within the gates (captures 87 and
+  88% of before, objective 60%, matches about 20% longer). Hard and elite
+  are not: captures 62 and 65% of before, and elite posts barely change
+  hands (median 1 flip per 10 minutes, 22 of 40 matches without a
+  capture). Better bots defend better from cover; no fair lever tried
+  moved it.
+- **Balance** (40 seeds; 20-seed win rates swing 20 to 40 points): normal
+  is even (52%, mean ticket lead 0). Hard and elite still favour the
+  Empire (78% and 88%); easy leans Rebel (42%). Still your decision.

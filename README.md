@@ -359,6 +359,7 @@ cargo run --release -p battle -- --arena --script crates/battle/scripts/movement
 cargo run --release -p battle -- --bots off --script crates/battle/scripts/t12_scorch.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/t12_suppression.txt --mute
 cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/rb_reaction.txt --mute
+cargo run --release -p battle -- --seed 3 --script crates/battle/scripts/rb_reaction_dbg.txt --mute
 ```
 
 `s2_spectate.txt` and `s2_player.txt` (screenshots in `out/s2/`) show real
@@ -373,14 +374,18 @@ hit flinch and suppression (screenshots in `out/t12/`). `rb_reaction.txt`
 opens fire on rebels coming up a street and photographs the next 4 s: the
 bot hit flinching and running for cover, its friends turning, taking
 cover or firing back, and their callouts (screenshots in
-`out/rb/after/shots/`). God mode keeps the player alive even through a
-one-shot headshot.
+`out/rb/final/shots/`); `rb_reaction_dbg.txt` takes the same frames with
+the AI debug overlay, so each bot's goal is on screen. God mode keeps the
+player alive even through a one-shot headshot.
 
 Bots show their reactions: their callouts ("Taking fire!", "Man down!",
 "Moving!", "Covering!", "Contact!", "Reloading!") appear over the
-caller's head for 1.5 s, friends in blue and enemies in orange, when the
-caller is within 35 m and in plain sight, and a hit bot flinches (it dips,
-leans along the bolt and twists away). The `tells` block of `tuning.ron`
+caller's head for 1.5 s ("Man down!" 2.5 s), friends in blue and enemies
+in orange on a dark plate, when the caller is within 50 m and was in plain
+sight (a label stays, faded, when its caller ducks behind cover); labels
+move up clear of each other and of the post markers. A hit bot flinches
+across the bolt, so the one who shot sees it: it dips, staggers sideways,
+its shoulders roll and it twists away. The `tells` block of `tuning.ron`
 sets both (drawing only).
 
 The headless match simulator, `battle-lab`, plays the same matches without

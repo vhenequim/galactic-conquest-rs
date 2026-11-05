@@ -6,11 +6,19 @@ checked against `master` at `a0b3054`.
 
 **Status (2026-11-04):** R1a is built (the critique's split: move or
 shoot, the contact reaction, threat and pinning, ally events and callouts,
-the squad drill, eyes-on, peeks, text callouts and the flinch). What was
-built, the departures from this text and the measured gates are in
-`docs/design/s2-bots.md`, section 14. R1b (push, dangerous enemies,
-friends' fire, the sound list and sector heat, a radio line, slides, 6 m
-flybys) is not built.
+the squad drill, eyes-on, peeks, text callouts and the flinch) and has had
+its review fixes. What was built, the departures from this text and the
+measured gates are in `docs/design/s2-bots.md`, sections 14 to 14.2.
+Measured after the fixes (Mos Eisley, normal, 40 seeds, against the T2
+build): a hit bot's first visible move 1.54 -> 0.34 s (median), hidden
+or crouched in cover by 2 s 18 -> 45%, alive at 3 s 45 -> 52%, allies
+not yet fighting responding within 1.5 s 27 -> 69%, captures per minute
+87% of before, objective share 75 -> 60%, Empire wins 52%. Short or
+failing: the victim firing back within 3 s (56 -> 42%), allies firing at
+the attacker (15 -> 10%; with a line 35 -> 28%), cover switches (1.44x),
+and pace on hard and elite (captures 62% and 65% of before). R1b (push,
+dangerous enemies, friends' fire, the sound list and sector heat, a radio
+line, slides, 6 m flybys) is not built.
 
 Your words: "It has better shooting, but the AI is still very lacking. They
 are not really trying much and don't seem very reactive. When I start
@@ -679,6 +687,11 @@ before the next. About 2 to 3 weeks with your play-tests.
 - Easy: should easy bots react this much, or stay clumsier?
 - Return fire against hiding: bots now hide more and shoot back less in
   the first 3 s (section 14 of `s2-bots.md`). Which way should it lean?
+- Hard and elite: posts now rarely change hands (elite: one flip per 10
+  minutes on the median). Is a static, defensive hard and elite fine, or
+  should better bots attack harder?
+- Are the callout labels readable now (dark plate, pushed clear of the
+  post markers), and does the flinch read when you hit a bot at 25 m?
 - Destruction (`docs/design/destruction-options.md`): which tier first,
   now that bots lean on cover?
 
