@@ -1,7 +1,9 @@
-//! Checks on the real Mos Eisley (`tat2g_con`). Each test skips without
-//! the install; run them with `cargo test --release -p battle-nav --test
-//! install -- --nocapture` to see the numbers. The walker soak is
-//! `#[ignore]` (about a minute): add `--ignored`.
+//! Checks on the real Mos Eisley: the GCW mission (`tat2g_con`) and its
+//! Clone Wars twin (`tat2c_con`, the default era's: the same map with the
+//! Republic's and the CIS's posts). Each test skips without the install;
+//! run them with `cargo test --release -p battle-nav --test install --
+//! --nocapture` to see the numbers. The walker soak is `#[ignore]` (about a
+//! minute): add `--ignored`.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -14,13 +16,18 @@ use battle_sim::rng::SimRng;
 use glam::Vec3;
 
 fn tat2() -> Option<(BattleScene, SceneWorld)> {
+    mission("tat2g_con")
+}
+
+/// A mission from the install, without render data, and its world.
+fn mission(name: &str) -> Option<(BattleScene, SceneWorld)> {
     let Some(root) = swbf_assets::install::find() else {
         eprintln!("skipped: no Battlefront II install");
         return None;
     };
     let lvl = swbf_assets::install::lvl_dir(&root);
     let options = LoadOptions { render: false, textures: false };
-    let scene = battle_scene::load_battle_with(&lvl, "tat2g_con", &options).expect("tat2g_con loads");
+    let scene = battle_scene::load_battle_with(&lvl, name, &options).unwrap_or_else(|e| panic!("{name} loads: {e}"));
     let world = SceneWorld::build(&scene);
     Some((scene, world))
 }
@@ -86,10 +93,24 @@ fn capture_point(nav: &NavMesh, v: &battle_scene::Volume, from: Vec3) -> Option<
 #[test]
 fn tat2_acceptance() {
     let Some((scene, world)) = tat2() else { return };
+    acceptance(&scene, &world, "tat2");
+}
+
+/// The same on the Clone Wars mission (`tat2c_con`): its posts and
+/// spawns, the same map.
+#[test]
+fn tat2c_acceptance() {
+    let Some((scene, world)) = mission("tat2c_con") else { return };
+    acceptance(&scene, &world, "tat2c");
+}
+
+/// [`tat2_acceptance`]'s checks on one mission; pictures and the cache are
+/// named after `name`.
+fn acceptance(scene: &BattleScene, world: &SceneWorld, name: &str) {
     let release = !cfg!(debug_assertions);
     let cfg = NavConfig::default();
     let t = Instant::now();
-    let nav = NavMesh::build(&scene, &world, &cfg);
+    let nav = NavMesh::build(scene, world, &cfg);
     let build = t.elapsed();
     eprintln!("uncached build {build:?}");
     summary(&nav);
@@ -101,13 +122,11 @@ fn tat2_acceptance() {
         let l = &scene.nav.links[*i];
         eprintln!("link {i} ({} -> {}) disabled: {why}", l.from, l.to);
     }
-    let out = out_dir().join("tat2.png");
-    battle_nav::debug::nav_image(&scene, &nav, &out).expect("picture");
+    let out = out_dir().join(format!("{name}.png"));
+    battle_nav::debug::nav_image(scene, &nav, &out).expect("picture");
     eprintln!("wrote {}", out.display());
     // Details by height: a stair up to the roofs east of the centre, and cp7 on the barge.
-    for (name, lo, hi) in
-        [("tat2-stairs.png", [58.0, 8.0], [82.0, 36.0]), ("tat2-cp7.png", [-112.0, -8.0], [-60.0, 40.0])]
-    {
+    for (file, lo, hi) in [("stairs", [58.0, 8.0], [82.0, 36.0]), ("cp7", [-112.0, -8.0], [-60.0, 40.0])] {
         let opt = battle_nav::debug::ImageOptions {
             scale: 8,
             region: Some((lo, hi)),
@@ -116,7 +135,8 @@ fn tat2_acceptance() {
             height_span: 16.0,
             ..Default::default()
         };
-        battle_nav::debug::nav_image_with(&scene, &nav, &out_dir().join(name), &opt).expect("picture");
+        battle_nav::debug::nav_image_with(scene, &nav, &out_dir().join(format!("{name}-{file}.png")), &opt)
+            .expect("picture");
     }
     assert_eq!(r.hubs_snapped + r.hubs_failed.len(), scene.nav.hubs.len());
     eprintln!("isolated spawn points: {}", r.spawns_isolated);
@@ -125,12 +145,12 @@ fn tat2_acceptance() {
     }
 
     // The cache: written once, then loaded.
-    let cache = out_dir().join("test-cache");
+    let cache = out_dir().join(format!("test-cache-{name}"));
     let _ = std::fs::remove_dir_all(&cache);
-    let first = NavMesh::load_or_build(&scene, &world, &cfg, Some(&cache));
+    let first = NavMesh::load_or_build(scene, world, &cfg, Some(&cache));
     assert!(!first.report().cached, "{:?}", first.report().cache_file);
     let t = Instant::now();
-    let loaded = NavMesh::load_or_build(&scene, &world, &cfg, Some(&cache));
+    let loaded = NavMesh::load_or_build(scene, world, &cfg, Some(&cache));
     let load = t.elapsed();
     eprintln!("cached load {load:?} from {:?}", loaded.report().cache_file);
     assert!(loaded.report().cached);
