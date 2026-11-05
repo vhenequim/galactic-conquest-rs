@@ -260,10 +260,13 @@ pub fn update_camera(
     // too) once they are its class's; the box rifle is the human's only.
     let fp = real.single().ok();
     let arms_fit = |s: &battle_sim::soldier::Soldier| fp.is_some_and(|f| m.classes()[s.class].class == f.class);
+    // A followed soldier's arms: the Clone Wars only (the GCW follow view
+    // has none, as before eras).
+    let follow_fit = |s: &battle_sim::soldier::Soldier| fp.is_some_and(|f| f.follow) && arms_fit(s);
     if let Ok((_, mut vis)) = vm_root.single_mut() {
         let eyes = target.and_then(|id| m.soldier(id));
         let alive = eyes.is_some_and(|s| s.is_alive());
-        let shown = if human_view { fp.is_none() || eyes.is_some_and(arms_fit) } else { eyes.is_some_and(arms_fit) };
+        let shown = if human_view { fp.is_none() || eyes.is_some_and(arms_fit) } else { eyes.is_some_and(follow_fit) };
         // No rifle over the end screen.
         let over = forced.outcome(m).is_some();
         let want = if shown && alive && !over { Visibility::Inherited } else { Visibility::Hidden };
@@ -305,7 +308,7 @@ pub fn update_camera(
             p.fov = world_fov(t, s.gun.ads);
         }
         // Its arms and rifle, aimed as it aims; no sway or kick.
-        if let Some(f) = fp.filter(|_| arms_fit(s)) {
+        if let Some(f) = fp.filter(|_| follow_fit(s)) {
             let vt = f.tuning(t);
             if let Ok((mut root, _)) = vm_root.single_mut() {
                 *root = f.root_pose(s.gun.ads, vt);

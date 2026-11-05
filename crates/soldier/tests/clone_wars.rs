@@ -351,6 +351,40 @@ fn the_b2_fires_from_its_right_wrist() {
     }
 }
 
+/// CW1b review: the B2's first-person hand stays on its wrist blaster.
+/// Its own clips (`sbdroidfp`) move the wrist 0.37 m from the elbow, the
+/// model is built for 0.27 m, and the hand floated off as a plate; the
+/// wrists now keep the bind length in every pose.
+#[test]
+fn the_b2_first_person_hand_stays_on_its_wrist() {
+    for class in [B2, B1, CLONE] {
+        let a = need!(class);
+        let fp = a.first_person.as_ref().expect("first-person arms");
+        let sk = &fp.rig.skeleton;
+        let mut vm = soldier::ViewmodelAnimator::default();
+        for m in [
+            soldier::ViewmodelMotion::default(),
+            soldier::ViewmodelMotion { speed: 4.0, ..Default::default() },
+            soldier::ViewmodelMotion { aiming: true, shots: 1, ..Default::default() },
+        ] {
+            for _ in 0..30 {
+                vm.update(&fp.rig, 1.0 / 60.0, &m);
+            }
+            let cam = vm.camera_space(&fp.rig);
+            for side in ["r", "l"] {
+                let (Some(f), Some(w)) =
+                    (sk.find(&format!("bone_{side}_forearm")), sk.find(&format!("bone_{side}_wrist")))
+                else {
+                    continue;
+                };
+                let posed = length(sub(cam[w].translation, cam[f].translation));
+                let bind = length(sk.joints[w].bind.translation);
+                assert!((posed - bind).abs() < 1e-3, "{class} {side}: wrist {posed} m from the elbow, model {bind} m");
+            }
+        }
+    }
+}
+
 /// The poses a class's gates cover: crouched for the clone only (the
 /// droids' crouch is not checked yet).
 fn gated(class: &str, m: &'static [PoseMeasure]) -> impl Iterator<Item = &'static PoseMeasure> {

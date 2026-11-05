@@ -470,9 +470,6 @@ pub fn run(opts: Options) -> AppExit {
         })
         .flatten();
     let data = std::sync::Arc::new(loaded.unwrap_or_else(|| arena::data_for(&opts.era)));
-    if let Some(e) = &data.era {
-        eprintln!("era: {} ({}), you play {}", e.name, data.scene.mission, data.player_class);
-    }
     // The match plays the file's numbers with each class's own on top.
     let sim_tuning = tuning.sim();
     if tuning.map.unit_stats
@@ -496,6 +493,11 @@ pub fn run(opts: Options) -> AppExit {
     };
     {
         let s = game.setup();
+        if let Some(e) = &data.era {
+            // The class the human really plays (`--class` may change it).
+            let you = s.human.map_or(data.player_class.as_str(), |t| s.class_of(t, 0));
+            eprintln!("era: {} ({}), you play {you}", e.name, data.scene.mission);
+        }
         eprintln!("{}", match_line(s, opts.spectate));
         if let Some(e) = brains.profile_error() {
             eprintln!("warning: bot profiles: {e}");

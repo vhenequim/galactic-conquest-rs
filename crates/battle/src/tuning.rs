@@ -399,12 +399,25 @@ impl Default for ViewmodelTuning {
 }
 
 /// The view model tuning of the first-person weapons that differ from the
-/// default: the DC-15A's sight sits lower and nearer than the E-11's scope.
+/// default: the DC-15A's sight sits lower and nearer than the E-11's scope;
+/// the E-5 (a followed B1) sits further out, so its block does not fill
+/// the bottom of the view when it aims.
 pub fn default_viewmodels() -> BTreeMap<String, ViewmodelTuning> {
-    BTreeMap::from([(
-        "rep_1st_weap_inf_rifle".to_owned(),
-        ViewmodelTuning { sight: [0.0, 0.172, -0.14], eye_relief: 0.2, hip_offset: [0.0, 0.0, 0.0], fov_deg: 55.0 },
-    )])
+    BTreeMap::from([
+        (
+            "rep_1st_weap_inf_rifle".to_owned(),
+            ViewmodelTuning { sight: [0.0, 0.172, -0.14], eye_relief: 0.2, hip_offset: [0.0, 0.0, 0.0], fov_deg: 55.0 },
+        ),
+        (
+            "cis_1st_weap_inf_rifle".to_owned(),
+            ViewmodelTuning {
+                sight: [0.0, 0.172, -0.14],
+                eye_relief: 0.34,
+                hip_offset: [0.0, 0.0, 0.0],
+                fov_deg: 55.0,
+            },
+        ),
+    ])
 }
 
 /// How a weapon's bolts are drawn in an era that colours them by ordnance.

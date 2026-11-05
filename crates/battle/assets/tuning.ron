@@ -184,6 +184,12 @@
             hip_offset: (0.0, 0.0, 0.0),
             fov_deg: 55.0,
         ),
+        "cis_1st_weap_inf_rifle": (    // the E-5 (a followed B1): a longer relief keeps its block off the view
+            sight: (0.0, 0.172, -0.14),
+            eye_relief: 0.34,
+            hip_offset: (0.0, 0.0, 0.0),
+            fov_deg: 55.0,
+        ),
     },
     // Bolts in the Clone Wars (coloured by the shooter's ordnance: the
     // DC-15A blue, the E-5 and the wrist blaster red), per weapon class:

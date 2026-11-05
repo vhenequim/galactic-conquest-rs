@@ -49,6 +49,9 @@ pub struct FpFlip;
 pub struct FpRig {
     /// The class whose arms these are.
     pub class: String,
+    /// Shown when following a soldier of this class (the Clone Wars only:
+    /// the GCW follow view has no view model).
+    pub follow: bool,
     /// The first-person weapon model (`rep_1st_weap_inf_rifle`), the key of
     /// its view model tuning; `None` for arms with no gun (the B2).
     pub weapon: Option<String>,
@@ -70,9 +73,18 @@ pub struct ViewmodelMuzzle(pub Option<Vec3>);
 #[derive(Resource, Clone, Default)]
 pub struct FpAssets {
     pub rigs: BTreeMap<String, RigMeshes>,
+    /// Followed soldiers show their own arms ([`MapData::follow_arms`]).
+    pub follow: bool,
     pub flash_mesh: Handle<Mesh>,
     pub flash: Handle<StandardMaterial>,
+    /// A class's own muzzle flash material and light colour, when bolts
+    /// take their ordnance colour (the Clone Wars: the DC-15A's blue);
+    /// otherwise every class flashes [`FpAssets::flash`]'s orange.
+    pub flashes: BTreeMap<String, (Handle<StandardMaterial>, Color)>,
 }
+
+/// The orange of the GCW's view-model muzzle light.
+const FLASH_LIGHT: Color = Color::srgb(1.0, 0.45, 0.25);
 
 /// Half a turn about Y: the animator's camera space (looking along +Z)
 /// into a Bevy camera's (looking along -Z).
@@ -130,13 +142,16 @@ pub fn spawn_viewmodel(
     let Ok(cam) = cams.single() else { return };
     let mut fp_assets = FpAssets {
         rigs: BTreeMap::new(),
+        follow: map.0.follow_arms(),
         flash_mesh: meshes.add(Sphere::new(0.5)),
         flash: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.4, 0.2),
             emissive: LinearRgba::rgb(1.0, 0.35, 0.15) * 15_000.0,
             ..default()
         }),
+        flashes: BTreeMap::new(),
     };
+    let ordnance = crate::era::ordnance_bolts(map.0.era.as_ref());
     for (class, asset) in &map.0.class_assets {
         let Some(fp) = asset.first_person.as_ref() else { continue };
         let rig_meshes = rig::build(
@@ -150,6 +165,18 @@ pub fn spawn_viewmodel(
             &mut bindposes,
         );
         info!("first person of {class}: weapon {:?}", fp_weapon(asset));
+        if ordnance
+            && let crate::combat::BoltLook::Ordnance { colour: [r, g, b], .. } =
+                crate::combat::ordnance_look(map.0.scene.unit(class), class, &tuning.0)
+        {
+            let colour = Color::srgb_u8(r, g, b);
+            let flash = materials.add(StandardMaterial {
+                base_color: colour,
+                emissive: colour.to_linear() * 15_000.0,
+                ..default()
+            });
+            fp_assets.flashes.insert(class.clone(), (flash, colour));
+        }
         fp_assets.rigs.insert(class.clone(), rig_meshes);
     }
     if map.0.player().is_some_and(|p| p.first_person.is_some()) {
@@ -197,11 +224,13 @@ fn spawn_fp(
     let muzzle = fp.weapon.as_ref().and_then(|w| w.muzzle());
     if let (Some(&j), Some(m)) = (weapon_joint.and_then(|j| joints.get(j)), muzzle) {
         let at = Vec3::from(m.translation);
+        let (flash, flash_light) =
+            fp_assets.flashes.get(class).cloned().unwrap_or_else(|| (fp_assets.flash.clone(), FLASH_LIGHT));
         let fx = commands
             .spawn((
                 MuzzleFlash,
                 Mesh3d(fp_assets.flash_mesh.clone()),
-                MeshMaterial3d(fp_assets.flash.clone()),
+                MeshMaterial3d(flash),
                 Transform::from_translation(at + Vec3::Z * 0.04),
                 Visibility::Hidden,
                 layer.clone(),
@@ -213,13 +242,7 @@ fn spawn_fp(
             .spawn((
                 MuzzleLight,
                 // Short range and ahead of the muzzle: it lights the barrel, not the whole rifle.
-                PointLight {
-                    color: Color::srgb(1.0, 0.45, 0.25),
-                    intensity: 0.0,
-                    range: 0.5,
-                    shadow_maps_enabled: false,
-                    ..default()
-                },
+                PointLight { color: flash_light, intensity: 0.0, range: 0.5, shadow_maps_enabled: false, ..default() },
                 Transform::from_translation(at + Vec3::new(0.0, 0.03, 0.15)),
                 layer.clone(),
             ))
@@ -228,6 +251,7 @@ fn spawn_fp(
     }
     commands.entity(root).insert(FpRig {
         class: class.to_owned(),
+        follow: fp_assets.follow,
         weapon,
         animator,
         joints,
@@ -240,9 +264,12 @@ fn spawn_fp(
 }
 
 /// The class whose arms the camera should show: the soldier it looks
-/// through, else the human's.
-pub fn wanted_class(m: &battle_sim::Match, view: &CameraView, player: &str) -> String {
-    view.eyes.and_then(|id| m.soldier(id)).map_or_else(|| player.to_owned(), |s| m.classes()[s.class].class.clone())
+/// through when `follow` (the Clone Wars), else the human's.
+pub fn wanted_class(m: &battle_sim::Match, view: &CameraView, player: &str, follow: bool) -> String {
+    view.eyes
+        .filter(|_| follow)
+        .and_then(|id| m.soldier(id))
+        .map_or_else(|| player.to_owned(), |s| m.classes()[s.class].class.clone())
 }
 
 /// Swaps the arms when the camera looks through a soldier of another
@@ -260,7 +287,7 @@ pub fn switch_viewmodel(
 ) {
     let (Some(map), Some(fp_assets)) = (map, fp_assets) else { return };
     let Ok((root, Some(rig), children)) = roots.single() else { return };
-    let want = wanted_class(&game.0, &view, &map.0.player_class);
+    let want = wanted_class(&game.0, &view, &map.0.player_class, fp_assets.follow);
     if rig.class == want || !fp_assets.rigs.contains_key(&want) {
         return;
     }
@@ -287,7 +314,8 @@ pub fn animate_viewmodel(
     let Some(map) = map else { return };
     let Ok((mut rig, root)) = rigs.single_mut() else { return };
     let Some(fp) = map.0.class_asset(&rig.class).and_then(|p| p.first_person.as_ref()) else { return };
-    let Some(soldier) = view.eyes.or(game.0.human()).and_then(|me| game.0.soldier(me)) else { return };
+    let eyes = view.eyes.filter(|_| rig.follow);
+    let Some(soldier) = eyes.or(game.0.human()).and_then(|me| game.0.soldier(me)) else { return };
     if game.0.classes()[soldier.class].class != rig.class {
         return;
     }
@@ -348,11 +376,17 @@ mod tests {
         let f = crate::game::MatchFactory::new(&data, Default::default(), Default::default(), true, 120);
         let (m, _) = f.build().unwrap();
         let mut view = CameraView::default();
-        assert_eq!(wanted_class(&m, &view, &data.player_class), "rep_inf_ep3_rifleman");
+        assert_eq!(wanted_class(&m, &view, &data.player_class, data.follow_arms()), "rep_inf_ep3_rifleman");
         // Soldier 24 is the first droid (a B1), 28 the first squad's B2.
         view.eyes = Some(battle_sim::SoldierId(24));
-        assert_eq!(wanted_class(&m, &view, &data.player_class), "cis_inf_marine");
+        assert_eq!(wanted_class(&m, &view, &data.player_class, data.follow_arms()), "cis_inf_marine");
         view.eyes = Some(battle_sim::SoldierId(28));
-        assert_eq!(wanted_class(&m, &view, &data.player_class), "cis_inf_rifleman");
+        assert_eq!(wanted_class(&m, &view, &data.player_class, data.follow_arms()), "cis_inf_rifleman");
+        // The GCW keeps master's follow view: the human's arms, hidden.
+        assert!(data.follow_arms());
+        let gcw = MapData::synthetic(battle_scene::test_arena()).with_era(battle_sim::Era::named("gcw"));
+        assert!(!gcw.follow_arms());
+        assert!(!MapData::synthetic(battle_scene::test_arena()).follow_arms());
+        assert_eq!(wanted_class(&m, &view, &data.player_class, false), "rep_inf_ep3_rifleman");
     }
 }

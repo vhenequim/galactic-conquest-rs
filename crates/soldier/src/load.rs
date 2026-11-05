@@ -418,7 +418,10 @@ pub fn load_soldier_from_with(files: &SourceFiles, class: &str, settings: &LoadS
             let skeleton = Skeleton::from_sources(&fz, s.as_ref());
             let mut fp_banks: Vec<&AnimBank> = fp_own.iter().collect();
             fp_banks.push(&fb);
-            let library = ClipLibrary::from_banks(&fp_banks, &skeleton);
+            // A droid's own first-person clips stretch its forearm past the
+            // model's (the B2's 0.37 m against 0.27 m): its wrists keep the bind.
+            let translations = if fp_layer.is_some() { Translations::BindWrists } else { Translations::All };
+            let library = ClipLibrary::from_banks_with(&fp_banks, &skeleton, translations);
             let model = build_skinned(&m, Some(chunk), s.as_ref(), &skeleton, &mut lookup);
             let (fp_clips, fp_roles) = FirstPersonClips::resolve_layered(&library, fp_layer);
             let fp_rig = FirstPersonRig::with_clips(skeleton, library, fp_clips);

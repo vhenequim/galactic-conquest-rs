@@ -111,7 +111,9 @@ pub fn classes_to_load(scene: &BattleScene, era: Option<&Era>) -> (Vec<String>, 
     };
     let (mine, other) = (player_side(Some(era)), enemy_side(Some(era)));
     let main = |side: &str| era.side(side).and_then(|s| s.main_class()).map(str::to_ascii_lowercase);
-    let player = main(&mine).or_else(|| side_class(scene, &mine)).unwrap_or_else(|| "imp_inf_rifleman".into());
+    // Last, the side's rifleman by the game's naming (`rep_inf_rifleman`),
+    // never another era's class.
+    let player = main(&mine).or_else(|| side_class(scene, &mine)).unwrap_or_else(|| format!("{mine}_inf_rifleman"));
     let mut classes = vec![player.clone()];
     let sides = [mine.as_str(), other.as_str()];
     let rest = era.sides.keys().filter(|k| !sides.contains(&k.as_str())).map(String::as_str);
@@ -187,6 +189,14 @@ impl MapData {
     /// The human's class asset (first-person arms and rifle), if it loaded.
     pub fn player(&self) -> Option<&SoldierAsset> {
         self.class_asset(&self.player_class)
+    }
+
+    /// Whether following a soldier shows its first-person arms and rifle:
+    /// in an era other than the GCW (the Clone Wars). The GCW, and the
+    /// path with no era, keep master's follow view, with no view model.
+    pub fn follow_arms(&self) -> bool {
+        let gcw = Era::named("gcw").map(|e| e.name);
+        self.era.as_ref().is_some_and(|e| Some(&e.name) != gcw.as_ref())
     }
 
     /// The player's class numbers. `None` when the player's soldier did not
