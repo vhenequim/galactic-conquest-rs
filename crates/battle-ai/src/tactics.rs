@@ -47,6 +47,10 @@ pub enum Purpose {
 /// A reaction's path must leave the threat's sight within this when the
 /// threat sees the bot (about half a second of sprinting), metres.
 pub const REACT_BREAK: f32 = 5.0;
+/// A spot this close to where a friend stands is taken, metres.
+const CROWD: f32 = 1.2;
+/// Distances of the reaction's step-behind samples, metres.
+const STEP_BEHIND: [f32; 3] = [1.5, 2.5, 3.5];
 /// A reaction's path may run toward the threat for at most this, metres.
 pub const REACT_TOWARD: f32 = 2.0;
 /// The reaction's direction error margin, degrees.
@@ -208,6 +212,26 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
         }
     }
     let toward = flat(primary - ev.me).normalize_or(Vec3::Z);
+    // A reaction also tries a step behind whatever stands next to the bot
+    // (a crate, a pillar, a doorway): points 1.5 to 3.5 m away on the far
+    // side from the threat, reached round the obstacle (no straight walk),
+    // so cover right beside it is not missed for want of a ring sample.
+    if react {
+        for r in STEP_BEHIND {
+            for k in 0..16 {
+                let deg = -105.0 + 14.0 * k as f32;
+                let (sn, cs) = deg.to_radians().sin_cos();
+                let away = -toward;
+                let d = Vec3::new(away.x * cs + away.z * sn, 0.0, -away.x * sn + away.z * cs);
+                let q = ev.me + d * r;
+                let Some(y) = floor_at(ev.world, q.x, q.z, ev.me.y + 1.5, ev.me.y - 2.0) else { continue };
+                let q = Vec3::new(q.x, y, q.z);
+                if ev.nav.nearest_walkable(q, 0.4).is_some() && !ev.nav.walkable_line(ev.me, q) {
+                    cands.push((q, None));
+                }
+            }
+        }
+    }
     // Inside a capture region, a reaction keeps to the region when it can.
     let in_region_only = ev
         .region
@@ -223,7 +247,9 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
     let bonus = 1.0 + ev.peek_weight / Evaluation::PEEK_WEIGHT;
     let mut best_react = f32::NEG_INFINITY;
     for (p, cover) in cands {
-        if ev.claims.iter().any(|c| c.distance(p) < 1.2) {
+        // Not on a friend's claim, nor where a friend stands (bodies stacked
+        // on one doorway spot hide nobody and look robotic).
+        if ev.claims.iter().any(|c| c.distance(p) < 1.2) || ev.friends.iter().any(|f| flat(*f - p).length() < CROWD) {
             continue;
         }
         let dist = p.distance(ev.me);

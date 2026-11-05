@@ -22,6 +22,12 @@
 //! squad's contact drill; the other lines are only heard and shown. A bot
 //! speaks at most once per 3 s (urgent lines once per 2 s); the same line
 //! is not shown again within 30 m for 4 s or by the same squad for 8 s.
+//! A squad mate killed outright (no time to call) is still known to its
+//! squad at any distance (the kill feed and the team's own positions): each
+//! mate hears of it after its callout delay, with only its own idea of
+//! where the shooting is (a gunshot it heard), and turns to it. (It does
+//! not start the squad's drill: drills on every death at any range stalled
+//! attacks on posts, captures per minute down a fifth in the lab.)
 //!
 //! Each tick runs squads, callouts and commanders serially, then the
 //! sight pass (rays shared between the two directions of a pair), then
@@ -441,6 +447,44 @@ impl Brains {
         }
     }
 
+    /// Last tick's deaths among the squads' members: each living mate
+    /// hears "Man down" after its own callout delay (staggered), with its
+    /// own estimate of the shooting (the gunshot it heard last, if within a
+    /// second). Keyed by squad, never by side.
+    fn squad_deaths(&mut self, view: &MatchView<'_>, now: f32) {
+        for slot in 0..2 {
+            let deaths: Vec<(SoldierId, Vec3)> = view
+                .team(TeamId::from_slot(slot))
+                .ally_events()
+                .filter(|e| e.kind == battle_sim::view::AllyEventKind::Killed)
+                .map(|e| (e.victim, e.pos))
+                .collect();
+            for (victim, pos) in deaths {
+                let Some(k) = self.bots.get(victim.index()).and_then(|b| b.as_ref()).and_then(|b| b.squad) else {
+                    continue;
+                };
+                for i in 0..self.squads[k].members.len() {
+                    let m = self.squads[k].members[i];
+                    let Some(Some(bot)) = self.bots.get(m.index()) else { continue };
+                    if m == victim || !bot.alive {
+                        continue;
+                    }
+                    let delay = self.profiles.get(bot.difficulty).callout_delay;
+                    let estimate = bot.perception.last_shot_heard(now, 1.0);
+                    let due = now + delay * self.call_rng.range(0.8, 1.3) + self.call_rng.range(0.0, ROLE_STAGGER);
+                    self.calls.push(PendingCall {
+                        due,
+                        to: m,
+                        from: victim,
+                        kind: CalloutKind::ManDown,
+                        pos,
+                        estimate,
+                    });
+                }
+            }
+        }
+    }
+
     /// Delivers callouts, updates the squads that are due.
     fn update_squads(&mut self, view: &MatchView<'_>, now: f32) {
         let alive: Vec<bool> = view.roster().map(|r| r.alive).collect();
@@ -725,6 +769,7 @@ impl Agents for Brains {
         for (id, squad, delay, kind, est, alarm) in said {
             self.say(view, id, squad, delay, (kind, est, alarm), now);
         }
+        self.squad_deaths(view, now);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.sections[0] += (t1 - start).as_secs_f64() * 1000.0 + t3.elapsed().as_secs_f64() * 1000.0;
         self.sections[1] += (t2 - t1).as_secs_f64() * 1000.0;

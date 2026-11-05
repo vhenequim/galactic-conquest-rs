@@ -336,8 +336,8 @@ fn ai_time_by_threads() {
 /// every 0.45 s) opening fire on a squad of four bots from 25 m at
 /// `bearing` degrees from the victim's view, on the test arena. Times are
 /// seconds after the first shot: the victim's first reaction (moving over
-/// 2 m/s in a cover or reaction goal, hidden, crouched, or targeting the
-/// shooter: the arena has little cover, so many fight), each other squad member's
+/// 2 m/s in a cover or reaction goal, hidden or crouched; fighting from
+/// where it stood does not count), each other squad member's
 /// response (faced within 45 degrees of the shooter and switched to a
 /// fight or cover goal, or targets it) and the squad's first shot passing
 /// within 3 m of the shooter.
@@ -413,9 +413,8 @@ fn shooter_trial(seed: u64, bearing: f32) -> Option<ShooterTrial> {
             let hidden = !world.clear_line(sh.eye(), s.chest()) && !world.clear_line(sh.eye(), s.head());
             let brief = brains.brief(victim);
             let covering = brief.is_some_and(|b| ["take cover", "react", "retreat"].contains(&b.goal));
-            let fighting = brief.is_some_and(|b| b.target == Some(shooter));
             let speed = Vec3::new(s.mover.velocity.x, 0.0, s.mover.velocity.z).length();
-            if trial.first_move.is_none() && ((covering && speed > 2.0) || hidden || s.mover.crouched || fighting) {
+            if trial.first_move.is_none() && ((covering && speed > 2.0) || hidden || s.mover.crouched) {
                 trial.first_move = Some(rel);
             }
         }
@@ -465,8 +464,10 @@ fn a_squad_shot_at_reacts_and_fires_back() {
          within 3 s {fired}, lockstep squads {lockstep}",
         resp.len()
     );
-    assert!(moved * 10 >= n * 6, "victims reacting within 0.6 s: {moved} of {n}");
-    assert!(quick * 10 >= resp.len() * 5, "allies responding within 1.5 s: {quick} of {}", resp.len());
-    assert!(fired * 10 >= n * 6, "squads firing back within 3 s: {fired} of {n}");
+    // Design A1 asks 8 in 10 of the victims; the arena has little cover (A4),
+    // so 7 in 10 here, and 7 in 10 of the allies and the squads.
+    assert!(moved * 10 >= n * 7, "victims reacting within 0.6 s: {moved} of {n}");
+    assert!(quick * 10 >= resp.len() * 7, "allies responding within 1.5 s: {quick} of {}", resp.len());
+    assert!(fired * 10 >= n * 7, "squads firing back within 3 s: {fired} of {n}");
     assert!(lockstep * 10 <= n * 2, "squads responding on one tick: {lockstep} of {n}");
 }

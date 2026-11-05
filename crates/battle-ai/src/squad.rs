@@ -17,7 +17,9 @@
 //! and take `GetToCover` from the caller's estimate for at least
 //! [`DRILL_SECONDS`]: the member with the best line to it, not under fire,
 //! gives cover fire, the others take cover facing it. The drill overrides
-//! leapfrogging toward a post and a running flank, then hands back.
+//! leapfrogging toward a post, then hands back; it keeps a running flank
+//! (whose others suppress and take cover as the drill would) and, once the
+//! contact has stayed put for 4 s, may still send one flanker (design 3.6).
 
 use battle_nav::NavMesh;
 use battle_sim::rng::SimRng;
@@ -275,7 +277,33 @@ impl Squad {
                 .map_or(at, |k| k.pos)
         });
         let mut threat_at = contact.map(|c| c.pos);
-        if let Some(at) = drill_at {
+        // A flank: a known enemy (not a guessed direction) that stayed put
+        // for 4 s, three or more alive, rolled once per contact; one flanker.
+        let try_flank = |squad: &mut Squad, c: &Contact| {
+            let flanking = matches!(squad.behaviour, Behaviour::Flank { .. });
+            let static_for = squad.watch.map_or(0.0, |(_, _, t)| now - t);
+            let rolled = squad.rolled.is_some_and(|(id, t)| id == c.soldier && now - t < 15.0);
+            if flanking || c.soldier.is_none() || static_for < 4.0 || alive.len() < 3 || rolled {
+                return;
+            }
+            squad.rolled = Some((c.soldier, now));
+            if squad.rng.chance(inp.flank_chance) {
+                let from = leader.feet;
+                let sees = |p: Vec3| (inp.clear)(c.pos + Vec3::Y * 0.4, p + Vec3::Y * 1.3);
+                if let Some(route) = flank_route(inp.nav, from, c.pos, &sees) {
+                    let flankers: Vec<SoldierId> = alive.iter().rev().take(1).map(|&i| inp.members[i].id).collect();
+                    squad.behaviour =
+                        Behaviour::Flank { flankers, route: route.points, contact: c.pos, until: now + 25.0 };
+                }
+            }
+        };
+        if let Some(at) = drill_at
+            && let Some(c) = contact.filter(|c| c.pos.distance(at) < DRILL_MATCH)
+        {
+            try_flank(self, &c);
+        }
+        let flanking = matches!(self.behaviour, Behaviour::Flank { .. });
+        if let Some(at) = drill_at.filter(|_| !flanking) {
             threat_at = Some(at);
             let fire_line = |i: usize| (inp.clear)(inp.members[i].feet + Vec3::Y * EYE, at);
             let suppressor = alive
@@ -291,25 +319,12 @@ impl Squad {
                 _ => None,
             };
             self.behaviour = Behaviour::GetToCover { suppressor: keep.unwrap_or(suppressor) };
+        } else if drill_at.is_some() {
+            // A flank running through the drill: kept.
         } else if let Some(c) = contact
             && alive.len() >= 2
         {
-            let flanking = matches!(self.behaviour, Behaviour::Flank { .. });
-            let static_for = self.watch.map_or(0.0, |(_, _, t)| now - t);
-            let rolled = self.rolled.is_some_and(|(id, t)| id == c.soldier && now - t < 15.0);
-            // Flank a known enemy (not a guessed direction), one flanker.
-            if !flanking && c.soldier.is_some() && static_for >= 4.0 && alive.len() >= 3 && !rolled {
-                self.rolled = Some((c.soldier, now));
-                if self.rng.chance(inp.flank_chance) {
-                    let from = leader.feet;
-                    let sees = |p: Vec3| (inp.clear)(c.pos + Vec3::Y * 0.4, p + Vec3::Y * 1.3);
-                    if let Some(route) = flank_route(inp.nav, from, c.pos, &sees) {
-                        let flankers: Vec<SoldierId> = alive.iter().rev().take(1).map(|&i| inp.members[i].id).collect();
-                        self.behaviour =
-                            Behaviour::Flank { flankers, route: route.points, contact: c.pos, until: now + 25.0 };
-                    }
-                }
-            }
+            try_flank(self, &c);
             // A threat: close to a member, and shooting at the squad or in
             // its line of sight.
             let close: Vec<usize> =
@@ -323,17 +338,7 @@ impl Squad {
                 if !threat && !near_objective {
                     self.behaviour = Behaviour::None;
                 } else if near_objective && alive.len() >= 3 {
-                    let keep = match self.behaviour {
-                        Behaviour::AdvanceCover { phase, until } if now < until => Some(phase),
-                        Behaviour::AdvanceCover { phase, .. } => Some(!phase),
-                        _ => None,
-                    };
-                    let phase = keep.unwrap_or(false);
-                    let until = match self.behaviour {
-                        Behaviour::AdvanceCover { until, .. } if now < until => until,
-                        _ => now + 4.0,
-                    };
-                    self.behaviour = Behaviour::AdvanceCover { phase, until };
+                    self.advance(now);
                 } else {
                     // A member with a line of fire suppresses (the one that saw
                     // the contact most recently among them).
@@ -395,7 +400,7 @@ impl Squad {
                 }
                 Behaviour::AdvanceCover { phase, .. } => {
                     let movers = (rank % 2 == 0) == *phase;
-                    let at = contact.map_or(m.feet, |c| c.pos);
+                    let at = threat_at.unwrap_or(m.feet);
                     match (movers, inp.objective) {
                         (true, Some(o)) => {
                             let step = flat(o - m.feet);
@@ -412,6 +417,18 @@ impl Squad {
                 _ => MemberOrder::None,
             };
         }
+    }
+}
+
+impl Squad {
+    /// Leapfrogging: keeps the moving half for 4 s, then swaps.
+    fn advance(&mut self, now: f32) {
+        let (phase, until) = match self.behaviour {
+            Behaviour::AdvanceCover { phase, until } if now < until => (phase, until),
+            Behaviour::AdvanceCover { phase, .. } => (!phase, now + 4.0),
+            _ => (false, now + 4.0),
+        };
+        self.behaviour = Behaviour::AdvanceCover { phase, until };
     }
 }
 
