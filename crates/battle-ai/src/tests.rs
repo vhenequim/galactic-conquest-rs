@@ -573,14 +573,15 @@ fn aims_at_head(nav: &Arc<NavMesh>, shooter: &str, target: &str) -> bool {
 }
 
 /// Aim by target class (`clone-wars.md` 7.1): a DC-15A bot aims at the head
-/// of a clone or a B1 (a head hit is worth 2.5 torso hits) but at the
-/// chest of a B2 (1.25); an E-5 bot never at a head (1.35), nor a B2
-/// (1.0).
+/// of a clone (a head hit is worth 2.5 torso hits) but at the chest of a
+/// B2 (1.25) and of a B1 (worth 2.5, but its `head_aim_range` is 0: the
+/// small head deals less per shot); an E-5 bot never at a head (1.35),
+/// nor a B2 (1.0).
 #[test]
 fn bots_aim_at_heads_worth_it() {
     let nav = cw_nav();
     assert!(aims_at_head(&nav, CLONE, CLONE));
-    assert!(aims_at_head(&nav, CLONE, B1));
+    assert!(!aims_at_head(&nav, CLONE, B1));
     assert!(!aims_at_head(&nav, CLONE, B2));
     for target in [CLONE, B1, B2] {
         assert!(!aims_at_head(&nav, B1, target), "an E-5 at a {target}");

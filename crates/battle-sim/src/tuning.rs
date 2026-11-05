@@ -561,6 +561,13 @@ pub const B2_HEALTH_FALLBACK: f32 = 190.0;
 /// 2026-11-04).
 pub const DROID_SUPPRESSION: f32 = 0.5;
 
+/// The range within which bots aim at a B1's head: none. Measured with
+/// `battle-lab duel --era cw --pair clone-b1` (1,000 trials, normal), a
+/// clone aiming at the chest deals more damage per shot than one aiming at
+/// the head at 5 to 50 m: 18.0 against 12.5 at 15 m, 12.7 against 8.9 at
+/// 30 m, 8.7 against 6.0 at 50 m (elite at 10 m: 44.2 against 25.0).
+pub const B1_HEAD_AIM_RANGE: f32 = 0.0;
+
 /// A droid's flinch: none. It neither jumps its aim nor plays a hit
 /// reaction when hit, and the app draws no flinch (`clone-wars.md` 7.2).
 pub const DROID_FLINCH: f32 = 0.0;
@@ -662,6 +669,10 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         suppression: Some(DROID_SUPPRESSION),
         flinch: Some(DROID_FLINCH),
         call_sign: Some(CallSign { prefix: "B1-".into(), digits: 3 }),
+        // Clone bots aim at a B1's chest at every range: a head tap is
+        // worth 2.5 torso hits, but the head is so small that the chest
+        // deals more per shot (`clone-wars.md` 12.2, balance step 1).
+        head_aim_range: Some(B1_HEAD_AIM_RANGE),
         ..Default::default()
     };
     let b2 = ClassTuning {
@@ -853,6 +864,11 @@ pub struct ClassTuning {
     /// How much a hit makes this class flinch (1 when unset; droids 0: no
     /// aim flinch, no hit reaction clip, no flinch drawn).
     pub flinch: Option<f32>,
+    /// Bots aim at this class's head only within this range, metres, on
+    /// top of the shooter's rifle `head_range` (unset: no limit of its own).
+    /// A target-side rule: the B1's small head is worth a DC-15A tap up
+    /// close, its chest beyond (`clone-wars.md` 7.1).
+    pub head_aim_range: Option<f32>,
     /// The kill feed's call sign: `CT-` and 4 digits drawn from the seed
     /// (unset: the side and the soldier's number, `IMP-01`).
     pub call_sign: Option<CallSign>,
@@ -886,6 +902,12 @@ impl ClassTuning {
     /// The share of suppression that reaches this class.
     pub fn suppression_scale(&self) -> f32 {
         self.suppression.filter(|s| s.is_finite()).map_or(1.0, |s| s.clamp(0.0, 1.0))
+    }
+
+    /// The range within which bots aim at this class's head, metres
+    /// (infinite when unset).
+    pub fn head_aim_range(&self) -> f32 {
+        self.head_aim_range.filter(|r| !r.is_nan()).map_or(f32::INFINITY, |r| r.max(0.0))
     }
 }
 

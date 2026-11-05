@@ -118,6 +118,18 @@ pub fn head_worth(view: &MatchView<'_>, shooter: &ClassSpec, target: SoldierId) 
         .map_or(0.0, |c| c.head_worth(&shooter.damage))
 }
 
+/// The range within which bots aim at soldier `target`'s head, metres: its
+/// class's `head_aim_range` (the B1's: its small head is worth a tap only
+/// up close), infinite for a class without one or a soldier not in the
+/// roster. The shooter's rifle `head_range` applies as well.
+pub fn head_aim_range(view: &MatchView<'_>, target: SoldierId) -> f32 {
+    view.roster()
+        .nth(target.index())
+        .filter(|r| r.id == target)
+        .and_then(|r| view.classes().get(r.class))
+        .map_or(f32::INFINITY, |c| c.head_aim_range)
+}
+
 /// True when the bot's team is losing tickets to posts (public) and its
 /// squad is attacking a post: it presses (shorter cover, holds farther out).
 fn pressing(ctx: &Ctx<'_, '_>, team: TeamId) -> bool {
@@ -2580,10 +2592,12 @@ impl Bot {
                     // draws, so the random streams do not move): centre mass
                     // on a B2, and always with an E-5.
                     let worth = head_worth(ctx.view, class, t) >= HEAD_WORTH_MIN;
+                    // The target's own limit too (the B1's chest beyond it).
+                    let head_range = rifle.head_range.min(head_aim_range(ctx.view, t));
                     self.trigger = Trigger {
                         for_target: Some(t),
                         ads,
-                        head: d < rifle.head_range && (level_head || rifle_head) && worth,
+                        head: d < head_range && (level_head || rifle_head) && worth,
                         stop: self.rng.chance(p.counter_strafe),
                         ..Default::default()
                     };

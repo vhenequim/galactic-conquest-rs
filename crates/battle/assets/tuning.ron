@@ -309,8 +309,9 @@
         // takes per zone, `fire_point` where a gun with no model fires from,
         // `ticket_cost` what a death costs (in half tickets: a B1 0.5),
         // `suppression` how much of it reaches the class, `flinch` how much
-        // a hit jolts it (droids 0: no flinch, no hit reaction) and
-        // `call_sign` its kill-feed name (a prefix and random digits).
+        // a hit jolts it (droids 0: no flinch, no hit reaction),
+        // `call_sign` its kill-feed name (a prefix and random digits) and
+        // `head_aim_range` how near bots must be to aim at its head.
         "rep_inf_ep3_rifleman": (  // the clone, DC-15A: the marksman's rifle, taps heads
             name: "DC-15A blaster rifle",
             health: 160.0,
@@ -394,6 +395,7 @@
             suppression: 0.5,      // droids resist suppression at half strength
             flinch: 0.0,           // droids do not flinch
             call_sign: (prefix: "B1-", digits: 3),
+            head_aim_range: 0.0,   // bots aim at its chest at every range: its small head deals less per shot
         ),
         "cis_inf_rifleman": (      // the B2, wrist blaster: walking cover
             name: "B2 wrist blaster",

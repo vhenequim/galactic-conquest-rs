@@ -46,6 +46,9 @@ pub struct ClassSpec {
     /// How much a hit jolts this class (droids 0: no aim flinch, no hit
     /// reaction).
     pub flinch: f32,
+    /// Bots aim at this class's head only within this range, metres
+    /// (infinite: only the shooter's rifle `head_range` limits it).
+    pub head_aim_range: f32,
     /// May sprint and crouch (the B2 neither).
     pub can_sprint: bool,
     pub can_crouch: bool,
@@ -73,6 +76,7 @@ impl ClassSpec {
             ticket_halves: 2,
             suppression: 1.0,
             flinch: 1.0,
+            head_aim_range: f32::INFINITY,
             can_sprint: true,
             can_crouch: true,
             call_sign: None,
@@ -91,6 +95,7 @@ impl ClassSpec {
             c.ticket_halves = block.ticket_halves();
             c.suppression = block.suppression_scale();
             c.flinch = block.flinch_scale();
+            c.head_aim_range = block.head_aim_range();
             c.can_sprint = block.movement.can_sprint();
             c.can_crouch = block.movement.can_crouch();
             c.call_sign = block.call_sign.clone().filter(|s| s.digits > 0);
@@ -479,6 +484,12 @@ mod clone_wars_tests {
         assert_eq!(b2.spec.head_worth(&clone.spec.damage), 1.25);
         assert_eq!(clone.spec.head_worth(&b1.spec.damage), 1.35);
         assert_eq!(clone.spec.head_worth(&b2.spec.damage), 1.0);
+        // Bots aim at a B1's chest at every range; every other class keeps
+        // no limit of its own (the GCW's too).
+        assert_eq!(b1.spec.head_aim_range, 0.0);
+        for s in [&clone.spec, &b2.spec, &gcw] {
+            assert_eq!(s.head_aim_range, f32::INFINITY, "{}", s.class);
+        }
     }
 
     #[test]
