@@ -47,6 +47,9 @@ pub struct RosterEntry<'a> {
     pub control: Control,
     pub name: &'a str,
     pub alive: bool,
+    /// The soldier's class, an index into [`MatchView::classes`]: public,
+    /// like its model (anyone who sees a B2 knows it is one).
+    pub class: usize,
 }
 
 impl<'a> MatchView<'a> {
@@ -79,11 +82,16 @@ impl<'a> MatchView<'a> {
         self.setup
     }
 
-    /// The classes, by `Soldier::class` (public: every soldier of a team
-    /// plays its team's class). Bolt speed for leading, weapon numbers for
-    /// burst control, run speed for motion error.
+    /// The classes, by `Soldier::class` (public: a soldier's class is its
+    /// model). Bolt speed for leading, weapon numbers for burst control,
+    /// run speed for motion error, damage taken for where to aim.
     pub fn classes(&self) -> &'a [ClassSpec] {
         self.classes
+    }
+
+    /// The class soldier `id` plays (public, as its model is), if it exists.
+    pub fn class_of(&self, id: SoldierId) -> Option<&'a ClassSpec> {
+        self.soldiers.get(id.index()).and_then(|s| self.classes.get(s.class))
     }
 
     /// Post owners and charge, tickets, bleeding, the defeat timer: all on
@@ -92,7 +100,8 @@ impl<'a> MatchView<'a> {
         self.conquest
     }
 
-    /// Every soldier's id, team, control, name and whether they are alive.
+    /// Every soldier's id, team, control, name, whether they are alive and
+    /// their class.
     pub fn roster(&self) -> impl Iterator<Item = RosterEntry<'a>> + 'a {
         self.soldiers.iter().map(|s| RosterEntry {
             id: s.id,
@@ -100,6 +109,7 @@ impl<'a> MatchView<'a> {
             control: s.control,
             name: &s.name,
             alive: s.is_alive(),
+            class: s.class,
         })
     }
 

@@ -471,3 +471,195 @@ fn a_squad_shot_at_reacts_and_fires_back() {
     assert!(fired * 10 >= n * 7, "squads firing back within 3 s: {fired} of {n}");
     assert!(lockstep * 10 <= n * 2, "squads responding on one tick: {lockstep} of {n}");
 }
+
+// The Clone Wars (`docs/design/clone-wars.md` 4.1 and 7): squads of 5 with
+// one B2, aim by target class, no flinch and half suppression for droids.
+
+const CLONE: &str = "rep_inf_ep3_rifleman";
+const B1: &str = "cis_inf_marine";
+const B2: &str = "cis_inf_rifleman";
+
+/// A Clone Wars match on the CW arena (mannequin hitboxes) set up from
+/// `era` with `o`, and its brains on the built-in normal profiles.
+fn cw_match(era: &battle_sim::Era, o: &MatchOverrides, human: bool, nav: &Arc<NavMesh>) -> (Match, Brains) {
+    let scene = Arc::new(battle_scene::test_arena_cw());
+    let world = Arc::new(SceneWorld::build(&scene));
+    let setup = MatchSetup::from_era(&scene, era, o, human).unwrap();
+    let settings = AiSettings { difficulty: [Difficulty::Normal; 2], seed: setup.seed, profile_path: None };
+    let config = MatchConfig { hitboxes: battle_sim::setup::HitboxMode::Mannequin, ..Default::default() };
+    let m = Match::new(scene, world, Default::default(), setup, config, Vec::new());
+    let brains = Brains::new(&m.view(), nav.clone(), settings);
+    (m, brains)
+}
+
+fn cw_nav() -> Arc<NavMesh> {
+    let scene = battle_scene::test_arena_cw();
+    let world = SceneWorld::build(&scene);
+    Arc::new(NavMesh::build(&scene, &world, &battle_nav::NavConfig::default()))
+}
+
+fn class_name(m: &Match, id: SoldierId) -> &str {
+    &m.classes()[m.soldier(id).unwrap().class].class
+}
+
+/// Every CIS squad of 4 or more has exactly one B2 (and smaller ones at
+/// most one), for each swept headcount, all bots or with a human on
+/// either side; clones form fireteams of 4.
+#[test]
+fn every_cis_squad_holds_one_b2() {
+    let nav = cw_nav();
+    for cis in [24u16, 28, 30, 34] {
+        for human in [None, Some("rep"), Some("cis")] {
+            let mut era = battle_sim::Era::clone_wars();
+            if let Some(side) = human {
+                era.player_side = side.into();
+            }
+            let o = MatchOverrides { units: format!("cis={cis}").parse().unwrap(), ..Default::default() };
+            let (m, brains) = cw_match(&era, &o, human.is_some(), &nav);
+            let at = format!("{cis} droids, human {human:?}");
+            let squads = brains.squad_orders(TeamId::TWO);
+            let bots = m.soldiers().iter().filter(|s| s.team == TeamId::TWO && s.is_bot()).count();
+            assert_eq!(squads.iter().map(|s| s.0.len()).sum::<usize>(), bots, "{at}");
+            for (members, _) in &squads {
+                let b2s = members.iter().filter(|&&id| class_name(&m, id) == B2).count();
+                assert!(members.len() <= 5, "{at}: {members:?}");
+                if members.len() >= 4 {
+                    let classes: Vec<&str> = members.iter().map(|&id| class_name(&m, id)).collect();
+                    assert_eq!(b2s, 1, "{at}: {classes:?}");
+                } else {
+                    assert!(b2s <= 1, "{at}");
+                }
+            }
+            for (members, _) in brains.squad_orders(TeamId::ONE) {
+                assert!(members.len() <= 4 && members.iter().all(|&id| class_name(&m, id) == CLONE), "{at}");
+            }
+        }
+    }
+}
+
+/// A bot of class `shooter` facing a still soldier of class `target` 8 m
+/// away (both teams set up so, every level and rifle head chance on):
+/// whether its trigger aimed at the head when it first aimed at the target.
+fn aims_at_head(nav: &Arc<NavMesh>, shooter: &str, target: &str) -> bool {
+    let mut era = battle_sim::Era::clone_wars();
+    era.player_side = "cis".into();
+    let o = MatchOverrides {
+        units: "rep=1,cis=1".parse().unwrap(),
+        class: format!("rep={shooter},cis={target}").parse().unwrap(),
+        ..Default::default()
+    };
+    let (mut m, mut brains) = cw_match(&era, &o, true, nav);
+    let mut profiles = brains.profiles().clone();
+    for p in profiles.0.iter_mut() {
+        (p.head_chance, p.ads_chance, p.ads_min_range) = (1.0, 1.0, 0.0);
+    }
+    brains.set_profiles(profiles);
+    let (bot, human) = (SoldierId(0), SoldierId(1));
+    assert_eq!((class_name(&m, bot), class_name(&m, human)), (shooter, target));
+    for _ in 0..(5 * 120) {
+        m.debug_place(human, Vec3::new(0.0, 0.0, -2.0), 0.0, 0.0);
+        if m.time() < 0.1 {
+            m.debug_place(bot, Vec3::new(0.0, 0.0, 6.0), 0.0, 0.0);
+        }
+        if let Some(s) = m.debug_soldier_mut(human) {
+            s.health = 1.0e6;
+        }
+        m.step(&mut brains);
+        if let Some(head) = brains.debug(bot).and_then(|d| d.aim_head.filter(|_| d.target == Some(human))) {
+            return head;
+        }
+    }
+    panic!("{shooter} never aimed at {target}");
+}
+
+/// Aim by target class (`clone-wars.md` 7.1): a DC-15A bot aims at the head
+/// of a clone or a B1 (a head hit is worth 2.5 torso hits) but at the
+/// chest of a B2 (1.25); an E-5 bot never at a head (1.35).
+#[test]
+fn bots_aim_at_heads_worth_it() {
+    let nav = cw_nav();
+    assert!(aims_at_head(&nav, CLONE, CLONE));
+    assert!(aims_at_head(&nav, CLONE, B1));
+    assert!(!aims_at_head(&nav, CLONE, B2));
+    for target in [CLONE, B1, B2] {
+        assert!(!aims_at_head(&nav, B1, target), "an E-5 at a {target}");
+    }
+}
+
+/// A human of the other team, 8 m behind a bot that faces away, fires one
+/// shot at `aim` (relative to the bot's head); the bot's aim error and
+/// suppression on the tick before it learns of the shot and on that tick.
+fn shot_behind(nav: &Arc<NavMesh>, droid: bool, aim: Vec3) -> ((f32, f32), (f32, f32)) {
+    let mut era = battle_sim::Era::clone_wars();
+    if !droid {
+        era.player_side = "cis".into();
+    }
+    let o = MatchOverrides {
+        units: "rep=1,cis=1".parse().unwrap(),
+        class: "cis=cis_inf_marine".parse().unwrap(),
+        ..Default::default()
+    };
+    let (mut m, mut brains) = cw_match(&era, &o, true, nav);
+    let (bot, human) = if droid { (SoldierId(1), SoldierId(0)) } else { (SoldierId(0), SoldierId(1)) };
+    assert_eq!(class_name(&m, bot), if droid { B1 } else { CLONE });
+    let feet = Vec3::new(0.0, 0.0, -2.0);
+    let place = |m: &mut Match| {
+        m.debug_place(bot, feet, 0.0, 0.0);
+        if let Some(s) = m.debug_soldier_mut(bot) {
+            s.health = 1.0e4;
+        }
+    };
+    place(&mut m);
+    m.debug_place(human, Vec3::new(0.0, 0.0, 6.0), 0.0, 0.0);
+    for _ in 0..30 {
+        place(&mut m);
+        m.step(&mut brains);
+    }
+    let me = m.soldier(human).unwrap().clone();
+    let (yaw, pitch) = battle_sim::soldier::yaw_pitch_of(m.soldier(bot).unwrap().head() + aim - me.eye());
+    m.debug_place(human, me.mover.feet, yaw, pitch);
+    let state = |brains: &Brains| brains.debug(bot).map(|d| (d.aim_error, d.suppression)).unwrap();
+    m.set_input(human, SoldierInput { fire: true, ..Default::default() });
+    for _ in 0..30 {
+        place(&mut m);
+        let before = state(&brains);
+        let felt = m.step(&mut brains).iter().any(|e| match *e {
+            MatchEvent::Damaged { target, .. } | MatchEvent::NearMiss { soldier: target, .. } => target == bot,
+            _ => false,
+        });
+        m.set_input(human, SoldierInput::default());
+        if felt {
+            // The bot reads the event on its next tick.
+            place(&mut m);
+            m.step(&mut brains);
+            return (before, state(&brains));
+        }
+    }
+    panic!("the shot missed the bot (droid {droid})");
+}
+
+/// No flinch for droids (`clone-wars.md` 7.2): a hit clone's aim error
+/// jumps by its profile's flinch; a hit droid's holds.
+#[test]
+fn a_hit_droid_does_not_flinch() {
+    let nav = cw_nav();
+    let flinch = crate::profile::BotProfile::for_difficulty(Difficulty::Normal).flinch;
+    let chest = Vec3::new(0.0, -0.5, 0.0);
+    let (before, after) = shot_behind(&nav, false, chest);
+    assert!((after.0 - before.0).abs() > 0.5 * flinch, "the clone flinches: {before:?} to {after:?}");
+    let (before, after) = shot_behind(&nav, true, chest);
+    assert!((after.0 - before.0).abs() < 0.05 * flinch, "the droid holds: {before:?} to {after:?}");
+}
+
+/// Droids resist suppression at half strength (`clone-wars.md` question
+/// 6): a near miss adds half what it adds to a clone.
+#[test]
+fn a_near_miss_suppresses_a_droid_half_as_much() {
+    let nav = cw_nav();
+    let beside = Vec3::new(1.0, 0.0, 0.0);
+    let (before, clone) = shot_behind(&nav, false, beside);
+    assert!(before.1 == 0.0 && clone.1 > 0.0, "{before:?} {clone:?}");
+    let (before, droid) = shot_behind(&nav, true, beside);
+    assert!(before.1 == 0.0 && droid.1 > 0.0, "{before:?} {droid:?}");
+    assert!((droid.1 / clone.1 - 0.5).abs() < 0.01, "droid {} against clone {}", droid.1, clone.1);
+}

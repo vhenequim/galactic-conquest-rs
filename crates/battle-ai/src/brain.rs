@@ -92,6 +92,10 @@ const ARRIVED: f32 = 1.5;
 const REACT_DETOUR: f32 = 2.0;
 /// Without cover, a visible shooter this close is fought strafing, metres.
 const JIGGLE_RANGE: f32 = 15.0;
+/// Bots aim at a target's head only when a head hit on it does at least
+/// this many times a torso hit (`clone-wars.md` 7.1): a DC-15A on a clone
+/// or a B1 (2.5), never on a B2 (1.25) or with an E-5 (1.35).
+pub const HEAD_WORTH_MIN: f32 = 1.5;
 /// A lost target is kept this long while reacting or in cover (the first
 /// peek starts on it), seconds.
 const TRACK_LOST_COVER: f32 = 4.0;
@@ -101,6 +105,19 @@ const ALLY_ACT_RANGE: f32 = 30.0;
 /// What a friend's alert (eyes on or cover) scores for its 4 s: above the
 /// objective even when leapfrogging toward it.
 const ALLY_ALERT_SCORE: f32 = 0.8;
+
+/// How much more a head hit from a bot of class `shooter` does on soldier
+/// `target` than a torso hit ([`ClassSpec::head_worth`]). The target's
+/// class comes from the roster (public, like its model); 0 for a soldier
+/// not in it.
+pub fn head_worth(view: &MatchView<'_>, shooter: &ClassSpec, target: SoldierId) -> f32 {
+    view.roster()
+        .nth(target.index())
+        .filter(|r| r.id == target)
+        .and_then(|r| view.classes().get(r.class))
+        .map_or(0.0, |c| c.head_worth(&shooter.damage))
+}
+
 /// True when the bot's team is losing tickets to posts (public) and its
 /// squad is attacking a post: it presses (shorter cover, holds farther out).
 fn pressing(ctx: &Ctx<'_, '_>, team: TeamId) -> bool {
@@ -679,6 +696,12 @@ impl Bot {
         self.unblock_until = 0.0;
     }
 
+    /// Whether the trigger aims at its target's head (not its chest);
+    /// `None` while it aims at nobody.
+    pub fn aims_at_head(&self) -> Option<bool> {
+        self.trigger.for_target.map(|_| self.trigger.head)
+    }
+
     /// One tick: perceive, decide, act, aim and shoot.
     pub fn think(&mut self, ctx: &Ctx<'_, '_>, sight: Option<&[SightResult]>, input: &mut SoldierInput) {
         let view = ctx.view;
@@ -700,13 +723,18 @@ impl Bot {
             // Stagger first decisions.
             self.next_think = now + p.think_period * (self.id.0 % 8) as f32 / 8.0;
         }
+        let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
+        // The share of suppression that reaches this bot (droids half).
+        self.perception.suppression_scale = class.suppression;
         self.perception.update_with(self.id, view, p, sight);
         let gun = ctx.gun.unwrap_or(&me.gun);
-        let class = &view.classes()[me.class.min(view.classes().len().saturating_sub(1))];
 
         self.observe_shots(me, gun, class, now, p);
         for _ in 0..self.perception.hits {
-            self.aim.flinch(p, &mut self.aim_rng);
+            // Droids (flinch 0) do not flinch: their aim holds when hit.
+            if class.flinch > 0.0 {
+                self.aim.flinch(p, &mut self.aim_rng);
+            }
             self.rethink = true;
         }
         // A near miss is a reason to think again, as a hit is.
@@ -787,7 +815,8 @@ impl Bot {
         // a steady stream of about three a second does within 2 to 3 s.
         let landed = (self.perception.near_misses.len() as f32 * 0.25
             + self.perception.impacts_near as f32 * IMPACT_SUPPRESSION)
-            * p.suppress_gain;
+            * p.suppress_gain
+            * self.perception.suppression_scale;
         self.cover_suppression = (self.cover_suppression - PIN_DECAY * dt).max(0.0) + landed;
         if self.cover_suppression >= p.pinned_at && now >= self.pinned_until {
             // Each spell in the same fight is shorter, so bots never freeze.
@@ -2538,10 +2567,14 @@ impl Bot {
                     let ads = d > p.ads_min_range && self.rng.chance(p.ads_chance);
                     let level_head = slow && self.rng.chance(p.head_chance);
                     let rifle_head = ads && self.rng.chance(rifle.head_chance_bonus[self.difficulty as usize]);
+                    // Only at a head worth more than the torso (after the
+                    // draws, so the random streams do not move): centre mass
+                    // on a B2, and always with an E-5.
+                    let worth = head_worth(ctx.view, class, t) >= HEAD_WORTH_MIN;
                     self.trigger = Trigger {
                         for_target: Some(t),
                         ads,
-                        head: d < rifle.head_range && (level_head || rifle_head),
+                        head: d < rifle.head_range && (level_head || rifle_head) && worth,
                         stop: self.rng.chance(p.counter_strafe),
                         ..Default::default()
                     };

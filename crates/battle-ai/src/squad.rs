@@ -29,7 +29,7 @@ use glam::Vec3;
 use crate::perception::{Contact, Source};
 use crate::util::{angle_between, flat, jitter_disc};
 
-/// Members per squad.
+/// Members per squad by default (a team's `squad_size` sets it: the CIS 5).
 pub const SQUAD_SIZE: usize = 4;
 /// Seconds between squad updates.
 pub const SQUAD_PERIOD: f32 = 0.5;
@@ -637,5 +637,84 @@ mod tests {
         // 20 m away and shooting at the squad: cover.
         let near = run(Vec3::new(-5.0, 1.2, -8.0), true);
         assert!(near.iter().any(|o| matches!(o, MemberOrder::TakeCover(_))), "{near:?}");
+    }
+
+    /// A CIS squad of 5 (`clone-wars.md` 4.1): out of contact the four
+    /// behind the leader each get a follow slot of their own; under fire one
+    /// suppresses and the other four take cover; the drill orders all five.
+    #[test]
+    fn a_squad_of_five_orders_every_member() {
+        let scene = battle_scene::test_arena();
+        let world = SceneWorld::build(&scene);
+        let nav = NavMesh::build(&scene, &world, &Default::default());
+        let ids: Vec<SoldierId> = (0..5).map(SoldierId).collect();
+        let members: Vec<MemberState> = ids
+            .iter()
+            .enumerate()
+            .map(|(k, &id)| MemberState {
+                id,
+                alive: true,
+                feet: Vec3::new(-20.0 + k as f32, 0.0, -20.0),
+                velocity: Vec3::ZERO,
+                under_fire: false,
+            })
+            .collect();
+        let clear = |a: Vec3, b: Vec3| world.clear_line(a, b);
+        let inputs = |members: &'_ [MemberState], seen: &'_ [&'_ [Contact]]| -> Vec<MemberOrder> {
+            let mut squad = Squad::new(TeamId::TWO, ids.clone(), SimRng::new(3), 0.0);
+            let inp = SquadInputs {
+                now: 0.5,
+                members,
+                contacts: seen,
+                nav: &nav,
+                clear: &clear,
+                objective: None,
+                flank_chance: 0.0,
+            };
+            let mut orders = vec![MemberOrder::None; 5];
+            squad.update(&inp, &mut orders);
+            assert_eq!(squad.leader, Some(SoldierId(0)));
+            orders
+        };
+        // Following: the leader has no order, the four others distinct slots.
+        let none: Vec<&[Contact]> = vec![&[]; 5];
+        let orders = inputs(&members, &none);
+        assert_eq!(orders[0], MemberOrder::None);
+        let slots: Vec<Vec3> = orders[1..]
+            .iter()
+            .map(|o| match o {
+                MemberOrder::Follow(p) => *p,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        for (i, a) in slots.iter().enumerate() {
+            for b in &slots[i + 1..] {
+                assert!(a.distance(*b) > 2.0, "slots {slots:?}");
+            }
+        }
+        // Shot at from 20 m: one suppresses, four take cover.
+        let mut shot = members.clone();
+        shot[4].under_fire = true;
+        let c = [contact_at(9, Vec3::new(-5.0, 1.2, -8.0), 0.5)];
+        let seen: Vec<&[Contact]> = vec![&c, &[], &[], &[], &[]];
+        let orders = inputs(&shot, &seen);
+        let suppress = orders.iter().filter(|o| matches!(o, MemberOrder::Suppress(_))).count();
+        let cover = orders.iter().filter(|o| matches!(o, MemberOrder::TakeCover(_))).count();
+        assert_eq!((suppress, cover), (1, 4), "{orders:?}");
+        // The contact drill from a callout: every member ordered.
+        let mut squad = Squad::new(TeamId::TWO, ids.clone(), SimRng::new(3), 0.0);
+        squad.alarm(Vec3::new(-5.0, 1.2, -8.0), 0.5);
+        let inp = SquadInputs {
+            now: 0.5,
+            members: &members,
+            contacts: &none,
+            nav: &nav,
+            clear: &clear,
+            objective: None,
+            flank_chance: 0.0,
+        };
+        let mut orders = vec![MemberOrder::None; 5];
+        squad.update(&inp, &mut orders);
+        assert!(orders.iter().all(|o| matches!(o, MemberOrder::Suppress(_) | MemberOrder::TakeCover(_))), "{orders:?}");
     }
 }

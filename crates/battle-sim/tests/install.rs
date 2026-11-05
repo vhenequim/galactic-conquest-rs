@@ -156,3 +156,84 @@ fn rig_hitboxes_follow_the_animated_skeleton() {
     assert_eq!(shoot(Zone::Head), [(Zone::Head, 120.0)]);
     assert_eq!(shoot(Zone::Torso), [(Zone::Torso, 60.0)]);
 }
+
+/// The `tat2c_con` twin: a Clone Wars match from the era on the real Mos
+/// Eisley (`clone-wars.md` 9 and 11.2): 24 clones against 24 B1s and 6
+/// B2s, 60 s of scripted rushers (mannequin hitboxes). B1s and B2s spawn,
+/// a B1's death costs the CIS half a ticket, and nothing panics.
+#[test]
+fn a_clone_wars_match_plays_on_tat2c_con() {
+    use std::sync::Arc;
+
+    use battle_sim::events::MatchEvent;
+    use battle_sim::scripted::Rush;
+    use battle_sim::setup::HitboxMode;
+    use battle_sim::tuning::SimTuning;
+    use battle_sim::{Era, Match, MatchConfig, MatchOverrides, MatchSetup, TeamId};
+
+    let Some(root) = swbf_assets::install::find() else {
+        eprintln!("skipped: no Battlefront II install");
+        return;
+    };
+    let lvl = swbf_assets::install::lvl_dir(&root);
+    let options = LoadOptions { render: false, textures: false };
+    let era = Era::clone_wars();
+    let extra: Vec<&str> = era.extra_classes();
+    let scene = battle_scene::load_battle_with_classes(&lvl, "tat2c_con", &options, &extra).expect("tat2c_con loads");
+    assert!(era.fits(&scene));
+    let scene = Arc::new(scene);
+    let world = Arc::new(SceneWorld::build(&scene));
+    let setup = MatchSetup::from_era(&scene, &era, &MatchOverrides::default(), false).unwrap();
+    assert_eq!((setup.teams[0].units, setup.teams[1].units), (24, 30));
+    assert_eq!((setup.teams[0].tickets, setup.teams[1].tickets), (150, 150));
+    let config = MatchConfig { hitboxes: HitboxMode::Mannequin, ..Default::default() };
+    let mut m = Match::new(scene.clone(), world, SimTuning::default(), setup, config, Vec::new());
+    let names: Vec<String> = m.classes().iter().map(|c| c.class.clone()).collect();
+    assert_eq!(names, ["rep_inf_ep3_rifleman", "cis_inf_marine", "cis_inf_rifleman"]);
+    let mut agents = Rush::new(1);
+    let mut spawned = [0usize; 3];
+    let (mut b1_halves, mut deaths) = (0, [0usize; 3]);
+    for _ in 0..(60 * 120) {
+        let before = m.conquest().halves;
+        let bleeding = m.conquest().bleeding;
+        let ev = m.step(&mut agents).to_vec();
+        let mut cost = [0u32; 2];
+        let mut cis_b1_only = true;
+        let mut cis_deaths = 0;
+        for e in &ev {
+            match e {
+                MatchEvent::Spawned { soldier, .. } => spawned[m.soldier(*soldier).unwrap().class] += 1,
+                MatchEvent::Killed { victim, .. } => {
+                    let s = m.soldier(*victim).unwrap();
+                    deaths[s.class] += 1;
+                    cost[s.team.slot()] += m.classes()[s.class].ticket_halves;
+                    if s.team == TeamId::TWO {
+                        cis_deaths += 1;
+                        cis_b1_only &= s.class == 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let after = m.conquest().halves;
+        for slot in 0..2 {
+            if !bleeding[slot] && !m.conquest().bleeding[slot] && m.outcome().is_none() {
+                assert_eq!(before[slot] - after[slot], cost[slot], "team slot {slot}: {ev:?}");
+            }
+        }
+        if cis_deaths == 1 && cis_b1_only && before[1] - after[1] == 1 {
+            b1_halves += 1;
+        }
+        if m.outcome().is_some() {
+            break;
+        }
+    }
+    eprintln!(
+        "tat2c_con, 60 s of rushers: spawned {spawned:?} (clone, B1, B2), deaths {deaths:?}, \
+         B1 deaths at half a ticket {b1_halves}, tickets {:?} (halves {:?})",
+        m.conquest().tickets,
+        m.conquest().halves
+    );
+    assert!(spawned[1] >= 20 && spawned[2] >= 5, "B1s and B2s spawn: {spawned:?}");
+    assert!(b1_halves >= 1, "a B1 death cost half a ticket: deaths {deaths:?}");
+}

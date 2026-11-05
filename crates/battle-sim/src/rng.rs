@@ -11,6 +11,9 @@ pub mod tag {
     pub const MATCH: u64 = 1;
     pub const WEAPON: u64 = 2;
     pub const SPAWN: u64 = 3;
+    /// Call signs (`CT-5597`): drawn at the start of a match, never by
+    /// gameplay.
+    pub const NAME: u64 = 4;
     pub const AIM: u64 = 16;
     pub const PERCEPTION: u64 = 17;
     pub const DECISION: u64 = 18;

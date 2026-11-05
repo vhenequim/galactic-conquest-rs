@@ -268,6 +268,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     difficulty: difficulty.unwrap_or_default(),
                     seed: None,
                     time_limit: None,
+                    ..MatchOverrides::default()
                 },
                 minutes,
                 config: MatchConfig {

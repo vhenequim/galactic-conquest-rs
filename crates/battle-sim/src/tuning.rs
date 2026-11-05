@@ -561,6 +561,10 @@ pub const B2_HEALTH_FALLBACK: f32 = 190.0;
 /// 2026-11-04).
 pub const DROID_SUPPRESSION: f32 = 0.5;
 
+/// A droid's flinch: none. It neither jumps its aim nor plays a hit
+/// reaction when hit, and the app draws no flinch (`clone-wars.md` 7.2).
+pub const DROID_FLINCH: f32 = 0.0;
+
 /// The three Clone Wars classes (`docs/design/clone-wars.md` section 3,
 /// with the decisions of 2026-11-04): the clone rifleman with the DC-15A
 /// (`rep_inf_ep3_rifleman`), the B1 with the E-5 (`cis_inf_marine`) and
@@ -577,6 +581,7 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             sprint_speed: Some(9.1),
             can_sprint: Some(true),
             can_slide: Some(true),
+            can_crouch: Some(true),
             turn_limit_deg: None,
         },
         damage: DamagePatch {
@@ -604,6 +609,7 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             pause_scale: [0.8, 0.6, 0.5, 0.3],
         },
         ticket_cost: Some(1.0),
+        call_sign: Some(CallSign { prefix: "CT-".into(), digits: 4 }),
         ..Default::default()
     };
     let e5 = ClassTuning {
@@ -616,6 +622,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             sprint_speed: Some(8.2),
             can_sprint: Some(true),
             can_slide: Some(true),
+            // Until part B's screenshot check of the borrowed human crouch.
+            can_crouch: Some(true),
             turn_limit_deg: None,
         },
         damage: DamagePatch {
@@ -652,6 +660,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         },
         ticket_cost: Some(0.5),
         suppression: Some(DROID_SUPPRESSION),
+        flinch: Some(DROID_FLINCH),
+        call_sign: Some(CallSign { prefix: "B1-".into(), digits: 3 }),
         ..Default::default()
     };
     let b2 = ClassTuning {
@@ -664,6 +674,7 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
             sprint_speed: None,
             can_sprint: Some(false),
             can_slide: Some(false),
+            can_crouch: Some(false),
             turn_limit_deg: None,
         },
         damage: DamagePatch {
@@ -684,6 +695,8 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         fire_point: Some(FirePoint { joint: "bone_r_forearm".into(), offset: B2_FIRE_POINT, forward: B2_FIRE_FORWARD }),
         ticket_cost: Some(1.0),
         suppression: Some(DROID_SUPPRESSION),
+        flinch: Some(DROID_FLINCH),
+        call_sign: Some(CallSign { prefix: "B2-".into(), digits: 3 }),
         ..Default::default()
     };
     BTreeMap::from([
@@ -809,9 +822,11 @@ impl Default for BotRifleTuning {
 /// numbers, so they win over them.
 ///
 /// The Clone Wars added the rest (`docs/design/clone-wars.md` section 3).
-/// The match applies `name` and the movement speeds; `taken`,
-/// `fire_point`, the movement flags, `ticket_cost` and `suppression` are
-/// data for CW1b and later (CW1a does not change a match).
+/// The match applies all of it from CW1b: `name`, the movement (speeds,
+/// no sprint, no slide, no crouch), `taken` at the damage call,
+/// `ticket_cost` in half tickets, `flinch`, the call sign; the bots read
+/// `suppression` and `flinch`; `fire_point` is the app's (the sim fires
+/// from the eye).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClassTuning {
@@ -835,9 +850,34 @@ pub struct ClassTuning {
     /// The share of suppression that reaches this class (1 when unset;
     /// droids 0.5).
     pub suppression: Option<f32>,
+    /// How much a hit makes this class flinch (1 when unset; droids 0: no
+    /// aim flinch, no hit reaction clip, no flinch drawn).
+    pub flinch: Option<f32>,
+    /// The kill feed's call sign: `CT-` and 4 digits drawn from the seed
+    /// (unset: the side and the soldier's number, `IMP-01`).
+    pub call_sign: Option<CallSign>,
+}
+
+/// A class's call sign: a prefix and a number of random digits (CT-5597,
+/// B1-214).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSign {
+    pub prefix: String,
+    pub digits: u8,
 }
 
 impl ClassTuning {
+    /// How much a hit makes this class flinch (0 none, 1 a clone's).
+    pub fn flinch_scale(&self) -> f32 {
+        self.flinch.filter(|f| f.is_finite()).map_or(1.0, |f| f.max(0.0))
+    }
+
+    /// Half tickets a death of this class costs: `ticket_cost` x 2, rounded,
+    /// at least 1 (a clone 2, a B1 1).
+    pub fn ticket_halves(&self) -> u32 {
+        ((self.ticket_cost() * 2.0).round() as u32).max(1)
+    }
+
     /// Tickets a death of this class costs.
     pub fn ticket_cost(&self) -> f32 {
         self.ticket_cost.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(1.0)
@@ -864,6 +904,9 @@ pub struct MovementPatch {
     /// at its run speed and never lets a slide start.
     pub can_sprint: Option<bool>,
     pub can_slide: Option<bool>,
+    /// May the class crouch? Unset: yes. The B2 never ducks (`clone-wars.md`
+    /// 3.3); a class that cannot crouch cannot slide either.
+    pub can_crouch: Option<bool>,
     /// The player's turn limit, degrees per second (unset: none). Bot turn
     /// rates live in `battle-ai`'s profiles.
     pub turn_limit_deg: Option<f32>,
@@ -900,7 +943,11 @@ impl MovementPatch {
     }
 
     pub fn can_slide(&self) -> bool {
-        self.can_slide.unwrap_or(true) && self.can_sprint()
+        self.can_slide.unwrap_or(true) && self.can_sprint() && self.can_crouch()
+    }
+
+    pub fn can_crouch(&self) -> bool {
+        self.can_crouch.unwrap_or(true)
     }
 }
 

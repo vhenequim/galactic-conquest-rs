@@ -64,7 +64,7 @@ use crate::brain::{Bot, Ctx, Mode};
 use crate::commander::{COMMANDER_PERIOD, CommanderInputs, KnownEnemy, PostInfo, SquadInfo};
 use crate::perception::{Contact, SightCache, Viewer, sight_due};
 use crate::profile::Profiles;
-use crate::squad::{MemberOrder, MemberState, SQUAD_PERIOD, SQUAD_SIZE, Squad, SquadInputs, SquadOrder};
+use crate::squad::{MemberOrder, MemberState, SQUAD_PERIOD, Squad, SquadInputs, SquadOrder};
 use crate::util::post_centre;
 
 /// How the bots of a match are set up.
@@ -115,6 +115,9 @@ pub struct BotDebug {
     pub sigma: f32,
     /// Suppression from near misses.
     pub suppression: f32,
+    /// Whether the trigger aims at the current target's head (not its
+    /// chest); `None` while it aims at nobody.
+    pub aim_head: Option<bool>,
 }
 
 /// A cheap look at what a bot is doing, for the lab's per-tick metrics.
@@ -232,7 +235,10 @@ impl Brains {
             None => (Profiles::default(), None),
         };
         let roster: Vec<_> = view.roster().collect();
-        // Squads of four per team, bots in id order (the human is a free agent).
+        // Squads per team of the team's squad size (4; the CIS 5), bots in id
+        // order (the human is a free agent). A CIS team is laid out
+        // [B1, B1, B1, B1, B2] per squad, so each chunk of 5 holds one B2,
+        // also when the human takes soldier 0.
         let mut squads = Vec::new();
         let mut squad_of = vec![None; roster.len()];
         for team in [TeamId::ONE, TeamId::TWO] {
@@ -241,7 +247,8 @@ impl Brains {
                 .filter(|r| r.team == team && r.control == battle_sim::soldier::Control::Bot)
                 .map(|r| r.id)
                 .collect();
-            for chunk in members.chunks(SQUAD_SIZE) {
+            let size = usize::from(view.setup().team(team).squad_size.max(1));
+            for chunk in members.chunks(size) {
                 let k = squads.len();
                 for id in chunk {
                     squad_of[id.index()] = Some(k);
@@ -336,6 +343,7 @@ impl Brains {
             squad,
             sigma: bot.aim.sigma,
             suppression: bot.perception.suppression,
+            aim_head: bot.aims_at_head(),
         })
     }
 

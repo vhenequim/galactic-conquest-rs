@@ -83,7 +83,8 @@ pub struct Score {
 pub struct Soldier {
     pub id: SoldierId,
     pub team: TeamId,
-    /// Index into the match's classes (one per team in S2).
+    /// Index into the match's classes ([`crate::setup::MatchSetup::class_names`]:
+    /// team 1's, then team 2's; one per team in the GCW era).
     pub class: usize,
     /// `TK-421`, for name tags and the kill feed.
     pub name: String,
@@ -145,12 +146,21 @@ impl Soldier {
     }
 
     /// The centre of the head hitbox (or just below the eye without one).
+    /// A head of several capsules (the B1's skull and snout) gives the mean
+    /// of their centres; one capsule gives its own centre, computed as
+    /// before (no sum), so it is the same to the bit.
     pub fn head(&self) -> Vec3 {
-        self.zone_centre(Zone::Head).unwrap_or(self.eye() - Vec3::Y * 0.1)
-    }
-
-    fn zone_centre(&self, zone: Zone) -> Option<Vec3> {
-        self.hitboxes.iter().find(|h| h.zone == zone).map(|h| (h.a + h.b) * 0.5)
+        let mut heads = self.hitboxes.iter().filter(|h| h.zone == Zone::Head);
+        let Some(first) = heads.next() else { return self.eye() - Vec3::Y * 0.1 };
+        let centre = |h: &Hitbox| (h.a + h.b) * 0.5;
+        match heads.next() {
+            None => centre(first),
+            Some(second) => {
+                let (sum, n) =
+                    heads.fold((centre(first) + centre(second), 2.0f32), |(s, n), h| (s + centre(h), n + 1.0));
+                sum / n
+            }
+        }
     }
 }
 

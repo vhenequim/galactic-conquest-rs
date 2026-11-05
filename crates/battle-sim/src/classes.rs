@@ -11,8 +11,8 @@ use soldier::{HitboxRig, ThirdPersonRig};
 use crate::ballistics::damage;
 use crate::hitbox::Zone;
 use crate::tuning::{
-    BoltTuning, BotRifleTuning, ClassTuning, DamageTuning, MoveTuning, PlayerTuning, SimTuning, TakenPatch,
-    WeaponTuning,
+    BoltTuning, BotRifleTuning, CallSign, ClassTuning, DamageTuning, FirePoint, MoveTuning, PlayerTuning, SimTuning,
+    TakenPatch, WeaponTuning,
 };
 
 /// The animation rig and hitbox capsules of a class (from
@@ -36,6 +36,23 @@ pub struct ClassSpec {
     pub soldier: PlayerTuning,
     /// How bots fire this class's rifle.
     pub bots: BotRifleTuning,
+    /// Damage this class takes per zone, on top of the shooter's (the B2's
+    /// head x0.5).
+    pub taken: TakenPatch,
+    /// Half tickets a death costs (a clone 2, a B1 1).
+    pub ticket_halves: u32,
+    /// The share of suppression that reaches this class (droids 0.5).
+    pub suppression: f32,
+    /// How much a hit jolts this class (droids 0: no aim flinch, no hit
+    /// reaction).
+    pub flinch: f32,
+    /// May sprint and crouch (the B2 neither).
+    pub can_sprint: bool,
+    pub can_crouch: bool,
+    /// The kill-feed call sign (`CT-` and 4 digits); `None`: `IMP-01`.
+    pub call_sign: Option<CallSign>,
+    /// Where a gun with no model fires from (the B2's wrist).
+    pub fire_point: Option<FirePoint>,
     /// `None`: mannequin hitboxes.
     pub rig: Option<Arc<ClassRig>>,
 }
@@ -52,6 +69,14 @@ impl ClassSpec {
             damage: base.damage.clone(),
             soldier: base.soldier.clone(),
             bots: BotRifleTuning::default(),
+            taken: TakenPatch::default(),
+            ticket_halves: 2,
+            suppression: 1.0,
+            flinch: 1.0,
+            can_sprint: true,
+            can_crouch: true,
+            call_sign: None,
+            fire_point: None,
             rig,
             class: name,
         };
@@ -62,16 +87,33 @@ impl ClassSpec {
             apply_class(&mut c.weapon, &mut c.damage, &mut c.soldier, block);
             block.movement.apply(&mut c.movement);
             c.bots = block.bots.clone();
+            c.taken = block.taken.clone();
+            c.ticket_halves = block.ticket_halves();
+            c.suppression = block.suppression_scale();
+            c.flinch = block.flinch_scale();
+            c.can_sprint = block.movement.can_sprint();
+            c.can_crouch = block.movement.can_crouch();
+            c.call_sign = block.call_sign.clone().filter(|s| s.digits > 0);
+            c.fire_point = block.fire_point.clone();
         }
         c
+    }
+
+    /// How much more a head hit from `shooter` does on this class than a
+    /// torso hit: the shooter's head over torso multiplier times this
+    /// class's head over torso `taken` (a DC-15A on a clone or a B1 2.5, on
+    /// a B2 1.25; an E-5 1.35). Infinite when a torso hit does nothing.
+    pub fn head_worth(&self, shooter: &DamageTuning) -> f32 {
+        let head = shooter.head * self.taken.of(Zone::Head);
+        let torso = shooter.torso * self.taken.of(Zone::Torso);
+        if torso > 0.0 { head / torso } else { f32::INFINITY }
     }
 }
 
 /// Damage of one bolt from a shooter with `shooter` damage on a target
 /// that takes `taken` per zone (the B2's head x0.5), `distance` metres
-/// away. The match does not apply `taken` yet (CW1b wires it at the
-/// damage call); this is the rule it will use, and the hits-to-kill tests
-/// use it now.
+/// away: what the match deals. For a class with no `taken` the factor is
+/// exactly 1, so the damage is the shooter's alone, bit for bit.
 pub fn damage_taken(shooter: &DamageTuning, taken: &TakenPatch, zone: Zone, distance: f32) -> f32 {
     damage(shooter, zone, distance) * taken.of(zone)
 }
@@ -409,6 +451,34 @@ mod clone_wars_tests {
         let e11 = &classes["imp_inf_rifleman"];
         assert_eq!((e11.name.as_ref(), e11.ticket_cost(), e11.suppression_scale()), (None, 1.0, 1.0));
         assert_eq!(e11.taken, TakenPatch::default());
+        assert_eq!((e11.flinch, e11.call_sign.as_ref(), e11.movement.can_crouch), (None, None, None));
+        // What the match plays (CW1b): half tickets, the droids' half
+        // suppression and no flinch, the B2 that neither sprints nor
+        // crouches, the call signs and the B2's fire point.
+        let spec = |f: &Fighter| {
+            let s = &f.spec;
+            (s.ticket_halves, s.suppression, s.flinch, s.can_sprint, s.can_crouch)
+        };
+        assert_eq!(spec(&clone), (2, 1.0, 1.0, true, true));
+        assert_eq!(spec(&b1), (1, 0.5, 0.0, true, true));
+        assert_eq!(spec(&b2), (2, 0.5, 0.0, false, false));
+        let sign = |f: &Fighter| f.spec.call_sign.as_ref().map(|c| (c.prefix.clone(), c.digits));
+        assert_eq!(sign(&clone), Some(("CT-".into(), 4)));
+        assert_eq!(sign(&b1), Some(("B1-".into(), 3)));
+        assert_eq!(sign(&b2), Some(("B2-".into(), 3)));
+        assert_eq!(b2.spec.taken.of(Head), 0.5);
+        assert_eq!(b2.spec.fire_point.as_ref().map(|f| f.joint.as_str()), Some("bone_r_forearm"));
+        assert!(!w.movement.can_crouch() && !w.movement.can_slide() && e.movement.can_crouch());
+        let gcw = ClassSpec::new("imp_inf_rifleman", &SimTuning::default(), None, None);
+        assert_eq!((gcw.ticket_halves, gcw.suppression, gcw.flinch), (2, 1.0, 1.0));
+        assert!(gcw.can_sprint && gcw.can_crouch && gcw.call_sign.is_none() && gcw.fire_point.is_none());
+        assert_eq!(gcw.taken, TakenPatch::default());
+        // Where a head is worth aiming at: x1.5 a torso hit or more.
+        assert_eq!(clone.spec.head_worth(&clone.spec.damage), 2.5);
+        assert_eq!(b1.spec.head_worth(&clone.spec.damage), 2.5);
+        assert_eq!(b2.spec.head_worth(&clone.spec.damage), 1.25);
+        assert_eq!(clone.spec.head_worth(&b1.spec.damage), 1.35);
+        assert_eq!(clone.spec.head_worth(&b2.spec.damage), 1.0);
     }
 
     #[test]

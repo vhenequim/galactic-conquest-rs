@@ -266,12 +266,14 @@
                 pause_scale: (0.8, 0.6, 0.5, 0.3), // shorter pauses at higher levels (see docs/design/s2-bots.md, section 13)
             ),
         ),
-        // The Clone Wars classes (docs/design/clone-wars.md, section 3). Not
-        // played yet: CW1b puts them on the field. `name` is the kill-feed
-        // name, `movement` the class's speeds and whether it may sprint and
-        // slide, `taken` the damage it takes per zone, `fire_point` where a
-        // gun with no model fires from, `ticket_cost` what a death costs and
-        // `suppression` how much of it reaches the class.
+        // The Clone Wars classes (docs/design/clone-wars.md, section 3).
+        // `name` is the kill-feed name, `movement` the class's speeds and
+        // whether it may sprint, slide and crouch, `taken` the damage it
+        // takes per zone, `fire_point` where a gun with no model fires from,
+        // `ticket_cost` what a death costs (in half tickets: a B1 0.5),
+        // `suppression` how much of it reaches the class, `flinch` how much
+        // a hit jolts it (droids 0: no flinch, no hit reaction) and
+        // `call_sign` its kill-feed name (a prefix and random digits).
         "rep_inf_ep3_rifleman": (  // the clone, DC-15A: the marksman's rifle, taps heads
             name: "DC-15A blaster rifle",
             health: 160.0,
@@ -280,6 +282,7 @@
                 sprint_speed: 9.1,
                 can_sprint: true,
                 can_slide: true,
+                can_crouch: true,
             ),
             damage: (
                 base: 75.0,        // B1: 2 torso hits (0.20 s); B2: 4 (0.60 s)
@@ -308,6 +311,7 @@
                 pause_scale: (0.8, 0.6, 0.5, 0.3),
             ),
             ticket_cost: 1.0,
+            call_sign: (prefix: "CT-", digits: 4), // CT-5597
         ),
         "cis_inf_marine": (        // the B1, E-5: the spray gun on a fragile droid
             name: "E-5 blaster rifle",
@@ -317,6 +321,7 @@
                 sprint_speed: 8.2,
                 can_sprint: true,
                 can_slide: true,
+                can_crouch: true,  // borrowed human crouch clips; off if they look wrong
             ),
             damage: (
                 base: 85.0,        // 2 torso hits kill a clone (170) to about 37 m, 3 beyond
@@ -350,6 +355,8 @@
             ),
             ticket_cost: 0.5,      // decided 2026-11-04: a B1 costs half a ticket
             suppression: 0.5,      // droids resist suppression at half strength
+            flinch: 0.0,           // droids do not flinch
+            call_sign: (prefix: "B1-", digits: 3),
         ),
         "cis_inf_rifleman": (      // the B2, wrist blaster: walking cover
             name: "B2 wrist blaster",
@@ -360,6 +367,7 @@
                 back_speed: 3.15,
                 can_sprint: false,
                 can_slide: false,
+                can_crouch: false, // it never ducks
             ),
             damage: (
                 base: 90.0,        // the original: 2 torso hits kill a clone to about 47 m, 3 beyond
@@ -380,6 +388,8 @@
             fire_point: (joint: "bone_r_forearm", offset: (0.424, -0.015, -0.024), forward: (1.0, 0.0, 0.0)), // the wrist end and the barrel along the forearm, measured from the model
             ticket_cost: 1.0,
             suppression: 0.5,
+            flinch: 0.0,
+            call_sign: (prefix: "B2-", digits: 3),
         ),
     },
 )

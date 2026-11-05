@@ -182,8 +182,12 @@ pub struct Perception {
     pub contacts: Vec<Contact>,
     /// Awareness building up per enemy, 0..1.
     pub awareness: Vec<(SoldierId, f32)>,
-    /// Suppression from near misses (+0.25 each, decays 0.5/s).
+    /// Suppression from near misses (+0.25 each times
+    /// [`Perception::suppression_scale`], decays 0.5/s).
     pub suppression: f32,
+    /// The share of suppression that reaches this bot: its class's (droids
+    /// 0.5). Set by the brain before each update; 1 by default.
+    pub suppression_scale: f32,
     /// Match seconds of the last near miss or damage.
     pub under_fire_at: Option<f32>,
     /// Match seconds of the last damage.
@@ -446,6 +450,7 @@ impl Perception {
             contacts: Vec::new(),
             awareness: Vec::new(),
             suppression: 0.0,
+            suppression_scale: 1.0,
             under_fire_at: None,
             damaged_at: None,
             hits: 0,
@@ -804,7 +809,7 @@ impl Perception {
         for e in tv.events_of(me) {
             match *e {
                 MatchEvent::NearMiss { dir: bolt, .. } => {
-                    self.suppression = (self.suppression + 0.25 * p.suppress_gain).min(3.0);
+                    self.suppression = (self.suppression + 0.25 * p.suppress_gain * self.suppression_scale).min(3.0);
                     self.under_fire_at = Some(now);
                     self.personal_at = Some(now);
                     self.add_threat(p.threat_near_miss);
