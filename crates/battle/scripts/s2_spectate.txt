@@ -10,7 +10,7 @@
 # cover with times, which is how the moments below were picked: in the
 # GCW (scripts/gcw/s2_spectate.txt, with --era gcw). In the Clone Wars
 # (the default era) the same times show whatever that match plays then.
-# Soldiers are named by id (0 to 23 the clones, 24 to 53 the droids),
+# Soldiers are named by id (0 to 23 the clones, 24 to 48 the droids),
 # since call signs change with the seed. Times are match seconds; without
 # a human `tp` and `lookat` move the free camera (yaw 0 looks along -Z).
 # Screenshots go to out/s2/.

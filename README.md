@@ -386,7 +386,7 @@ like `CT-5597` or id), `select SOLDIER` and `aidebug on|off` (the F4 view),
 screen: `spawn` first. Without a human (`--spectate`), `tp`, `look` and
 `lookat` move the free camera. Map positions are scene space (metres, yaw
 0 looks along -Z). Call signs change with the seed, so the Clone Wars
-scripts name soldiers by id (0 to 23 the clones, 0 being you; 24 to 53
+scripts name soldiers by id (0 to 23 the clones, 0 being you; 24 to 48
 the droids, a B2 last in each squad of 5). The scripts below play the
 Clone Wars; `crates/battle/scripts/gcw/` keeps the GCW versions (run them
 with `--era gcw`; the arena ones with plain `--arena`). The tuning file's
@@ -510,8 +510,9 @@ how soon its friends respond and when the squad fires back
 the same shooter in your slot for whole matches. `duel --era cw --pair`
 duels one class against another (clone-b1, clone-b2, b1-clone, b2-clone)
 on the Clone Wars arena with the classes' real hitboxes and prints the
-hit rate, head share, damage per shot (each hit capped at the target's
-health), time to kill and reaction; `--target fight` makes the target a
+hit rate, head share, damage per shot (each hit capped at the health
+the target had left), time to kill and reaction (each trial starts with a
+fresh rifle); `--target fight` makes the target a
 bot that fights back from its mark and counts who wins (gate C9: `duel
 --era cw --pair clone-b1 --range 30 --target fight --trials 1000`). `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the

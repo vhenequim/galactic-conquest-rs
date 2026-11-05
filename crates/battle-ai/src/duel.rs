@@ -36,6 +36,7 @@ use battle_sim::ballistics::{Bolt, BoltStep};
 use battle_sim::classes::{ClassSpec, damage_taken};
 use battle_sim::events::MatchEvent;
 use battle_sim::hitbox::Zone;
+use battle_sim::rng::{SimRng, tag};
 use battle_sim::setup::{HitboxMode, MatchOverrides};
 use battle_sim::weapon::{Aim, WeaponInput, WeaponState};
 use battle_sim::{Agents, Difficulty, Era, Match, MatchConfig, MatchSetup, MatchView, PostId, SceneWorld, SoldierId};
@@ -124,8 +125,9 @@ pub struct DuelReport {
     /// With [`DuelTarget::Fight`]: trials the target won (it killed the
     /// bot first).
     pub losses: u32,
-    /// Damage the bot's hits dealt, each hit capped at the target's full
-    /// health (overkill on a one-tap head does not count).
+    /// Damage the bot's hits dealt, each hit capped at the health the
+    /// target had left (overkill does not count: a kill is worth the
+    /// target's health, however many hits it took).
     pub damage: f32,
     /// Shots were scored by the match's own bolts (else by the duel's).
     pub match_bolts: bool,
@@ -149,7 +151,7 @@ impl DuelReport {
     }
 
     /// Damage per shot fired: hit chance times damage per hit (each hit
-    /// capped at the target's health).
+    /// capped at the health the target had left).
     pub fn damage_per_shot(&self) -> f32 {
         if self.shots == 0 { 0.0 } else { self.damage / self.shots as f32 }
     }
@@ -384,21 +386,6 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                 s.health = s.max_health;
             }
         }
-        // Clone Wars duels start every trial with a full rifle: over many
-        // trials the bot would otherwise empty its reserve and stop firing.
-        // (The GCW duel keeps its old behaviour.)
-        if cfg.era.is_some() {
-            for (id, spec) in [(bot, &class), (target, &target_spec)] {
-                if (id == bot || fight)
-                    && let Some(s) = m.debug_soldier_mut(id)
-                {
-                    let full = WeaponState::new(&spec.weapon, 0);
-                    s.gun.clip = full.clip;
-                    s.gun.reserve = full.reserve;
-                    s.gun.reload = None;
-                }
-            }
-        }
         let mut ready = false;
         for _ in 0..(RESET_TIME / dt) as u32 {
             // A Clone Wars soldier killed by a bolt still in flight after
@@ -428,6 +415,24 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
         if !ready {
             report.note = Some(format!("trial {trial}: the soldiers did not reach their marks"));
             break;
+        }
+        // Clone Wars duels start every trial with a fresh rifle of its own
+        // random stream: a full clip and reserve (over many trials the bot
+        // would otherwise empty its reserve and stop firing), no bloom or
+        // sights carried over from the last trial, and spread draws that
+        // do not repeat (a soldier put back after a death gets the same
+        // weapon seed every time, so the loser of each trial replayed one
+        // spread sequence and the trials of a series were not
+        // independent). (The GCW duel keeps its old behaviour.)
+        if cfg.era.is_some() {
+            for (side, id, spec) in [(0u64, bot, &class), (1, target, &target_spec)] {
+                if (id == bot || fight)
+                    && let Some(s) = m.debug_soldier_mut(id)
+                {
+                    let seed = SimRng::stream(cfg.seed, tag::WEAPON, (u64::from(trial) << 1) | side).next_u64();
+                    s.gun = WeaponState::new(&spec.weapon, seed);
+                }
+            }
         }
 
         // The trial.
@@ -528,7 +533,7 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                         hits += 1;
                         heads += u32::from(zone == Zone::Head);
                         let dealt = damage_taken(&class.damage, &target_spec.taken, zone, distance);
-                        damage += dealt.min(target_health);
+                        damage += dealt.min(health.max(0.0));
                         health -= dealt;
                         false
                     }
@@ -554,7 +559,8 @@ pub fn run_duel(cfg: &DuelConfig) -> DuelReport {
                         MatchEvent::Damaged { shooter, zone, killed: k, amount, .. } if *shooter == bot => {
                             hits += 1;
                             heads += u32::from(*zone == Zone::Head);
-                            damage += amount.min(target_health);
+                            damage += amount.min(health.max(0.0));
+                            health -= amount;
                             if *k {
                                 killed = Some(now);
                             }

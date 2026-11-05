@@ -7,7 +7,7 @@
 # Positions are scene space (metres); yaw 0 looks along -Z. Screenshots go
 # to out/battle/. The kill feed lines are made up (`kill`) and the end is
 # forced (`end`) so the run does not depend on how the bots play. Soldiers
-# are named by id (0 is you, 1 to 23 the other clones, 24 to 53 the droids:
+# are named by id (0 is you, 1 to 23 the other clones, 24 to 48 the droids:
 # a B2 last in each squad of 5), since call signs change with the seed:
 # the feed shows them by call sign (CT-5597 [DC-15A] B1-214).
 
