@@ -7,16 +7,23 @@
 //!
 //! - its third-person model (`GeometryName`) as a [`SkinnedModel`] in bind
 //!   pose, bound to the `human_0` skeleton of `ingame.lvl` (31 joints,
-//!   named through the model's `skel`, matched by [`zero_crc`] hash);
+//!   named through the model's `skel`, matched by [`zero_crc`] hash), or
+//!   to the class's own `SkeletonName` skeleton (the droids' `bdroid` and
+//!   `sbdroid`, from the side file);
 //! - the third-person clips of `human_0` and `human_1` and the roles the
-//!   [`Animator`] plays ([`ThirdPersonClips`]);
+//!   [`Animator`] plays ([`ThirdPersonClips`]), with a droid's own bank
+//!   layered over them ([`SoldierAsset::roles`] says which role plays
+//!   which);
 //! - its primary weapon's model with hardpoints (`hp_fire` muzzle), which
 //!   hangs from the skeleton's `hp_weapons` joint;
 //! - the first-person arms (`FirstPerson`, from `fpm/<side>/<file>.lvl`)
 //!   bound to the `humanfp` skeleton, the `humanfp_rifle_*` clips and the
 //!   weapon's `HighResGeometry` ([`FirstPersonAsset`], animated by a
 //!   [`ViewmodelAnimator`]);
-//! - [`HitboxRig`] capsules fitted to the third-person vertices;
+//! - [`HitboxRig`] capsules fitted to the third-person vertices, equal for
+//!   every model or fitted to each ([`LoadSettings::hitboxes`]);
+//! - for a gun built into the body (the B2's wrist blaster), its fire
+//!   point ([`BodyFirePoint`]);
 //! - every texture those models use.
 //!
 //! # Space
@@ -50,9 +57,11 @@
 
 pub mod animator;
 pub mod clips;
+pub mod firepoint;
 pub mod hitbox;
 mod load;
 pub mod math;
+pub mod measure;
 pub mod mesh;
 pub mod skeleton;
 pub mod space;
@@ -62,9 +71,17 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use animator::{Animator, AnimatorConfig, KeyJoints, LayerWeights, SoldierMotion, ThirdPersonRig};
-pub use clips::{Clip, ClipId, ClipLibrary, FirstPersonClips, JointTrack, ThirdPersonClips};
-pub use hitbox::{Capsule, HitboxRig, PosedHitboxes, RayHit, WorldCapsule, Zone, ZoneMultipliers, ray_capsule};
-pub use load::{SourceFiles, first_person_file, load_soldier, load_soldier_from, load_soldier_from_install, side_file};
+pub use clips::{
+    Clip, ClipId, ClipLibrary, FirstPersonClips, JointTrack, RoleClip, RoleSource, ThirdPersonClips, Translations,
+};
+pub use firepoint::BodyFirePoint;
+pub use hitbox::{
+    Capsule, FitReport, HitboxRig, HitboxRule, PosedHitboxes, RayHit, WorldCapsule, Zone, ZoneMultipliers, ray_capsule,
+};
+pub use load::{
+    LoadSettings, SourceFiles, first_person_file, load_soldier, load_soldier_from, load_soldier_from_install,
+    load_soldier_from_install_with, load_soldier_from_with, load_soldier_with, side_file,
+};
 pub use math::Xform;
 pub use mesh::{SkinnedModel, SkinnedPart};
 pub use skeleton::{Joint, Skeleton};
@@ -124,6 +141,9 @@ pub struct FirstPersonAsset {
     pub rig: FirstPersonRig,
     /// The weapon's `HighResGeometry`, hanging from the rig's `hp_weapons`.
     pub weapon: Option<WeaponModel>,
+    /// Where each first-person role's clip comes from (a droid's own
+    /// first-person bank or `humanfp`).
+    pub roles: Vec<RoleClip>,
 }
 
 /// Everything needed to draw, animate and hit one soldier class.
@@ -136,9 +156,19 @@ pub struct SoldierAsset {
     /// The third-person model, bound to [`ThirdPersonRig::skeleton`].
     pub model: SkinnedModel,
     pub rig: ThirdPersonRig,
+    /// Where each third-person role's clip comes from: the class's own
+    /// bank, or a human clip it falls back on (droids, see
+    /// [`load_soldier_from_with`]).
+    pub roles: Vec<RoleClip>,
     pub hitboxes: HitboxRig,
+    /// What the per-model hitbox fit chose and measured
+    /// ([`HitboxRule::Model`]; `None` for equal hitboxes).
+    pub hitbox_fit: Option<FitReport>,
     /// The primary weapon's third-person model.
     pub weapon: Option<WeaponModel>,
+    /// For a class whose gun is part of its body (no weapon model: the
+    /// B2's wrist blaster), the point its bolts leave from.
+    pub body_fire_point: Option<BodyFirePoint>,
     pub first_person: Option<FirstPersonAsset>,
     /// Textures by key (the lowercased file stem), as the materials name them.
     pub textures: BTreeMap<String, gc_scene::Texture>,

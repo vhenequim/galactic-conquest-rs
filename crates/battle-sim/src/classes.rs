@@ -8,8 +8,11 @@ use std::sync::Arc;
 use battle_scene::UnitData;
 use soldier::{HitboxRig, ThirdPersonRig};
 
+use crate::ballistics::damage;
+use crate::hitbox::Zone;
 use crate::tuning::{
-    BoltTuning, BotRifleTuning, ClassTuning, DamageTuning, MoveTuning, PlayerTuning, SimTuning, WeaponTuning,
+    BoltTuning, BotRifleTuning, ClassTuning, DamageTuning, MoveTuning, PlayerTuning, SimTuning, TakenPatch,
+    WeaponTuning,
 };
 
 /// The animation rig and hitbox capsules of a class (from
@@ -57,10 +60,20 @@ impl ClassSpec {
         }
         if let Some(block) = base.classes.get(&c.class) {
             apply_class(&mut c.weapon, &mut c.damage, &mut c.soldier, block);
+            block.movement.apply(&mut c.movement);
             c.bots = block.bots.clone();
         }
         c
     }
+}
+
+/// Damage of one bolt from a shooter with `shooter` damage on a target
+/// that takes `taken` per zone (the B2's head x0.5), `distance` metres
+/// away. The match does not apply `taken` yet (CW1b wires it at the
+/// damage call); this is the rule it will use, and the hits-to-kill tests
+/// use it now.
+pub fn damage_taken(shooter: &DamageTuning, taken: &TakenPatch, zone: Zone, distance: f32) -> f32 {
+    damage(shooter, zone, distance) * taken.of(zone)
 }
 
 /// A class's own block over its numbers: health, damage, spread and
@@ -69,6 +82,9 @@ impl ClassSpec {
 pub fn apply_class(weapon: &mut WeaponTuning, damage: &mut DamageTuning, soldier: &mut PlayerTuning, b: &ClassTuning) {
     if let Some(h) = b.health.filter(|h| h.is_finite() && *h > 0.0) {
         soldier.health = h;
+    }
+    if let Some(name) = b.name.as_ref().filter(|n| !n.trim().is_empty()) {
+        weapon.name = name.clone();
     }
     b.damage.apply(damage);
     b.spread.apply(&mut weapon.spread);
@@ -143,8 +159,6 @@ pub fn apply_unit(
 mod tests {
     use super::*;
 
-    use crate::ballistics::damage;
-    use crate::hitbox::Zone;
     use crate::tuning::{DamagePatch, Falloff};
 
     /// Bolts of `class` at `distance` that kill a full-health soldier of
@@ -274,5 +288,284 @@ mod tests {
         // Head plus a limb (170.4) stops killing at about 52 m.
         assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 50.0), 2);
         assert_eq!(hits_to_kill(&e11, &a280, &[Zone::Head, Zone::Limb], 55.0), 3);
+    }
+}
+
+/// Gate C3 (`docs/design/clone-wars.md` 3.4 and the 5% margin rule): the
+/// Clone Wars classes on the Clone Wars arena (the original unit numbers:
+/// 400 HP, DC-15A and E-5 at 5/s, wrist blaster 90 at 4/s), with their
+/// blocks.
+#[cfg(test)]
+mod clone_wars_tests {
+    use super::*;
+
+    use crate::tuning::{B2_HEALTH, B2_HEALTH_FALLBACK, DROID_SUPPRESSION, Falloff};
+
+    const CLONE: &str = "rep_inf_ep3_rifleman";
+    const B1: &str = "cis_inf_marine";
+    const B2: &str = "cis_inf_rifleman";
+
+    /// A class and the damage it takes per zone.
+    struct Fighter {
+        spec: ClassSpec,
+        taken: TakenPatch,
+    }
+
+    fn fighter(class: &str) -> Fighter {
+        let scene = battle_scene::test_arena_cw();
+        let base = SimTuning::default();
+        Fighter {
+            spec: ClassSpec::new(class, &base, scene.unit(class), None),
+            taken: base.classes[class].taken.clone(),
+        }
+    }
+
+    /// The B2 with the fallback health and head.
+    fn b2_fallback() -> Fighter {
+        let mut b2 = fighter(B2);
+        b2.spec.soldier.health = B2_HEALTH_FALLBACK;
+        b2.taken.head = Some(0.7);
+        b2
+    }
+
+    fn hit(shooter: &Fighter, target: &Fighter, zone: Zone, d: f32) -> f32 {
+        damage_taken(&shooter.spec.damage, &target.taken, zone, d)
+    }
+
+    /// Hits from `shooter` that kill `target` at `d` metres, hitting `zones`
+    /// in turn (repeating the last). Kills check `health <= 0`.
+    fn hits(shooter: &Fighter, target: &Fighter, zones: &[Zone], d: f32) -> usize {
+        let mut health = target.spec.soldier.health;
+        for i in 0..100 {
+            health -= hit(shooter, target, zones[i.min(zones.len() - 1)], d);
+            if health <= 0.0 {
+                return i + 1;
+            }
+        }
+        usize::MAX
+    }
+
+    /// Seconds from the first hit to the killing one, every bolt landing.
+    fn seconds(shooter: &Fighter, n: usize) -> f32 {
+        (n - 1) as f32 / shooter.spec.weapon.rounds_per_second
+    }
+
+    use Zone::{Head, Limb, Torso};
+
+    #[test]
+    fn the_blocks_take_the_spec_numbers() {
+        let (clone, b1, b2) = (fighter(CLONE), fighter(B1), fighter(B2));
+        assert_eq!(
+            (clone.spec.soldier.health, b1.spec.soldier.health, b2.spec.soldier.health),
+            (160.0, 120.0, B2_HEALTH)
+        );
+        assert_eq!(B2_HEALTH, 265.0);
+        assert_eq!(clone.spec.weapon.name, "DC-15A blaster rifle");
+        assert_eq!(b1.spec.weapon.name, "E-5 blaster rifle");
+        assert_eq!(b2.spec.weapon.name, "B2 wrist blaster");
+        // Rates and the B2's 90 damage come from the units.
+        assert_eq!(clone.spec.weapon.rounds_per_second, 5.0);
+        assert_eq!(b1.spec.weapon.rounds_per_second, 5.0);
+        assert_eq!(b2.spec.weapon.rounds_per_second, 4.0);
+        assert_eq!((clone.spec.damage.base, b1.spec.damage.base, b2.spec.damage.base), (75.0, 85.0, 90.0));
+        assert_eq!(b1.spec.damage.falloff, Some(Falloff { start: 30.0, end: 60.0, min_scale: 0.75 }));
+        assert_eq!(b2.spec.damage.falloff, Some(Falloff { start: 30.0, end: 60.0, min_scale: 0.8 }));
+        assert_eq!(clone.spec.damage.falloff, None);
+        // Speeds: the clone runs 7, the B1 6.3, the B2 walks 4.2.
+        assert_eq!(
+            (clone.spec.movement.run_speed, b1.spec.movement.run_speed, b2.spec.movement.run_speed),
+            (7.0, 6.3, 4.2)
+        );
+        assert_eq!(b1.spec.movement.sprint_speed, 8.2);
+        // The B2 walks: no direction and no sprint is faster than 4.2 m/s,
+        // and it never starts a slide. The others keep sprint and slide.
+        let m = &b2.spec.movement;
+        assert!(m.sprint_speed.max(m.strafe_speed).max(m.back_speed) <= m.run_speed, "{m:?}");
+        assert_eq!((m.strafe_speed, m.back_speed, m.sprint_speed), (3.15, 3.15, 4.2));
+        assert!(m.slide_min_speed > 1e6);
+        assert!(b1.spec.movement.slide_min_speed < 100.0 && clone.spec.movement.slide_min_speed < 100.0);
+        // Aim: the E-5's loose cone and no first-shot bonus, the B2's
+        // sightless 1.2 degrees, the shared moving penalty for all (D4).
+        assert_eq!((b1.spec.weapon.spread.hip_base, b1.spec.weapon.spread.ads_base), (0.9, 0.12));
+        assert_eq!(b1.spec.weapon.spread.first_shot_scale, 1.0);
+        assert_eq!((b2.spec.weapon.spread.hip_base, b2.spec.weapon.spread.ads_base), (1.2, 1.2));
+        for f in [&clone, &b1, &b2] {
+            assert_eq!((f.spec.weapon.spread.hip_move, f.spec.weapon.spread.ads_move), (3.0, 1.2));
+        }
+        // The B2 takes half damage to the head, nothing else changed.
+        assert_eq!((b2.taken.of(Head), b2.taken.of(Torso), b2.taken.of(Limb)), (0.5, 1.0, 1.0));
+        assert_eq!(clone.taken.of(Head), 1.0);
+        // Data for later milestones.
+        let classes = SimTuning::default().classes;
+        let (c, e, w) = (&classes[CLONE], &classes[B1], &classes[B2]);
+        assert_eq!((c.ticket_cost(), e.ticket_cost(), w.ticket_cost()), (1.0, 0.5, 1.0));
+        assert_eq!((c.suppression_scale(), e.suppression_scale(), w.suppression_scale()), (1.0, 0.5, 0.5));
+        assert_eq!(DROID_SUPPRESSION, 0.5);
+        assert!(!w.movement.can_sprint() && !w.movement.can_slide());
+        assert!(c.movement.can_sprint() && e.movement.can_slide());
+        let fp = w.fire_point.as_ref().unwrap();
+        assert_eq!(fp.joint, "bone_r_forearm");
+        // The GCW classes keep their blocks and gain nothing.
+        let e11 = &classes["imp_inf_rifleman"];
+        assert_eq!((e11.name.as_ref(), e11.ticket_cost(), e11.suppression_scale()), (None, 1.0, 1.0));
+        assert_eq!(e11.taken, TakenPatch::default());
+    }
+
+    #[test]
+    fn dc15a_on_a_b1() {
+        let (clone, b1) = (fighter(CLONE), fighter(B1));
+        for d in [0.0, 40.0, 150.0] {
+            assert_eq!(hits(&clone, &b1, &[Torso], d), 2, "{d} m");
+            assert_eq!(hits(&clone, &b1, &[Head], d), 1, "{d} m: 187.5, a one-tap");
+            // Torso and limb (131.25) kill; two limbs (112.5) do not.
+            assert_eq!(hits(&clone, &b1, &[Torso, Limb], d), 2);
+            assert_eq!(hits(&clone, &b1, &[Limb], d), 3);
+        }
+        assert!((seconds(&clone, 2) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dc15a_on_a_b2() {
+        let (clone, b2) = (fighter(CLONE), fighter(B2));
+        for d in [0.0, 150.0] {
+            assert_eq!(hits(&clone, &b2, &[Torso], d), 4, "300 of 265");
+            assert_eq!(hit(&clone, &b2, Head, d), 93.75, "the head counts half");
+            assert_eq!(hits(&clone, &b2, &[Head], d), 3, "281.25");
+            // Three torso hits and a limb (281.25) kill; two torso hits and
+            // a head (243.75) do not.
+            assert_eq!(hits(&clone, &b2, &[Torso, Torso, Torso, Limb], d), 4);
+            assert_eq!(hits(&clone, &b2, &[Torso, Torso, Head, Limb], d), 4);
+            assert!(2.0 * 75.0 + 93.75 < b2.spec.soldier.health);
+        }
+        assert!((seconds(&clone, 4) - 0.6).abs() < 1e-6);
+        // The fallback (190 HP, head x0.7): three torso hits, two heads, and
+        // a head and a torso hit (206.25) kill.
+        let fb = b2_fallback();
+        assert_eq!(hits(&clone, &fb, &[Torso], 0.0), 3);
+        assert_eq!(hits(&clone, &fb, &[Head], 0.0), 2);
+        assert_eq!(hits(&clone, &fb, &[Head, Torso], 0.0), 2);
+        assert!((seconds(&clone, 3) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dc15a_on_a_clone() {
+        let clone = fighter(CLONE);
+        assert_eq!(hits(&clone, &clone, &[Torso], 0.0), 3);
+        assert_eq!(hits(&clone, &clone, &[Head], 120.0), 1);
+    }
+
+    #[test]
+    fn e5_on_a_clone() {
+        let (b1, clone) = (fighter(B1), fighter(CLONE));
+        // Within 30 m: two torso hits (170); a head alone (114.75) does
+        // not kill, a head and any hit do; torso and limb (148.75) do not.
+        for d in [0.0, 30.0] {
+            assert_eq!(hits(&b1, &clone, &[Torso], d), 2);
+            assert_eq!(hits(&b1, &clone, &[Head], d), 2);
+            assert!(hit(&b1, &clone, Head, d) < clone.spec.soldier.health);
+            for z in [Head, Torso, Limb] {
+                assert_eq!(hits(&b1, &clone, &[Head, z], d), 2, "head then {z:?}");
+            }
+            assert_eq!(hits(&b1, &clone, &[Torso, Limb], d), 3);
+        }
+        assert!((seconds(&b1, 2) - 0.2).abs() < 1e-6);
+        // Two torso hits kill to about 37 m, three beyond.
+        assert_eq!(hits(&b1, &clone, &[Torso], 37.0), 2);
+        assert_eq!(hits(&b1, &clone, &[Torso], 37.5), 3);
+        // Beyond 60 m (x0.75): three torso hits (191.25), two heads
+        // (172.1); a head and a torso hit (149.8) do not kill.
+        for d in [60.0, 150.0] {
+            assert_eq!(hits(&b1, &clone, &[Torso], d), 3);
+            assert_eq!(hits(&b1, &clone, &[Head], d), 2);
+            assert_eq!(hits(&b1, &clone, &[Head, Torso], d), 3);
+        }
+        assert!((seconds(&b1, 3) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wrist_blaster_on_a_clone() {
+        let (b2, clone) = (fighter(B2), fighter(CLONE));
+        for d in [0.0, 30.0] {
+            assert_eq!(hits(&b2, &clone, &[Torso], d), 2, "180");
+            assert_eq!(hits(&b2, &clone, &[Head], d), 2, "no head reward");
+            assert_eq!(hits(&b2, &clone, &[Torso, Limb], d), 3, "148.5");
+        }
+        assert!((seconds(&b2, 2) - 0.25).abs() < 1e-6);
+        // Two torso hits kill to about 47 m, three beyond.
+        assert_eq!(hits(&b2, &clone, &[Torso], 46.5), 2);
+        assert_eq!(hits(&b2, &clone, &[Torso], 47.0), 3);
+        for d in [60.0, 150.0] {
+            assert_eq!(hits(&b2, &clone, &[Torso], d), 3, "216");
+            assert_eq!(hits(&b2, &clone, &[Head], d), 3);
+        }
+        assert!((seconds(&b2, 3) - 0.5).abs() < 1e-6);
+    }
+
+    /// The 5% margin rule (gate C3): no damage sum sits within 5% of the
+    /// target's health, for torso hits only, head hits only, and torso
+    /// hits with one head or one limb hit, at 0 m and beyond the falloff
+    /// end, for every shooter and target pair that meets in battle.
+    #[test]
+    fn no_damage_sum_sits_within_five_percent_of_a_health() {
+        let (clone, b1, b2) = (fighter(CLONE), fighter(B1), fighter(B2));
+        let fallback = b2_fallback();
+        let pairs: [(&str, &Fighter, &Fighter); 6] = [
+            ("DC-15A on a clone", &clone, &clone),
+            ("DC-15A on a B1", &clone, &b1),
+            ("DC-15A on a B2", &clone, &b2),
+            ("DC-15A on a B2 (fallback)", &clone, &fallback),
+            ("E-5 on a clone", &b1, &clone),
+            ("wrist blaster on a clone", &b2, &clone),
+        ];
+        let mut checked = 0;
+        for (name, shooter, target) in pairs {
+            let health = target.spec.soldier.health;
+            let far = shooter.spec.damage.falloff.map_or(100.0, |f| f.end + 10.0);
+            for d in [0.0, far] {
+                let (t, h, l) =
+                    (hit(shooter, target, Torso, d), hit(shooter, target, Head, d), hit(shooter, target, Limb, d));
+                let mut sums = Vec::new();
+                for k in 0..=12 {
+                    let k = k as f32;
+                    sums.extend([k * t, k * h, k * t + h, k * t + l]);
+                }
+                for s in sums.into_iter().filter(|&s| s > 0.0 && s < 3.0 * health) {
+                    checked += 1;
+                    assert!(
+                        (s - health).abs() >= 0.05 * health,
+                        "{name} at {d} m: a sum of {s} sits within 5% of {health}"
+                    );
+                }
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    /// Mixes outside the 5% rule (two or more head or limb hits) that sit
+    /// within about 4% of a kill (CW1a review): allowed, and pinned so a
+    /// tuning change that flips one shows.
+    #[test]
+    fn near_misses_outside_the_rule_stay_misses() {
+        let (clone, b1, b2) = (fighter(CLONE), fighter(B1), fighter(B2));
+        let fallback = b2_fallback();
+        let sum =
+            |s: &Fighter, t: &Fighter, zones: &[Zone], d: f32| zones.iter().map(|&z| hit(s, t, z, d)).sum::<f32>();
+        // DC-15A on a B2 (265): 262.5, one point short, three ways.
+        for zones in [&[Torso, Head, Head][..], &[Torso, Torso, Limb, Limb], &[Head, Limb, Limb, Limb]] {
+            assert_eq!(sum(&clone, &b2, zones, 0.0), 262.5, "{zones:?}");
+            assert_eq!(hits(&clone, &b2, zones, 0.0), zones.len() + 1, "{zones:?} does not kill");
+        }
+        // The fallback B2 (190): a head and a limb, or a torso and two
+        // limbs, make 187.5.
+        assert_eq!(sum(&clone, &fallback, &[Head, Limb], 0.0), 187.5);
+        assert_eq!(sum(&clone, &fallback, &[Torso, Limb, Limb], 0.0), 187.5);
+        assert_eq!(hits(&clone, &fallback, &[Head, Limb], 0.0), 3);
+        // The E-5 beyond 60 m on a clone (160): a torso and two limbs make
+        // 159.375 and do not kill.
+        assert_eq!(sum(&b1, &clone, &[Torso, Limb, Limb], 100.0), 159.375);
+        assert_eq!(hits(&b1, &clone, &[Torso, Limb, Limb], 100.0), 4);
+        // The wrist blaster beyond 60 m: a torso and two limbs (165.6) kill.
+        assert!(sum(&b2, &clone, &[Torso, Limb, Limb], 100.0) > 160.0);
+        assert_eq!(hits(&b2, &clone, &[Torso, Limb, Limb], 100.0), 3);
     }
 }

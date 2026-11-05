@@ -53,12 +53,28 @@ pub struct Args {
     /// Samples per scenario.
     #[arg(long, default_value_t = 6)]
     pub frames: usize,
+    /// Hitboxes: equal for every model (the Galactic Civil War) or fitted
+    /// to this class's own model (the Clone Wars).
+    #[arg(long, value_enum, default_value_t = HitboxArg::Equal)]
+    pub hitboxes: HitboxArg,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum HitboxArg {
+    Equal,
+    Model,
 }
 
 pub fn run(args: Args) -> Result<()> {
     let lvl_dir = crate::input_or_install(args.lvl_dir.clone())?;
     let t0 = std::time::Instant::now();
-    let asset = soldier::load_soldier(&lvl_dir, &args.class).with_context(|| format!("loading {}", args.class))?;
+    let hitboxes = match args.hitboxes {
+        HitboxArg::Equal => soldier::HitboxRule::Equal,
+        HitboxArg::Model => soldier::HitboxRule::Model,
+    };
+    let settings = soldier::LoadSettings { hitboxes };
+    let asset = soldier::load_soldier_with(&lvl_dir, &args.class, &settings)
+        .with_context(|| format!("loading {}", args.class))?;
     println!("loaded {} in {:.0} ms", asset.class, t0.elapsed().as_secs_f64() * 1e3);
     summary(&asset);
     let dir = args.out.join(file_part(&asset.class));
@@ -102,10 +118,19 @@ fn summary(a: &SoldierAsset) {
         if a.model.hard_skinned { "hard-skinned" } else { "weighted" }
     );
     println!("clips: {} bound; missing roles: {:?}", a.rig.library.clips.len(), a.rig.clips.missing());
-    for (role, name) in soldier::clips::THIRD_PERSON_RIFLE.iter().take(9) {
-        if let Some(c) = a.rig.library.find(name).and_then(|i| a.rig.library.get(i)) {
+    // The clip each role plays (a droid's own, layered or human clip), not
+    // the human clip of the same role.
+    for ((role, _), id) in soldier::clips::THIRD_PERSON_RIFLE.iter().zip(a.rig.clips.ids()).take(9) {
+        let from = match a.roles.iter().find(|r| r.role == *role).map(|r| &r.source) {
+            Some(soldier::RoleSource::Own(_)) => "own",
+            Some(soldier::RoleSource::Layered { .. }) => "own+human",
+            Some(soldier::RoleSource::Human(_)) => "human",
+            _ => "-",
+        };
+        if let Some(c) = id.and_then(|i| a.rig.library.get(i)) {
             println!(
-                "  {role:<20} {name:<42} {:>3} frames, root {:.2} m/s, stride {:.2} m, left step at phase {:.2}",
+                "  {role:<20} {:<42} {from:<9} {:>3} frames, root {:.2} m/s, stride {:.2} m, left step at phase {:.2}",
+                c.name,
                 c.frame_count,
                 c.root_speed(),
                 c.stride,
@@ -568,11 +593,21 @@ fn render_sheet(a: &SoldierAsset, samples: &[Sample], cell: usize) -> Canvas {
     for (fi, s) in samples.iter().enumerate() {
         let tris = soldier_triangles(a, &s.model);
         let caps = a.hitboxes.pose(&s.model, &Xform::IDENTITY);
-        let muzzle = a.weapon.as_ref().map(|wm| {
-            let place = wm.placement(&s.model);
-            let start = place.apply(wm.muzzle().map_or([0.0; 3], |m| m.translation));
-            (start, place.rotate(a.rig.weapon_forward))
-        });
+        let muzzle = a
+            .weapon
+            .as_ref()
+            .map(|wm| {
+                let place = wm.placement(&s.model);
+                let start = place.apply(wm.muzzle().map_or([0.0; 3], |m| m.translation));
+                (start, place.rotate(a.rig.weapon_forward))
+            })
+            .or_else(|| {
+                // A gun that is part of the body (the B2's wrist blaster).
+                a.body_fire_point.map(|f| {
+                    let place = f.placement(&s.model);
+                    (place.translation, place.rotate([0.0, 0.0, 1.0]))
+                })
+            });
         let head = a.rig.joints.head.map(|j| s.model[j].translation);
         for (vi, view) in views.iter().enumerate() {
             let clip = (fi * cell, vi * cell, cell);

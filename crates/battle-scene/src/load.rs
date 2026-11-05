@@ -30,7 +30,21 @@ const INVISIBLE_PREFIX: &str = "com_inv_";
 /// to be placed exactly.
 const RIGID_TOL: f32 = 1e-3;
 
-pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Result<BattleScene> {
+/// The side file a soldier class lives in, as the mission names its data
+/// files: `side\cis.lvl` for `cis_inf_marine` (matched without regard to
+/// case or slash direction).
+fn is_side_file_of(path: &str, class: &str) -> bool {
+    let prefix = class.split('_').next().unwrap_or(class).to_ascii_lowercase();
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    p == format!("side/{prefix}.lvl") || p.ends_with(&format!("/side/{prefix}.lvl"))
+}
+
+pub fn load(
+    lvl_dir: &Path,
+    setup: &MissionSetup,
+    options: &LoadOptions,
+    extra_classes: &[&str],
+) -> Result<BattleScene> {
     let t0 = Instant::now();
     let mut scene = BattleScene { mission: setup.name.clone(), ..Default::default() };
     let world_file = setup.world().ok_or_else(|| Error::NoWorld(setup.name.clone()))?;
@@ -50,6 +64,18 @@ pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Resu
                 (have, _) => *have = None,
             },
             None => wanted.push((d.path.clone(), is_world, d.kind == DataKind::Common, subs)),
+        }
+    }
+    // Extra soldier classes: their side file loads their sublevel too.
+    for class in extra_classes {
+        let class = class.to_ascii_lowercase();
+        match wanted.iter_mut().find(|w| is_side_file_of(&w.0, &class)) {
+            Some(w) => {
+                if let Some(subs) = &mut w.3 {
+                    subs.insert(ucfb::fnv1a(&class));
+                }
+            }
+            None => scene.warnings.push(format!("extra class {class}: the mission loads no side file for it")),
         }
     }
     let mut files = Vec::new();
@@ -199,6 +225,21 @@ pub fn load(lvl_dir: &Path, setup: &MissionSetup, options: &LoadOptions) -> Resu
             if let Some(u) = units::unit_data(&odf, &class, team.id, role, &mut warnings) {
                 scene.units.insert(class, u);
             }
+        }
+    }
+    for class in extra_classes {
+        let class = class.to_ascii_lowercase();
+        if scene.units.contains_key(&class) {
+            continue;
+        }
+        let prefix = class.split('_').next().unwrap_or_default().to_owned();
+        let side_of = |t: &units::Team| t.side.as_deref().or(t.name.as_deref()).map(str::to_ascii_lowercase);
+        let Some(team) = scene.teams.iter().find(|t| side_of(t).as_deref() == Some(prefix.as_str())) else {
+            warnings.push(format!("extra class {class}: no team plays side {prefix}"));
+            continue;
+        };
+        if let Some(u) = units::unit_data(&odf, &class, team.id, Some("soldier".to_owned()), &mut warnings) {
+            scene.units.insert(class, u);
         }
     }
     scene.warnings.extend(warnings);

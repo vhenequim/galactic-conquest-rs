@@ -244,7 +244,7 @@ and the E-5, and the CW steps sit between the T steps below.
 | T1 Crisp blasters | Centre-weighted cone, reliable first shot, bloom that recovers between shots, stop to shoot, sight kick that matches the recoil, bot bursts and pauses | Built 2026-11-04 |
 | T2 Lethal and fair | 160 HP riflemen, each faction's rifle in tuning, equal hitboxes, hit flinch, suppression on the player, A280 head aim | Built 2026-11-04 |
 | R1 Reactive bots | Bots move to cover at the first hit instead of standing to trade shots, allies react to a friend being hit or killed, faster callouts, peeks, investigate and push, visible callouts and flinches (`docs/design/reactive-bots.md`) | R1a built 2026-11-04, review fixes the same day (measured in `docs/design/s2-bots.md` sections 14 to 14.2: first visible move after a hit 1.54 -> 0.34 s, hidden by 2 s 18 -> 45%, allies responding within 1.5 s 27 -> 69%, captures 87% of before on normal; return fire and pace on hard and elite short); R1b (push, friends' fire, radio line, slides) open |
-| CW1a Droid models | In parallel with R1, in its own worktree: droid skeletons and animation banks, the hitbox fit, the B1 loaded as an extra class, the three Clone Wars class blocks, hits-to-kill tests | Decided 2026-11-04 |
+| CW1a Droid models | In parallel with R1, in its own worktree: droid skeletons and animation banks, the hitbox fit, the B1 loaded as an extra class, the three Clone Wars class blocks, hits-to-kill tests | Built 2026-11-04 on branch `cw1a` and reworked after review (droid clips layered joint by joint, hitboxes sized part by part, B2 walks); merged into master 2026-11-04; GCW lab hashes unchanged; hitbox gate C21 met for body area except one B2 pose, head gates partly missed (the B2's head side-on), listed in spec 11.2, "CW1a status" |
 | CW1b Republic against CIS | After R1 is committed: one class per soldier, 24 clones against 30 droids, droid deaths and wrecks, Clone Wars becomes the default era, lab runs from both post sets | |
 | T3 Downed and revive | Downed state, bleed-out, slow revive by anyone, basic bot revive, tickets only on a real death; per era: clones downed, droids destroyed, spawn waves 12 s and 15 s | |
 | CW2a Numbers and support | The headcount the lab picks, clone engineer-medic (2 s revive) and B1 engineer repair beam, no droid regeneration, the player bonus, balance | |
@@ -366,7 +366,7 @@ Order, against the work in flight:
 
 | Step | When | Estimate |
 | --- | --- | --- |
-| CW1a Droid models | Now, beside R1 and the sounds branch, in its own worktree | about 1 week |
+| CW1a Droid models | Built on branch `cw1a` (2026-11-04), reworked after review; merged into master the same day | about 1 week |
 | CW1b Republic against CIS | After R1 is committed and blessed on `tat2g_con`; switches the default era | about 2 weeks |
 | T3 Downed and revive | With the era rule and spawn waves | as planned |
 | CW2a Numbers and support | After T3 | about 1.5 weeks |

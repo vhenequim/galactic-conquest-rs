@@ -68,6 +68,12 @@ pub struct FirstPersonRig {
 impl FirstPersonRig {
     pub fn new(skeleton: Skeleton, library: ClipLibrary) -> FirstPersonRig {
         let clips = FirstPersonClips::resolve(&library);
+        FirstPersonRig::with_clips(skeleton, library, clips)
+    }
+
+    /// [`FirstPersonRig::new`] with roles already resolved (a droid's own
+    /// first-person bank over `humanfp`: [`FirstPersonClips::resolve_layered`]).
+    pub fn with_clips(skeleton: Skeleton, library: ClipLibrary, clips: FirstPersonClips) -> FirstPersonRig {
         FirstPersonRig {
             camera: skeleton.find("hp_camera"),
             weapon: skeleton.find("hp_weapons"),

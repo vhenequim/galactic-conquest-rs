@@ -16,6 +16,15 @@
 //! [`SimTuning::classes`] and applied over the original unit numbers): the
 //! E-11 is steady and kills fastest on the body, the A280 kicks harder and
 //! kills with one headshot.
+//!
+//! The Clone Wars classes (`docs/design/clone-wars.md` section 3) have
+//! their blocks here too: the clone's DC-15A taps heads, the B1's E-5
+//! sprays and hits hard, the B2 is slow and takes four torso hits. Their
+//! blocks also carry what a class changes beyond the rifle: its kill-feed
+//! name, a movement patch, a fire point for a gun built into the body,
+//! the damage it takes per zone, what its death costs in tickets and how
+//! much suppression reaches it. CW1a only records those; the match reads
+//! the name and the speeds now and the rest from CW1b on.
 
 use std::collections::BTreeMap;
 
@@ -482,7 +491,8 @@ impl Default for SimTuning {
 }
 
 /// The two factions' rifles (`docs/design/tactical-brainstorm.md`, 2.3 to
-/// 2.5 and the decisions of section 8).
+/// 2.5 and the decisions of section 8), and the three Clone Wars classes
+/// ([`clone_wars_classes`]).
 pub fn default_classes() -> BTreeMap<String, ClassTuning> {
     let e11 = ClassTuning {
         health: Some(160.0),
@@ -503,6 +513,7 @@ pub fn default_classes() -> BTreeMap<String, ClassTuning> {
             ..Default::default()
         },
         bots: BotRifleTuning::default(),
+        ..Default::default()
     };
     let a280 = ClassTuning {
         health: Some(160.0),
@@ -530,9 +541,174 @@ pub fn default_classes() -> BTreeMap<String, ClassTuning> {
             head_range: 80.0,
             pause_scale: [0.8, 0.6, 0.5, 0.3],
         },
+        ..Default::default()
     };
-    BTreeMap::from([("imp_inf_rifleman".to_string(), e11), ("all_inf_rifleman".to_string(), a280)])
+    let mut classes = BTreeMap::from([("imp_inf_rifleman".to_string(), e11), ("all_inf_rifleman".to_string(), a280)]);
+    classes.extend(clone_wars_classes());
+    classes
 }
+
+/// The B2's health: four DC-15A torso hits (`clone-wars.md` D2, decided
+/// 2026-11-04). The fallback is [`B2_HEALTH_FALLBACK`].
+pub const B2_HEALTH: f32 = 265.0;
+
+/// The B2's health if four torso hits prove too many: three hits, with a
+/// head taken at x0.7 instead of x0.5.
+pub const B2_HEALTH_FALLBACK: f32 = 190.0;
+
+/// The share of suppression that reaches a droid: they resist it at half
+/// strength, they are not immune (`clone-wars.md` question 6, decided
+/// 2026-11-04).
+pub const DROID_SUPPRESSION: f32 = 0.5;
+
+/// The three Clone Wars classes (`docs/design/clone-wars.md` section 3,
+/// with the decisions of 2026-11-04): the clone rifleman with the DC-15A
+/// (`rep_inf_ep3_rifleman`), the B1 with the E-5 (`cis_inf_marine`) and
+/// the B2 with its wrist blaster (`cis_inf_rifleman`). Values the original
+/// data sets (rates, clips, the B2's 90 damage) come from the units.
+pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
+    let dc15a = ClassTuning {
+        name: Some("DC-15A blaster rifle".into()),
+        health: Some(160.0),
+        movement: MovementPatch {
+            run_speed: Some(7.0),
+            strafe_speed: None,
+            back_speed: None,
+            sprint_speed: Some(9.1),
+            can_sprint: Some(true),
+            can_slide: Some(true),
+            turn_limit_deg: None,
+        },
+        damage: DamagePatch {
+            base: Some(75.0),
+            head: Some(2.5),
+            torso: Some(1.0),
+            limb: Some(0.75),
+            falloff: Some(None),
+        },
+        spread: SpreadPatch { bloom_per_shot: Some(0.32), bloom_max: Some(1.8), ..Default::default() },
+        recoil: RecoilPatch {
+            vertical: Some(0.55),
+            vertical_late: Some(0.25),
+            climb_shots: Some(5),
+            horizontal: Some(0.20),
+            horizontal_bias: Some(0.0),
+            ..Default::default()
+        },
+        bots: BotRifleTuning {
+            close_burst: [3, 5],
+            mid_burst: [2, 3],
+            long_burst: [1, 2],
+            head_chance_bonus: [0.3, 1.0, 1.0, 1.0],
+            head_range: 80.0,
+            pause_scale: [0.8, 0.6, 0.5, 0.3],
+        },
+        ticket_cost: Some(1.0),
+        ..Default::default()
+    };
+    let e5 = ClassTuning {
+        name: Some("E-5 blaster rifle".into()),
+        health: Some(120.0),
+        movement: MovementPatch {
+            run_speed: Some(6.3),
+            strafe_speed: None,
+            back_speed: None,
+            sprint_speed: Some(8.2),
+            can_sprint: Some(true),
+            can_slide: Some(true),
+            turn_limit_deg: None,
+        },
+        damage: DamagePatch {
+            base: Some(85.0),
+            head: Some(1.35),
+            torso: Some(1.0),
+            limb: Some(0.75),
+            falloff: Some(Some(Falloff { start: 30.0, end: 60.0, min_scale: 0.75 })),
+        },
+        spread: SpreadPatch {
+            hip_base: Some(0.9),
+            ads_base: Some(0.12),
+            first_shot_scale: Some(1.0),
+            bloom_per_shot: Some(0.45),
+            bloom_max: Some(2.2),
+            ..Default::default()
+        },
+        recoil: RecoilPatch {
+            vertical: Some(0.45),
+            vertical_late: Some(0.25),
+            climb_shots: Some(6),
+            horizontal: Some(0.35),
+            horizontal_bias: Some(0.0),
+            jitter: Some(0.10),
+            ..Default::default()
+        },
+        bots: BotRifleTuning {
+            close_burst: [8, 12],
+            mid_burst: [6, 10],
+            long_burst: [4, 8],
+            head_chance_bonus: [0.0; 4],
+            head_range: 30.0,
+            pause_scale: [0.6, 0.5, 0.4, 0.3],
+        },
+        ticket_cost: Some(0.5),
+        suppression: Some(DROID_SUPPRESSION),
+        ..Default::default()
+    };
+    let b2 = ClassTuning {
+        name: Some("B2 wrist blaster".into()),
+        health: Some(B2_HEALTH),
+        movement: MovementPatch {
+            run_speed: Some(4.2),
+            strafe_speed: Some(B2_SIDE_SPEED),
+            back_speed: Some(B2_SIDE_SPEED),
+            sprint_speed: None,
+            can_sprint: Some(false),
+            can_slide: Some(false),
+            turn_limit_deg: None,
+        },
+        damage: DamagePatch {
+            base: Some(90.0),
+            head: Some(1.0),
+            torso: Some(1.0),
+            limb: Some(0.65),
+            falloff: Some(Some(Falloff { start: 30.0, end: 60.0, min_scale: 0.8 })),
+        },
+        spread: SpreadPatch {
+            hip_base: Some(1.2),
+            ads_base: Some(1.2),
+            bloom_per_shot: Some(0.30),
+            bloom_max: Some(1.8),
+            ..Default::default()
+        },
+        taken: TakenPatch { head: Some(0.5), ..Default::default() },
+        fire_point: Some(FirePoint { joint: "bone_r_forearm".into(), offset: B2_FIRE_POINT, forward: B2_FIRE_FORWARD }),
+        ticket_cost: Some(1.0),
+        suppression: Some(DROID_SUPPRESSION),
+        ..Default::default()
+    };
+    BTreeMap::from([
+        ("rep_inf_ep3_rifleman".to_string(), dc15a),
+        ("cis_inf_marine".to_string(), e5),
+        ("cis_inf_rifleman".to_string(), b2),
+    ])
+}
+
+/// The B2's strafe and backward speed, m/s: 0.75 of its 4.2 m/s walk, the
+/// shared ratio (5.25 against 7), so it never moves sideways or backwards
+/// faster than forwards.
+pub const B2_SIDE_SPEED: f32 = 3.15;
+
+/// Where the B2's bolts leave its wrist blaster, in the frame of
+/// `bone_r_forearm` on the `sbdroid` rig (metres, scene space): the wrist
+/// end of the forearm's own vertices, 0.42 m from the elbow, as the
+/// `soldier` crate measures it (`soldier::firepoint`; the install test
+/// `the_b2_fire_point_matches_the_model` checks the two agree).
+pub const B2_FIRE_POINT: [f32; 3] = [0.424, -0.015, -0.024];
+
+/// The B2's barrel direction in the frame of `bone_r_forearm`: along the
+/// forearm, elbow to wrist (`soldier::firepoint::BodyFirePoint`'s +Z, in
+/// the joint's frame).
+pub const B2_FIRE_FORWARD: [f32; 3] = [1.0, 0.0, 0.0];
 
 /// Optional values over a struct: each `Some` replaces the struct's field.
 macro_rules! patch {
@@ -631,12 +807,136 @@ impl Default for BotRifleTuning {
 /// One class's own numbers over the shared ones: health, damage, spread,
 /// recoil and how bots handle its rifle. Applied after the original unit
 /// numbers, so they win over them.
+///
+/// The Clone Wars added the rest (`docs/design/clone-wars.md` section 3).
+/// The match applies `name` and the movement speeds; `taken`,
+/// `fire_point`, the movement flags, `ticket_cost` and `suppression` are
+/// data for CW1b and later (CW1a does not change a match).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClassTuning {
+    /// The weapon's name in the kill feed and on the HUD ("DC-15A blaster
+    /// rifle"); its first word is the short name.
+    pub name: Option<String>,
     pub health: Option<f32>,
+    pub movement: MovementPatch,
     pub damage: DamagePatch,
+    /// Damage this class takes per zone, on top of the shooter's (the B2's
+    /// sunk head: x0.5).
+    pub taken: TakenPatch,
     pub spread: SpreadPatch,
     pub recoil: RecoilPatch,
     pub bots: BotRifleTuning,
+    /// Where bolts leave a gun with no weapon model (the B2's wrist
+    /// blaster).
+    pub fire_point: Option<FirePoint>,
+    /// Tickets the team loses when one dies (1 when unset; a B1 0.5).
+    pub ticket_cost: Option<f32>,
+    /// The share of suppression that reaches this class (1 when unset;
+    /// droids 0.5).
+    pub suppression: Option<f32>,
+}
+
+impl ClassTuning {
+    /// Tickets a death of this class costs.
+    pub fn ticket_cost(&self) -> f32 {
+        self.ticket_cost.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(1.0)
+    }
+
+    /// The share of suppression that reaches this class.
+    pub fn suppression_scale(&self) -> f32 {
+        self.suppression.filter(|s| s.is_finite()).map_or(1.0, |s| s.clamp(0.0, 1.0))
+    }
+}
+
+/// A class's own movement over the shared [`MoveTuning`] (the original
+/// unit numbers set run speed to 7 m/s for every class).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MovementPatch {
+    /// m/s.
+    pub run_speed: Option<f32>,
+    pub strafe_speed: Option<f32>,
+    pub back_speed: Option<f32>,
+    pub sprint_speed: Option<f32>,
+    /// May the class sprint, and slide (crouching from a sprint)? Unset:
+    /// yes. The B2 does neither: [`MovementPatch::apply`] holds its sprint
+    /// at its run speed and never lets a slide start.
+    pub can_sprint: Option<bool>,
+    pub can_slide: Option<bool>,
+    /// The player's turn limit, degrees per second (unset: none). Bot turn
+    /// rates live in `battle-ai`'s profiles.
+    pub turn_limit_deg: Option<f32>,
+}
+
+impl MovementPatch {
+    /// Write the speeds set here into `to`. A class that may not sprint
+    /// sprints at its run speed, and one that may not slide never starts a
+    /// slide (its slide threshold is out of reach).
+    pub fn apply(&self, to: &mut MoveTuning) {
+        let ok = |v: &Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0);
+        if let Some(v) = ok(&self.run_speed) {
+            to.run_speed = v;
+        }
+        if let Some(v) = ok(&self.strafe_speed) {
+            to.strafe_speed = v;
+        }
+        if let Some(v) = ok(&self.back_speed) {
+            to.back_speed = v;
+        }
+        if let Some(v) = ok(&self.sprint_speed) {
+            to.sprint_speed = v;
+        }
+        if !self.can_sprint() {
+            to.sprint_speed = to.run_speed;
+        }
+        if !self.can_slide() {
+            to.slide_min_speed = f32::MAX;
+        }
+    }
+
+    pub fn can_sprint(&self) -> bool {
+        self.can_sprint.unwrap_or(true)
+    }
+
+    pub fn can_slide(&self) -> bool {
+        self.can_slide.unwrap_or(true) && self.can_sprint()
+    }
+}
+
+/// The damage a class takes per zone, as multipliers on whatever hits it
+/// (the target's side; [`DamageTuning`] is the shooter's). Unset zones
+/// take x1.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakenPatch {
+    pub head: Option<f32>,
+    pub torso: Option<f32>,
+    pub limb: Option<f32>,
+    /// Reserved for S3's grenades; unset.
+    pub explosive: Option<f32>,
+}
+
+impl TakenPatch {
+    /// The multiplier on a bolt that hits `zone`.
+    pub fn of(&self, zone: crate::hitbox::Zone) -> f32 {
+        let v = match zone {
+            crate::hitbox::Zone::Head => self.head,
+            crate::hitbox::Zone::Torso => self.torso,
+            crate::hitbox::Zone::Limb => self.limb,
+        };
+        v.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(1.0)
+    }
+}
+
+/// A point on the class's skeleton that bolts leave from: a joint, the
+/// point in the joint's frame and the barrel's direction in that frame
+/// (metres, scene space). The B2's barrel runs along its forearm, which is
+/// the forearm joint's +X, not its +Z: bolts fire along `forward`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirePoint {
+    pub joint: String,
+    pub offset: [f32; 3],
+    /// Unit vector along the barrel, in the joint's frame.
+    pub forward: [f32; 3],
 }
