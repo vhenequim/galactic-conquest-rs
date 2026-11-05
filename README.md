@@ -174,8 +174,9 @@ cargo run --release -p battle -- --bench 20        # frame rates over 20 s, then
     score says Republic and Separatists, a B1 death costs half a ticket
     (the score shows whole tickets, rounded up);
   - following a soldier shows its first-person arms: a B1's E-5, a B2's
-    arms (its gun is part of them), a clone's DC-15A. The sight point of
-    each first-person rifle is tuned on its own (`viewmodels`).
+    arms (its gun is part of them), a clone's DC-15A (the GCW follow view
+    still has none). The sight point of each first-person rifle is tuned
+    on its own (`viewmodels`).
 - Match settings: `--units` (soldiers on the field per team, the human
   counts), `--tickets`, `--difficulty` (`easy`, `normal`, `hard`, `elite`;
   default normal) take one value for both teams or one per side
