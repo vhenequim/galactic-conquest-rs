@@ -47,6 +47,11 @@ pub const BAND_NAMES: [&str; 4] = ["0-15", "15-40", "40-80", "80+"];
 const SHOT_TARGET_RADIUS: f32 = 3.0;
 /// The audit: a shot this close to an enemy needs line of sight...
 const AUDIT_RADIUS: f32 = 2.0;
+/// Any enemy this close to a flagged shot's line that the shooter knew of
+/// clears it (bots miss by a few metres), metres.
+const KNOWN_RADIUS: f32 = 5.0;
+/// Landings carry this far (as the bots hear them), metres.
+const LANDING_HEARD: f32 = 15.0;
 /// ...from the shooter, or from a team mate (callouts), at some point in
 /// the last this many seconds (the longest memory of a sighting, elite's).
 const AUDIT_SECONDS: f32 = 20.0;
@@ -184,6 +189,8 @@ pub struct Behaviour {
     /// The R1 reaction goal and "get eyes on".
     pub react: u32,
     pub eyes_on: u32,
+    /// Flanking (a squad's flank order).
+    pub flank: u32,
     /// Samples with a target.
     pub with_target: u32,
     /// Samples peeking left or right, and those of them with a target.
@@ -298,6 +305,8 @@ struct Tracker {
     ai_ms: Vec<f64>,
     /// Per soldier: when and where it last fired (the audit's hearing).
     last_shot: Vec<Option<(f32, Vec3)>>,
+    /// Each soldier's last footstep or landing: when, where and how far it carried.
+    last_step: Vec<Option<(f32, Vec3, f32)>>,
     /// Muzzles of the bolts in flight.
     bolts: HashMap<BoltId, Vec3>,
     /// Path failures per soldier.
@@ -322,6 +331,7 @@ impl Metrics {
                 spawned: vec![0; n],
                 first_hit: vec![None; n],
                 last_shot: vec![None; n],
+                last_step: vec![None; n],
                 path_fails: vec![0; n],
                 yaw: vec![None; n],
                 ..Default::default()
@@ -361,6 +371,12 @@ impl Metrics {
                         self.audit(m, *soldier, *origin, *dir);
                     }
                     self.state.last_shot[soldier.index()] = Some((now, *origin));
+                }
+                MatchEvent::Noise { source, pos, radius, kind } if *kind != battle_sim::events::NoiseKind::Gunshot => {
+                    let r = if *kind == battle_sim::events::NoiseKind::Land { LANDING_HEARD } else { *radius };
+                    if let Some(slot) = self.state.last_step.get_mut(source.index()) {
+                        *slot = Some((now, *pos, r));
+                    }
                 }
                 MatchEvent::Impact { bolt, point, on_target, .. } => {
                     if let Some(origin) = self.state.bolts.remove(bolt)
@@ -525,6 +541,8 @@ impl Metrics {
                 b.react += 1;
             } else if goal.starts_with("eyes on") {
                 b.eyes_on += 1;
+            } else if goal == "flank" {
+                b.flank += 1;
             }
             b.with_target += u32::from(d.target.is_some());
             if d.action == "peek left" || d.action == "peek right" {
@@ -616,10 +634,12 @@ impl Metrics {
     }
 
     /// Flags a bot shot passing within 2 m of an enemy when no enemy within
-    /// 3 m of the shot's line is one the shooter could know of: in sight of
-    /// the shooter or a team mate at some sample of the last 20 s, or heard
-    /// firing within earshot of the shooter in the last 6 s. (A shot at a
-    /// visible enemy that passes nearer a hidden one is not flagged.)
+    /// 5 m of the shot's line is one the shooter could know of: in sight of
+    /// the shooter or a team mate at some sample of the last 20 s, heard
+    /// firing within earshot of the shooter in the last 6 s, or heard
+    /// walking or landing within its noise's radius of the shooter in that
+    /// time. (A shot at a known enemy that passes nearer a hidden one, a
+    /// miss of a few metres, is not flagged.)
     fn audit(&mut self, m: &Match, shooter: SoldierId, origin: Vec3, dir: Vec3) {
         let Some(s) = m.soldier(shooter) else { return };
         let world = m.world();
@@ -633,7 +653,7 @@ impl Metrics {
                 let c = o.chest();
                 let along = (c - origin).dot(dir);
                 let miss = (origin + dir * along).distance(c);
-                (along >= 0.0 && along <= reach + SHOT_TARGET_RADIUS && miss <= SHOT_TARGET_RADIUS).then_some((o, miss))
+                (along >= 0.0 && along <= reach + KNOWN_RADIUS && miss <= KNOWN_RADIUS).then_some((o, miss))
             })
             .collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -656,6 +676,13 @@ impl Metrics {
                 if d <= GUNSHOT_BLOCKED || (d <= GUNSHOT_CLEAR && world.clear_line(from, s.eye())) {
                     return true;
                 }
+            }
+            // Heard walking or landing close enough.
+            if let Some((at, pos, r)) = self.state.last_step[o.id.index()]
+                && m.time() - at <= HEARD_SECONDS
+                && pos.distance(s.eye()) <= r
+            {
+                return true;
             }
             let oi = o.id.index();
             let seen_by = |snap: &Vec<Option<Sighting>>, viewer: usize| match (snap.get(viewer), snap.get(oi)) {

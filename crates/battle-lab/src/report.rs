@@ -118,8 +118,8 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
     out.push_str(
         "| victims | n | G1 first move (median) | moving within 0.6 s | G2 moved in 1 s (median) | G3 hidden or in \
          cover by 2 s | at its cover spot by 2 s | G4 exposed in 3 s (median) | G5 alive at 3 s | G6 fire back \
-         within 3 s | fire back (median) | reached cover | first shot after cover (median) \
-         |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+         within 3 s | fire back (median) | reached cover | first shot after cover (median) | G1 change of motion \
+         (median) | changed within 0.6 s |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     type HitFilter = Box<dyn Fn(&HitEpisode) -> bool>;
     let groups: [(&str, HitFilter); 3] = [
@@ -131,12 +131,13 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
         let g: Vec<&HitEpisode> = hits.iter().copied().filter(|e| keep(e)).collect();
         let n = g.len();
         let first: Vec<f32> = g.iter().map(|e| e.first_move.unwrap_or(f32::INFINITY)).collect();
+        let shift: Vec<f32> = g.iter().map(|e| e.first_shift.unwrap_or(f32::INFINITY)).collect();
         let fire: Vec<f32> = g.iter().filter_map(|e| e.fire_back.filter(|t| *t <= 3.0)).collect();
         let gap: Vec<f32> = g.iter().filter_map(|e| Some(e.shot_after_arrive? - e.arrive?)).collect();
         let moved: Vec<f32> = g.iter().map(|e| e.moved_1s).collect();
         let exposed: Vec<f32> = g.iter().map(|e| e.exposed_3s).collect();
         out.push_str(&format!(
-            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {name} | {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             secs(median(&first).filter(|m| m.is_finite())),
             share(first.iter().filter(|&&t| t <= 0.6).count(), n),
             median(&moved).map_or("-".into(), |m| format!("{m:.2} m")),
@@ -148,6 +149,8 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
             secs(median(&fire)),
             share(g.iter().filter(|e| e.arrive.is_some()).count(), n),
             secs(median(&gap)),
+            secs(median(&shift).filter(|m| m.is_finite())),
+            share(shift.iter().filter(|&&t| t <= 0.6).count(), n),
         ));
     }
     let allies: Vec<&AllyEpisode> = reports.iter().flat_map(|r| r.metrics.react.allies.iter()).collect();
@@ -218,7 +221,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
          - G10 moving to cover with a target, standing still: {} of {} ticks\n\
          - G11 frozen cover episodes: {} of {}\n\
          - G12 cover switches per bot-minute: {:.2}\n\
-         - G13 investigate share {}; react share {}; eyes-on share {}\n\
+         - G13 investigate share {}; react share {}; eyes-on share {}; flank share {}\n\
          - reaction-goal entries per bot-minute {:.2}, take-cover entries {:.2}; left cover then re-hit by the same \
          attacker within 10 s: {} of {}\n\
          - threat levels (calm / alert / danger / pinned): {} / {} / {} / {}; sprinting near posts {}\n\
@@ -233,6 +236,7 @@ pub fn reactions(title: &str, reports: &[MatchReport]) -> String {
         share(bsum(&|b| b.investigate), samples),
         share(bsum(&|b| b.react), samples),
         share(bsum(&|b| b.eyes_on), samples),
+        share(bsum(&|b| b.flank), samples),
         sum(&|x| x.react_entries) as f32 / minutes.max(1e-3),
         sum(&|x| x.cover_entries) as f32 / minutes.max(1e-3),
         share(sum(&|x| x.rehits), sum(&|x| x.cover_leaves)),

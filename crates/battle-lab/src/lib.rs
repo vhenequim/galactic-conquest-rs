@@ -475,7 +475,10 @@ mod tests {
         assert_eq!(a.ticks, 720);
         assert_eq!(a.state_hash, b.state_hash);
         assert_eq!(a.reason, "time cap");
-        assert_eq!(a.metrics.spawns, 16, "every soldier spawns once bots walk off their spawn points");
+        // On this small arena the fight starts at the posts within the 6 s:
+        // a bot fighting from its post may still stand on one of its four
+        // spawn points (the simulation's own test checks the free-point rule).
+        assert!(a.metrics.spawns >= 15, "soldiers spawn once bots walk off their spawn points: {}", a.metrics.spawns);
     }
 
     #[test]

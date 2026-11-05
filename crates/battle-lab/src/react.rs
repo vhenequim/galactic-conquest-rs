@@ -47,6 +47,8 @@ pub const ALLY_RANGE: f32 = 30.0;
 pub const FIRE_RADIUS: f32 = 3.0;
 /// Moving faster than this counts as moving, m/s.
 pub const MOVE_SPEED: f32 = 2.0;
+/// A heading this far off the motion at the hit is a change of motion, degrees.
+pub const SHIFT_ANGLE: f32 = 45.0;
 /// Crouched this close to its cover spot counts as in cover, metres.
 pub const COVER_RADIUS: f32 = 1.5;
 /// A cover episode with no shot and no move for this long while an enemy
@@ -82,6 +84,10 @@ pub struct HitEpisode {
     pub angle: f32,
     /// First tick moving over 2 m/s in a cover or reaction goal, or hidden.
     pub first_move: Option<f32>,
+    /// First visible change of motion (the R1 review's G1): over 2 m/s on a
+    /// heading at least 45 degrees off the motion at the hit (or starting
+    /// from under 1 m/s), crouching when it stood, or hidden.
+    pub first_shift: Option<f32>,
     /// Distance from the hit spot at +1 s (or at death).
     pub moved_1s: f32,
     /// Hidden, or crouched within 1.5 m of its cover spot, at +2 s (or at death).
@@ -181,6 +187,9 @@ struct Active {
     start: Vec3,
     /// The attacker's eye, last seen alive.
     eye: Vec3,
+    /// The victim's horizontal velocity and stance at the hit.
+    vel0: Vec3,
+    crouched0: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +310,8 @@ impl Reactions {
                             attacker: *shooter,
                             start: v.mover.feet,
                             eye: a.eye(),
+                            vel0: flat(v.mover.velocity),
+                            crouched0: v.mover.crouched,
                         });
                     }
                     let event = self.state.events;
@@ -412,6 +423,11 @@ impl Reactions {
             let covering = b.is_some_and(|b| COVER_GOALS.contains(&b.goal));
             if ep.first_move.is_none() && ((speed > MOVE_SPEED && covering) || hidden) {
                 ep.first_move = Some(rel);
+            }
+            let vel = flat(v.mover.velocity);
+            let turned = speed > MOVE_SPEED && (a.vel0.length() < 1.0 || angle(vel, a.vel0) >= SHIFT_ANGLE);
+            if ep.first_shift.is_none() && rel > 0.0 && (turned || (v.mover.crouched && !a.crouched0) || hidden) {
+                ep.first_shift = Some(rel);
             }
             if rel <= 1.0 {
                 ep.moved_1s = flat(v.mover.feet - a.start).length();
