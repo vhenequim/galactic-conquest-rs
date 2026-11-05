@@ -126,6 +126,8 @@ enum Target {
     Still,
     Strafe,
     Run,
+    /// The target is a bot too and fights back (gate C9; --era cw)
+    Fight,
 }
 
 #[derive(Subcommand)]
@@ -188,7 +190,7 @@ enum Command {
         /// Metres, one series each (comma-separated)
         #[arg(long, value_delimiter = ',', default_value = "25")]
         range: Vec<f32>,
-        /// still, strafe or run, one series each (comma-separated)
+        /// still, strafe, run or fight, one series each (comma-separated)
         #[arg(long, value_enum, value_delimiter = ',', default_value = "still")]
         target: Vec<Target>,
         #[arg(long, default_value_t = 200)]
@@ -528,6 +530,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                                 Target::Still => DuelTarget::Still,
                                 Target::Strafe => DuelTarget::Strafe,
                                 Target::Run => DuelTarget::Run,
+                                Target::Fight => DuelTarget::Fight,
                             },
                             trials,
                             seed,
@@ -549,7 +552,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 println!(
                     "{}{difficulty} at {range} m, {} target: {} trials, hit rate {:.1}% ({}/{}), head share {:.1}%, \
-                     kills {}, time to kill {:.2} s, reaction {:.2} s, first shot {:.2} s{}",
+                     damage per shot {:.1}, kills {}, time to kill {:.2} s, reaction {:.2} s, first shot {:.2} s{}{}",
                     p.map_or(String::new(), |p| format!("{} ", p.name())),
                     format!("{t:?}").to_ascii_lowercase(),
                     r.trials,
@@ -557,11 +560,23 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     r.hits,
                     r.shots,
                     100.0 * r.headshots as f32 / r.hits.max(1) as f32,
+                    r.damage_per_shot(),
                     r.kills,
                     r.time_to_kill,
                     r.reaction,
                     r.first_shot,
                     if r.rig_hitboxes { ", rig hitboxes" } else { ", mannequin hitboxes" },
+                    if matches!(t, Target::Fight) {
+                        format!(
+                            ", won {} lost {} drawn {} ({:.1}% won)",
+                            r.kills,
+                            r.losses,
+                            r.trials - r.kills - r.losses,
+                            100.0 * r.kills as f32 / r.trials.max(1) as f32
+                        )
+                    } else {
+                        String::new()
+                    },
                 );
             }
             Ok(if failed { ExitCode::from(2) } else { ExitCode::SUCCESS })

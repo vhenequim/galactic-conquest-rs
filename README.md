@@ -510,7 +510,10 @@ how soon its friends respond and when the squad fires back
 the same shooter in your slot for whole matches. `duel --era cw --pair`
 duels one class against another (clone-b1, clone-b2, b1-clone, b2-clone)
 on the Clone Wars arena with the classes' real hitboxes and prints the
-hit rate, head share, time to kill and reaction. `gunplay` fires bursts with each team's rifle at a
+hit rate, head share, damage per shot (each hit capped at the target's
+health), time to kill and reaction; `--target fight` makes the target a
+bot that fights back from its mark and counts who wins (gate C9: `duel
+--era cw --pair clone-b1 --range 30 --target fight --trials 1000`). `gunplay` fires bursts with each team's rifle at a
 torso-sized target at each range (standing, crouched, aimed, from the
 hip, strafing, after letting go of the keys, after a counter-strafe) and
 prints the hit chance by shot number.
