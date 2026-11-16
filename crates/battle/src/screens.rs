@@ -915,6 +915,7 @@ mod tests {
             killer: Some(SoldierId(0)),
             zone: Some(Zone::Head),
             distance: 20.0,
+            cause: battle_sim::events::DeathCause::Headshot,
         };
         let line: Vec<String> = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
         assert_eq!(line, ["IMP-01", " [E-11] ", "ALL-02", "  HEADSHOT"]);
@@ -938,7 +939,13 @@ mod tests {
             n.strip_prefix(prefix).is_some_and(|d| d.len() == digits && d.chars().all(|c| c.is_ascii_digit()))
         };
         assert!(sign(&name(me), "CT-", 4) && sign(&name(b1), "B1-", 3) && sign(&name(b2), "B2-", 3));
-        let e = MatchEvent::Killed { victim: b1, killer: Some(me), zone: Some(Zone::Head), distance: 20.0 };
+        let e = MatchEvent::Killed {
+            victim: b1,
+            killer: Some(me),
+            zone: Some(Zone::Head),
+            distance: 20.0,
+            cause: battle_sim::events::DeathCause::Headshot,
+        };
         let line: Vec<String> = feed_line(&m, &e).unwrap().into_iter().map(|(s, _)| s).collect();
         assert_eq!(line, [name(me), " [DC-15A] ".into(), name(b1), "  HEADSHOT".into()]);
         assert_eq!((weapon_short(&m, b1), weapon_short(&m, b2)), ("E-5".into(), "B2".into()));

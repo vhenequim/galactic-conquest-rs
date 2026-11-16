@@ -880,3 +880,11 @@ impl Agents for Brains {
 
 #[cfg(test)]
 mod tests;
+
+// S3 build modules: each owns one test file (`docs/design/s3-classes.md` 9.6).
+#[cfg(test)]
+mod tests_arms;
+#[cfg(test)]
+mod tests_orders;
+#[cfg(test)]
+mod tests_support;

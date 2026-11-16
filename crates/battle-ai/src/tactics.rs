@@ -42,6 +42,13 @@ pub enum Purpose {
     /// threat and, when the threat can see the bot, breaking its line
     /// within [`REACT_BREAK`].
     React,
+    /// S3 (`docs/design/s3-classes.md` 3.6): a sniper spot with long lines
+    /// to the objective's approaches. The skeleton scores it as [`Purpose::Cover`];
+    /// the arms module gives it its own score.
+    Overwatch,
+    /// S3 (1.8): a cover spot near a held point. The skeleton scores it as
+    /// [`Purpose::Cover`]; the squads-orders module filters spots by the point.
+    Hold,
 }
 
 /// A reaction's path must leave the threat's sight within this when the
@@ -323,7 +330,7 @@ pub fn evaluate(ev: &Evaluation<'_>, rng: &mut SimRng) -> Option<Spot> {
             segment_distance(p, p + Vec3::Y, *f + Vec3::Y * STAND_CHEST, primary) > 1.5 || f.distance(p) < 0.5
         });
         match ev.purpose {
-            Purpose::Cover | Purpose::Flank => {
+            Purpose::Cover | Purpose::Flank | Purpose::Overwatch | Purpose::Hold => {
                 if covered {
                     score += 3.0;
                     // A peek pose that sees the threat (the poses the bot will use).

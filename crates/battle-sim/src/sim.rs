@@ -68,7 +68,7 @@ use crate::ids::{BoltId, PostId, SoldierId, TeamId, Tick};
 use crate::movement::{MoveEvents, MoveInput, MoveState};
 use crate::rng::{SimRng, tag};
 use crate::setup::{HitboxMode, MatchConfig, MatchSetup};
-use crate::soldier::{Control, Life, Score, Soldier, SoldierInput};
+use crate::soldier::{Control, Life, PlayerOrder, Score, Soldier, SoldierInput};
 use crate::support::Interaction;
 use crate::tuning::SimTuning;
 use crate::view::MatchView;
@@ -215,6 +215,9 @@ pub struct Match {
     pool: Option<Arc<rayon::ThreadPool>>,
     input_log: Vec<InputRecord>,
     last_logged: Vec<Option<SoldierInput>>,
+    /// Each soldier's order input last tick: a new `Some` becomes a
+    /// [`MatchEvent::Order`] (S3, the human's fireteam orders).
+    last_orders: Vec<Option<PlayerOrder>>,
     times: PhaseTimes,
     // S3.
     /// Revives and repairs in progress, in actor id order (t3-support).
@@ -340,6 +343,7 @@ impl Match {
             pool,
             input_log: Vec::new(),
             last_logged: vec![None; n],
+            last_orders: vec![None; n],
             times: PhaseTimes::default(),
             interactions: Vec::new(),
             grenades: Vec::new(),
@@ -410,6 +414,7 @@ impl Match {
         };
         agents.think(&view, &mut self.inputs);
         lap(&mut times.think);
+        self.order_events();
 
         // 3. Spawns (sim/spawn.rs).
         self.spawn_phase(agents, dt);
@@ -742,6 +747,23 @@ impl Match {
             None => {
                 for (i, (s, ex)) in self.soldiers.iter_mut().zip(self.extra.iter_mut()).enumerate() {
                     pose_one(i, s, ex);
+                }
+            }
+        }
+    }
+
+    /// A human's order input that changed to `Some` this tick is an order
+    /// to its fireteam (`docs/design/s3-classes.md` 1.8): the app holds it
+    /// for a few frames, so it counts once.
+    fn order_events(&mut self) {
+        for ((input, s), last) in self.inputs.iter().zip(&self.soldiers).zip(&mut self.last_orders) {
+            if input.order != *last {
+                *last = input.order;
+                if let Some(order) = input.order
+                    && s.control == Control::Human
+                    && s.on_field()
+                {
+                    self.events.push(MatchEvent::Order { from: s.id, order });
                 }
             }
         }
@@ -1319,6 +1341,25 @@ mod tests {
         // Spawned soldiers stand inside their own capture region.
         assert_eq!(m.conquest().posts[0].present[0], 4);
         assert_eq!(m.conquest().posts[1].present[1], 4);
+    }
+
+    /// S3: a human's order input becomes one `Order` event when it changes
+    /// to `Some`, not one per tick it is held.
+    #[test]
+    fn a_held_order_input_is_one_order_event() {
+        let mut m = arena_match(true, 1);
+        let me = m.human().expect("a human");
+        m.request_spawn(me, PostId(0)).unwrap();
+        m.step(&mut NoAgents);
+        let orders =
+            |m: &mut Match| m.step(&mut NoAgents).iter().filter(|e| matches!(e, MatchEvent::Order { .. })).count();
+        let order = SoldierInput { order: Some(PlayerOrder::Regroup), ..Default::default() };
+        m.set_input(me, order);
+        assert_eq!((orders(&mut m), orders(&mut m), orders(&mut m)), (1, 0, 0));
+        m.set_input(me, SoldierInput::default());
+        assert_eq!(orders(&mut m), 0);
+        m.set_input(me, order);
+        assert_eq!(orders(&mut m), 1);
     }
 
     #[test]
