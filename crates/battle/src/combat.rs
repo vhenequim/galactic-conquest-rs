@@ -214,7 +214,7 @@ pub fn route_events(
     let real = real.single().ok().map(|f| f.tuning(t));
     for SimEvent(e) in events.read() {
         match e {
-            MatchEvent::Shot { soldier, bolt, origin, dir } => {
+            MatchEvent::Shot { soldier, bolt, origin, dir, .. } => {
                 let Some(s) = m.soldier(*soldier) else { continue };
                 // A followed soldier's bolts leave its first-person rifle
                 // when it has one (the B2's arms have none).

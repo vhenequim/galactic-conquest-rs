@@ -242,6 +242,10 @@ pub fn summary(title: &str, reports: &[MatchReport]) -> String {
         alive_ratio(reports).map_or("-".into(), |v| format!("{v:.2}")),
     ));
     out.push_str(&class_table(reports));
+    // S3, one owner each (`metrics/{support,arms,orders}.rs`).
+    out.push_str(&crate::metrics::support::summary(reports));
+    out.push_str(&crate::metrics::arms::summary(reports));
+    out.push_str(&crate::metrics::orders::summary(reports));
     out
 }
 

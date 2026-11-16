@@ -157,7 +157,49 @@ pub struct TeamSetup {
     pub difficulty: Difficulty,
     /// `SetTeamAggressiveness`, when the mission sets it.
     pub aggressiveness: Option<f32>,
+    /// What happens at zero health (T3): the era side's rule; `Destroyed`
+    /// on the era-less path ([`MatchSetup::from_scene`]).
+    #[serde(default = "default_zero_health")]
+    pub zero_health: ZeroHealth,
+    /// How the dead come back (T3): the era side's waves; the individual
+    /// wait (`conquest.respawn_wait`) on the era-less path.
+    #[serde(default)]
+    pub respawn: Respawn,
+    /// The classes a human may pick on the spawn screen, with their limits
+    /// (S3; empty: no pick, the team's main class).
+    #[serde(default)]
+    pub menu: Vec<MenuEntry>,
 }
+
+fn default_zero_health() -> ZeroHealth {
+    ZeroHealth::Destroyed
+}
+
+/// How a team's dead come back (T3, `docs/design/s3-classes.md` 1.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Respawn {
+    /// Each soldier `conquest.respawn_wait` seconds after its death (S2).
+    #[default]
+    Individual,
+    /// Everyone ready at the team's next wave: every `seconds` from the
+    /// start of the match.
+    Waves { seconds: f32 },
+}
+
+impl Respawn {
+    /// The tick of the first wave at or after `from` (a wave is `k x seconds`
+    /// from tick 0, k >= 1); `None` for [`Respawn::Individual`].
+    pub fn wave_at_or_after(self, from: crate::ids::Tick, dt: f32) -> Option<crate::ids::Tick> {
+        let Respawn::Waves { seconds } = self else { return None };
+        let period = ((seconds / dt).round() as crate::ids::Tick).max(1);
+        Some(from.div_ceil(period).max(1) * period)
+    }
+}
+
+/// A class on a side's spawn menu and how many of the side may play it at
+/// once (`None`: no limit). `("rep_inf_ep3_sniper", Some(3))`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MenuEntry(pub String, pub Option<u16>);
 
 /// A whole match: teams, the human's team and the seed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +278,9 @@ impl MatchSetup {
                 classes: Vec::new(),
                 squad_size: default_squad_size(),
                 display: None,
+                zero_health: ZeroHealth::Destroyed,
+                respawn: Respawn::Individual,
+                menu: Vec::new(),
                 side,
             })
         };
@@ -304,6 +349,18 @@ impl MatchSetup {
                 tickets: o.tickets.get(&side, id).unwrap_or(clamp(t.tickets, 100)).max(1),
                 difficulty: o.difficulty.get(&side, id).unwrap_or_default(),
                 aggressiveness: t.aggressiveness,
+                zero_health: rules.on_zero_health,
+                respawn: if rules.wave_seconds > 0.0 {
+                    Respawn::Waves { seconds: rules.wave_seconds }
+                } else {
+                    Respawn::Individual
+                },
+                menu: rules
+                    .menu
+                    .iter()
+                    .map(|m| MenuEntry(m.0.to_ascii_lowercase(), m.1))
+                    .filter(|_| o.class.get(&side, id).is_none())
+                    .collect(),
                 side,
             })
         };
@@ -350,7 +407,9 @@ impl MatchSetup {
         before + self.team_classes(team).iter().position(|c| *c == mine).unwrap_or(0)
     }
 
-    /// One team's distinct classes in soldier order.
+    /// One team's distinct classes in soldier order, then the menu's classes
+    /// no soldier starts with (S3), so indices of the soldiers' classes never
+    /// move.
     fn team_classes(&self, team: TeamId) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for n in 0..usize::from(self.team(team).units).max(1) {
@@ -359,7 +418,26 @@ impl MatchSetup {
                 out.push(c);
             }
         }
+        for m in &self.team(team).menu {
+            if !out.contains(&m.0.as_str()) {
+                out.push(&m.0);
+            }
+        }
         out
+    }
+
+    /// The index in [`MatchSetup::class_names`] of `class` on `team`'s side
+    /// (`None`: the team does not play it).
+    pub fn class_index_of(&self, team: TeamId, class: &str) -> Option<usize> {
+        let before: usize = self.teams[..team.slot()].iter().map(|t| self.team_classes(t.team).len()).sum();
+        let class = class.to_ascii_lowercase();
+        self.team_classes(team).iter().position(|c| *c == class).map(|i| before + i)
+    }
+
+    /// The menu limit of `class` on `team` (`Some(None)`: on the menu with no
+    /// limit; `None`: not on the menu).
+    pub fn menu_limit(&self, team: TeamId, class: &str) -> Option<Option<u16>> {
+        self.team(team).menu.iter().find(|m| m.0.eq_ignore_ascii_case(class)).map(|m| m.1)
     }
 }
 
@@ -465,9 +543,12 @@ pub struct SideRules {
     pub extra_classes: Vec<String>,
     pub squad: SquadRules,
     pub on_zero_health: ZeroHealth,
-    /// Seconds between spawn waves (T3).
+    /// Seconds between spawn waves (T3); 0: the individual wait.
     pub wave_seconds: f32,
     pub bolts: BoltColours,
+    /// The classes a human may pick, with limits (S3; empty: none).
+    #[serde(default)]
+    pub menu: Vec<MenuEntry>,
 }
 
 /// A class and its share of a side's soldiers.
@@ -487,7 +568,16 @@ pub struct SquadRules {
     pub min_for_special: u16,
     /// At most this many of a class on the field per side (8 B2s).
     pub alive_cap: BTreeMap<String, u16>,
+    /// S3: classes given to some squads only, in this order after the main
+    /// class and before [`SquadRules::per_squad`]'s: a class and the squad
+    /// indices (0-based) that get one. Empty before S3.
+    #[serde(default)]
+    pub slots: Vec<SlotRule>,
 }
+
+/// One class given to the listed squads (S3): `("rep_inf_ep3_sniper", [0, 3])`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlotRule(pub String, pub Vec<u16>);
 
 /// How a squad moves and fights (the doctrines of `clone-wars.md` 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,10 +622,12 @@ impl Era {
                 per_squad: BTreeMap::new(),
                 min_for_special: 4,
                 alive_cap: BTreeMap::new(),
+                slots: vec![],
             },
             on_zero_health: ZeroHealth::Downed,
             wave_seconds: 12.0,
             bolts: BoltColours::Ordnance,
+            menu: vec![],
         };
         let cis = SideRules {
             display: "Separatists".into(),
@@ -548,10 +640,12 @@ impl Era {
                 per_squad: BTreeMap::from([("cis_inf_rifleman".into(), 1)]),
                 min_for_special: 4,
                 alive_cap: BTreeMap::from([("cis_inf_rifleman".into(), 8)]),
+                slots: vec![],
             },
             on_zero_health: ZeroHealth::Destroyed,
             wave_seconds: 15.0,
             bolts: BoltColours::Ordnance,
+            menu: vec![],
         };
         Era {
             name: "Clone Wars".into(),
@@ -577,10 +671,12 @@ impl Era {
                 per_squad: BTreeMap::new(),
                 min_for_special: 4,
                 alive_cap: BTreeMap::new(),
+                slots: vec![],
             },
             on_zero_health: ZeroHealth::Downed,
             wave_seconds: 12.0,
             bolts: BoltColours::Team,
+            menu: vec![],
         };
         Era {
             name: "Galactic Civil War".into(),
@@ -595,13 +691,68 @@ impl Era {
         }
     }
 
-    /// A built-in era by key: `cw` (or its name, "Clone Wars") or `gcw`
-    /// ("Galactic Civil War"), case-insensitive. The app's era files
-    /// (`crates/battle/assets/eras`) hold the same values.
+    /// The Clone Wars with the S3 classes (`docs/design/s3-classes.md` 1.7),
+    /// `--era cw-s3` while S3 is built; integration makes it the default
+    /// `cw`. The same 24 against 25 as [`Era::clone_wars`], now per fireteam
+    /// `[rifleman, rifleman, engineer-medic, X]` (X: sniper in fireteams 1
+    /// and 4, heavy in 2, 3 and 5, rifleman in 6) and per CIS squad
+    /// `[B1, B1, B1 engineer, X, B2]` (X: rocketeer in squads 1, 3 and 5,
+    /// sniper in 2 and 4). Menu limits are the composition plus one, so the
+    /// human may always take any clone class without a bot giving way.
+    pub fn clone_wars_s3() -> Era {
+        let mut era = Era::clone_wars();
+        era.name = "Clone Wars S3".into();
+        let rep = era.sides.get_mut("rep").expect("the Republic");
+        rep.roster = vec![
+            RosterEntry("rep_inf_ep3_rifleman".into(), 0.54),
+            RosterEntry("rep_inf_ep3_engineer".into(), 0.25),
+            RosterEntry("rep_inf_ep3_sniper".into(), 0.08),
+            RosterEntry("rep_inf_ep3_rocketeer".into(), 0.13),
+        ];
+        rep.squad.slots = vec![
+            SlotRule("rep_inf_ep3_engineer".into(), vec![0, 1, 2, 3, 4, 5]),
+            SlotRule("rep_inf_ep3_sniper".into(), vec![0, 3]),
+            SlotRule("rep_inf_ep3_rocketeer".into(), vec![1, 2, 4]),
+        ];
+        rep.menu = vec![
+            MenuEntry("rep_inf_ep3_rifleman".into(), None),
+            MenuEntry("rep_inf_ep3_engineer".into(), Some(7)),
+            MenuEntry("rep_inf_ep3_sniper".into(), Some(3)),
+            MenuEntry("rep_inf_ep3_rocketeer".into(), Some(4)),
+        ];
+        let cis = era.sides.get_mut("cis").expect("the CIS");
+        cis.roster = vec![
+            RosterEntry("cis_inf_marine".into(), 0.4),
+            RosterEntry("cis_inf_rifleman".into(), 0.2),
+            RosterEntry("cis_inf_engineer".into(), 0.2),
+            RosterEntry("cis_inf_rocketeer".into(), 0.12),
+            RosterEntry("cis_inf_sniper".into(), 0.08),
+        ];
+        cis.squad.slots = vec![
+            SlotRule("cis_inf_engineer".into(), vec![0, 1, 2, 3, 4]),
+            SlotRule("cis_inf_rocketeer".into(), vec![0, 2, 4]),
+            SlotRule("cis_inf_sniper".into(), vec![1, 3]),
+        ];
+        cis.menu = vec![
+            MenuEntry("cis_inf_marine".into(), None),
+            MenuEntry("cis_inf_engineer".into(), Some(6)),
+            MenuEntry("cis_inf_rocketeer".into(), Some(4)),
+            MenuEntry("cis_inf_sniper".into(), Some(3)),
+            // Bots only (the squads place them; 8 alive at most).
+            MenuEntry("cis_inf_rifleman".into(), Some(0)),
+        ];
+        era
+    }
+
+    /// A built-in era by key: `cw` (or its name, "Clone Wars"), `cw-s3`
+    /// ("Clone Wars S3") or `gcw` ("Galactic Civil War"), case-insensitive.
+    /// The app's era files (`crates/battle/assets/eras`) hold the same
+    /// values.
     pub fn named(key: &str) -> Option<Era> {
         let k = key.trim().to_ascii_lowercase().replace(['_', '-'], " ");
         match k.as_str() {
             "cw" | "clone wars" => Some(Era::clone_wars()),
+            "cw s3" | "clone wars s3" => Some(Era::clone_wars_s3()),
             "gcw" | "galactic civil war" => Some(Era::galactic_civil_war()),
             _ => None,
         }
@@ -654,6 +805,12 @@ impl SideRules {
             left -= n;
             let mut squad: Vec<String> = Vec::with_capacity(usize::from(n));
             if n >= self.squad.min_for_special {
+                let k = out.len() as u16;
+                for SlotRule(class, squads) in &self.squad.slots {
+                    if squads.contains(&k) && squad.len() < usize::from(n) {
+                        squad.push(class.clone());
+                    }
+                }
                 for (class, &count) in &self.squad.per_squad {
                     for _ in 0..count {
                         let cap = self.squad.alive_cap.get(class).copied().unwrap_or(u16::MAX);
@@ -863,5 +1020,65 @@ mod tests {
         let (cw, gcw) = (Era::clone_wars(), Era::galactic_civil_war());
         assert_eq!((cw.hitboxes, gcw.hitboxes), (HitboxFit::Model, HitboxFit::Equal));
         assert_eq!((cw.player_bonus, gcw.player_bonus), ([0; 4], [0; 4]));
+        assert_eq!(Era::named("cw-s3"), Some(Era::clone_wars_s3()));
+        assert_eq!(Era::named("CW_S3"), Some(Era::clone_wars_s3()));
+        assert_eq!(Era::for_mission("tat2c_con"), Some(Era::clone_wars()), "tat2c_con stays the CW1b era");
+    }
+
+    /// S3 (`docs/design/s3-classes.md` 1.7): squads from slots, the menu
+    /// and the T3 rules copied into the teams.
+    #[test]
+    fn the_s3_era_composes_squads_from_slots() {
+        const ENG: &str = "rep_inf_ep3_engineer";
+        const SNI: &str = "rep_inf_ep3_sniper";
+        const HVY: &str = "rep_inf_ep3_rocketeer";
+        let era = Era::clone_wars_s3();
+        let rep = era.side("rep").unwrap();
+        let teams = rep.squads(24);
+        let count = |sq: &[Vec<String>], c: &str| sq.iter().flatten().filter(|x| *x == c).count();
+        assert_eq!(teams.len(), 6);
+        assert_eq!([CLONE, ENG, SNI, HVY].map(|c| count(&teams, c)), [13, 6, 2, 3]);
+        assert_eq!(teams[0], [CLONE, CLONE, ENG, SNI]);
+        assert_eq!(teams[1], [CLONE, CLONE, ENG, HVY]);
+        assert_eq!(teams[5], [CLONE, CLONE, CLONE, ENG]);
+        let cis = era.side("cis").unwrap();
+        let squads = cis.squads(25);
+        let (eng, rkt, sni) = ("cis_inf_engineer", "cis_inf_rocketeer", "cis_inf_sniper");
+        assert_eq!([B1, eng, rkt, sni, B2].map(|c| count(&squads, c)), [10, 5, 3, 2, 5]);
+        assert_eq!(squads[0], [B1, B1, eng, rkt, B2]);
+        assert_eq!(squads[1], [B1, B1, eng, sni, B2]);
+        // The CW1b era keeps its squads: no slots, no menu.
+        let cw = Era::clone_wars();
+        assert!(cw.sides.values().all(|s| s.squad.slots.is_empty() && s.menu.is_empty()));
+
+        let scene = battle_scene::test_arena_cw();
+        let s = MatchSetup::from_era(&scene, &era, &MatchOverrides::default(), true).unwrap();
+        assert_eq!((s.teams[0].zero_health, s.teams[1].zero_health), (ZeroHealth::Downed, ZeroHealth::Destroyed));
+        assert_eq!(s.teams[0].respawn, Respawn::Waves { seconds: 12.0 });
+        assert_eq!(s.teams[1].respawn, Respawn::Waves { seconds: 15.0 });
+        assert_eq!(s.class_of(TeamId::ONE, 0), CLONE, "the human starts as a rifleman");
+        assert_eq!(s.class_names(), [CLONE, ENG, SNI, HVY, B1, eng, rkt, B2, sni]);
+        assert_eq!(s.class_index_of(TeamId::TWO, "CIS_INF_SNIPER"), Some(8));
+        assert_eq!(s.class_index_of(TeamId::ONE, B1), None);
+        assert_eq!(s.menu_limit(TeamId::ONE, SNI), Some(Some(3)));
+        assert_eq!(s.menu_limit(TeamId::ONE, CLONE), Some(None));
+        assert_eq!(s.menu_limit(TeamId::TWO, B2), Some(Some(0)));
+        // A class override plays one class: no menu.
+        let o = MatchOverrides { class: "rep=rep_inf_ep3_sniper".parse().unwrap(), ..Default::default() };
+        let s = MatchSetup::from_era(&scene, &era, &o, false).unwrap();
+        assert!(s.teams[0].menu.is_empty() && !s.teams[1].menu.is_empty());
+        // The era-less path: destroyed at zero health, the individual wait.
+        let s = MatchSetup::from_scene(&battle_scene::test_arena(), &MatchOverrides::default(), true).unwrap();
+        assert!(s.teams.iter().all(|t| t.zero_health == ZeroHealth::Destroyed && t.respawn == Respawn::Individual));
+    }
+
+    #[test]
+    fn waves_come_every_interval_from_the_start() {
+        let dt = 1.0 / 120.0;
+        let w = Respawn::Waves { seconds: 12.0 };
+        assert_eq!(w.wave_at_or_after(0, dt), Some(1440));
+        assert_eq!(w.wave_at_or_after(1440, dt), Some(1440));
+        assert_eq!(w.wave_at_or_after(1441, dt), Some(2880));
+        assert_eq!(Respawn::Individual.wave_at_or_after(5, dt), None);
     }
 }

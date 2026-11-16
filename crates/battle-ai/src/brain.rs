@@ -17,6 +17,17 @@
 //! Friends' hits, deaths and callouts alert a bot: it turns to the
 //! estimate and gets eyes on it or takes cover ([`Goal::EyesOn`]); a bot
 //! that only saw a friend hit fights an enemy it sees instead of hiding.
+//!
+//! S3 (`docs/design/s3-classes.md` section 3) hangs its behaviour on hooks
+//! here, one child module per build module, so none of them edits this
+//! file: [`support`] (revive, repair, downed bots, the finishing rule),
+//! [`arms`] (slots, rockets, grenades, evading, sniper overwatch, packs)
+//! and [`orders`] (the human's fireteam orders). Each keeps its per-bot
+//! state in a field of [`Bot`] and its numbers in a sub-profile.
+
+pub mod arms;
+pub mod orders;
+pub mod support;
 
 use battle_nav::{FollowStatus, Follower, NavMesh, Neighbor, PathRequest, Shortest, SpeedMode, SteerAgent};
 use battle_sim::agents::AgentNote;
@@ -184,6 +195,18 @@ pub enum Goal {
     /// Step to where the bot can see a threat estimate a friend's
     /// misfortune gave it, and watch it.
     EyesOn(Vec3),
+    /// S3: revive this downed friend (`support`; Downed sides only).
+    Revive(SoldierId),
+    /// S3: repair this droid with the beam (`support`; repair classes only).
+    Repair(SoldierId),
+    /// S3: hold this point (`orders`: the human's Hold order).
+    Hold(Vec3),
+    /// S3: watch the objective's approaches from this spot (`arms`: snipers).
+    Overwatch(Vec3),
+    /// S3: get away from a grenade there (`arms`; a hard layer before React).
+    Evade(Vec3),
+    /// S3: walk to this friendly pack and pick it up (`arms`).
+    Resupply(u32),
 }
 
 impl Goal {
@@ -202,6 +225,12 @@ impl Goal {
             Goal::Regroup(_) => 10,
             Goal::React => 11,
             Goal::EyesOn(_) => 12,
+            Goal::Revive(_) => 13,
+            Goal::Repair(_) => 14,
+            Goal::Hold(_) => 15,
+            Goal::Overwatch(_) => 16,
+            Goal::Evade(_) => 17,
+            Goal::Resupply(_) => 18,
         }
     }
 
@@ -209,7 +238,10 @@ impl Goal {
     fn same(&self, o: &Goal) -> bool {
         match (self, o) {
             (Goal::Capture(a), Goal::Capture(b)) | (Goal::Defend(a), Goal::Defend(b)) => a == b,
-            (Goal::Engage(a), Goal::Engage(b)) => a == b,
+            (Goal::Engage(a), Goal::Engage(b))
+            | (Goal::Revive(a), Goal::Revive(b))
+            | (Goal::Repair(a), Goal::Repair(b)) => a == b,
+            (Goal::Resupply(a), Goal::Resupply(b)) => a == b,
             _ => self.kind() == o.kind(),
         }
     }
@@ -230,6 +262,12 @@ impl Goal {
             Goal::Regroup(_) => "regroup",
             Goal::React => "react",
             Goal::EyesOn(_) => "eyes on",
+            Goal::Revive(_) => "revive",
+            Goal::Repair(_) => "repair",
+            Goal::Hold(_) => "hold",
+            Goal::Overwatch(_) => "overwatch",
+            Goal::Evade(_) => "evade",
+            Goal::Resupply(_) => "resupply",
         }
     }
 
@@ -250,6 +288,12 @@ impl Goal {
             Goal::Regroup(_) => "regroup".into(),
             Goal::React => "react".into(),
             Goal::EyesOn(_) => "eyes on".into(),
+            Goal::Revive(t) => format!("revive {}", t.0),
+            Goal::Repair(t) => format!("repair {}", t.0),
+            Goal::Hold(_) => "hold".into(),
+            Goal::Overwatch(_) => "overwatch".into(),
+            Goal::Evade(_) => "evade".into(),
+            Goal::Resupply(_) => "resupply".into(),
         }
     }
 }
@@ -323,6 +367,14 @@ pub enum Action {
         yaw: f32,
         until: f32,
     },
+    /// S3: kneel at a downed friend or face a droid and hold interact.
+    Interact {
+        target: SoldierId,
+    },
+    /// S3: a grenade cooking in hand, thrown at `release_at`.
+    Throw {
+        release_at: f32,
+    },
 }
 
 impl Action {
@@ -335,6 +387,8 @@ impl Action {
             Action::Peek { .. } => "peek",
             Action::Duck { .. } => "duck",
             Action::Turn { .. } => "turn",
+            Action::Interact { .. } => "interact",
+            Action::Throw { .. } => "throw",
         }
     }
 
@@ -351,6 +405,8 @@ impl Action {
             },
             Action::Duck { .. } => "duck".into(),
             Action::Turn { .. } => "turn".into(),
+            Action::Interact { .. } => "interact".into(),
+            Action::Throw { .. } => "throw".into(),
         }
     }
 }
@@ -382,6 +438,13 @@ pub struct Ctx<'a, 'v> {
     pub gun: Option<&'a WeaponState>,
     /// A post changed hands last tick.
     pub post_event: bool,
+    // S3 (one owner each, see the module docs).
+    /// The team's revive claims, downed and repair targets (`support`).
+    pub support: &'a crate::passes::support::TeamSupport,
+    /// The team's grenades in flight and throw cooldowns (`arms`).
+    pub arms: &'a crate::passes::arms::TeamArms,
+    /// The human's order to this bot's squad, if it is the human's (`orders`).
+    pub command: Option<&'a crate::passes::orders::SquadCommand>,
 }
 
 /// What the goal and action layers ask of the body this tick.
@@ -553,6 +616,10 @@ pub struct Bot {
     /// Escape targets already tried from the current trap (the nearest
     /// floor can be out of reach, on a crate or past a rail).
     escape_tried: Vec<Vec3>,
+    // S3 per-bot state, one owner each (reset with each life).
+    pub support: support::SupportState,
+    pub arms: arms::ArmsState,
+    pub orders: orders::OrderState,
 }
 
 /// Seconds before a destination no path reached is searched for again.
@@ -627,6 +694,9 @@ impl Bot {
             investigate_roll: None,
             friend_block: None,
             unblock_until: 0.0,
+            support: support::SupportState::default(),
+            arms: arms::ArmsState::default(),
+            orders: orders::OrderState::default(),
         }
     }
 
@@ -710,6 +780,9 @@ impl Bot {
         self.investigate_roll = None;
         self.friend_block = None;
         self.unblock_until = 0.0;
+        self.support = support::SupportState::default();
+        self.arms = arms::ArmsState::default();
+        self.orders = orders::OrderState::default();
     }
 
     /// Whether the trigger aims at its target's head (not its chest);
@@ -730,6 +803,10 @@ impl Bot {
             if self.alive {
                 self.alive = false;
                 self.reset_life(now);
+            }
+            // T3: a downed bot calls for a medic or gives up (`support`).
+            if me.is_downed() {
+                support::think_downed(self, ctx, me, input);
             }
             return;
         }
@@ -790,6 +867,8 @@ impl Bot {
             body.ads = self.trigger.ads;
         } else {
             self.handle_cues(ctx, me, now);
+            // S3: a grenade seen or heard close by comes first (`arms`).
+            arms::incoming(self, ctx, me, now);
             self.check_react(ctx, me, gun, now);
             if self.rethink || now >= self.next_think {
                 self.decide(ctx, me, gun, class, now);
@@ -1042,6 +1121,8 @@ impl Bot {
             .visible()
             .filter_map(|c| c.soldier.map(|id| (id, c)))
             .filter(|(id, _)| self.perception.awareness_of(*id) >= 1.0)
+            // T3: the finishing rule (`support`).
+            .filter(|(_, c)| support::targetable(&self.perception, c))
             .map(|(id, c)| {
                 let d = c.pos.distance(eye);
                 let mut s = 1.0 / (1.0 + d / 15.0);
@@ -1353,6 +1434,10 @@ impl Bot {
             }
             _ => {}
         }
+        // S3 goals, one owner each.
+        support::options(self, ctx, me, now, &mut options);
+        arms::options(self, ctx, me, now, &mut options);
+        orders::options(self, ctx, me, now, &mut options);
 
         let choice = forced.unwrap_or_else(|| {
             let mut best = (Goal::Idle, f32::NEG_INFINITY);
@@ -1546,6 +1631,9 @@ impl Bot {
         match self.goal {
             Goal::React => self.run_react(ctx, me, now, body),
             Goal::EyesOn(at) => self.run_eyes_on(ctx, me, at, now, body),
+            Goal::Revive(_) | Goal::Repair(_) => support::run(self, ctx, me, now, body),
+            Goal::Overwatch(_) | Goal::Evade(_) | Goal::Resupply(_) => arms::run(self, ctx, me, now, body),
+            Goal::Hold(_) => orders::run(self, ctx, me, now, body),
             Goal::Idle => {
                 if matches!(self.action, Action::Idle) {
                     self.action = Action::Hold { until: now + 2.0, crouch: false };
@@ -2379,6 +2467,10 @@ impl Bot {
                     self.action = Action::Idle;
                 }
             }
+            // S3: kneel still (the `support` module holds interact and
+            // faces the target); a throw stands still too.
+            Action::Interact { .. } => body.crouch = true,
+            Action::Throw { .. } => {}
             Action::Goto { follower, dest, sprint } => {
                 let agent = SteerAgent {
                     feet,
@@ -2841,6 +2933,10 @@ impl Bot {
             ..Default::default()
         };
         *input = out;
+        // S3: hold interact for a revive or repair (`support`); slots,
+        // grenades, packs and the rocket rule (`arms`).
+        support::finish_input(self, ctx, me, now, input);
+        arms::fire_control(self, ctx, me, now, input);
         self.prev_crouch = crouch;
         self.fire_known = fire
             && match self.goal {

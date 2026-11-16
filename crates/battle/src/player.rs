@@ -8,7 +8,7 @@
 //! crouch, reload) are latched until a fixed step consumes them, so none
 //! is lost or doubled at any frame rate.
 
-use battle_sim::events::{MatchEvent, Outcome};
+use battle_sim::events::{DeathCause, MatchEvent, Outcome};
 use battle_sim::hitbox::Zone;
 use battle_sim::movement::MoveState;
 use battle_sim::soldier::Life;
@@ -400,6 +400,7 @@ pub fn drive_script(
                         killer,
                         zone: Some(if head { Zone::Head } else { Zone::Torso }),
                         distance: 20.0,
+                        cause: if head { DeathCause::Headshot } else { DeathCause::Shot },
                     })),
                     None => {
                         warn!("script: kill: no soldier {victim}");

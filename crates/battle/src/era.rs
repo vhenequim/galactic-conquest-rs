@@ -25,12 +25,12 @@ use battle_sim::setup::{BoltColours, HitboxFit};
 pub const DEFAULT: &str = "cw";
 
 /// The era files shipped in `assets/eras`.
-pub const SHIPPED: [&str; 2] = ["cw", "gcw"];
+pub const SHIPPED: [&str; 3] = ["cw", "gcw", "cw_s3"];
 
 /// Why an era file could not be used.
 #[derive(Debug, thiserror::Error)]
 pub enum EraError {
-    #[error("unknown era {0:?} (cw or gcw)")]
+    #[error("unknown era {0:?} (cw, gcw or cw_s3)")]
     Unknown(String),
     #[error("cannot read {path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },

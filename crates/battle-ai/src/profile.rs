@@ -150,6 +150,12 @@ pub struct BotProfile {
     pub hold_alert: [f32; 2],
     pub hold_danger: [f32; 2],
     pub hold_pinned: [f32; 2],
+
+    // S3 (`docs/design/s3-classes.md` 3.10), one owner each.
+    /// Revive and repair (t3-support, `brain/support.rs`).
+    pub support: crate::brain::support::SupportProfile,
+    /// Grenades, evading, snipers (arms, `brain/arms.rs`).
+    pub arms: crate::brain::arms::ArmsProfile,
 }
 
 impl BotProfile {
@@ -223,6 +229,8 @@ impl BotProfile {
             hold_alert: [1.0, 2.5],
             hold_danger: [1.5, 3.5],
             hold_pinned: [3.0, 6.0],
+            support: crate::brain::support::SupportProfile::for_difficulty(d),
+            arms: crate::brain::arms::ArmsProfile::for_difficulty(d),
         }
     }
 }

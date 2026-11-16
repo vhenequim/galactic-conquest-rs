@@ -20,6 +20,11 @@
 //! leapfrogging toward a post, then hands back; it keeps a running flank
 //! (whose others suppress and take cover as the drill would) and, once the
 //! contact has stayed put for 4 s, may still send one flanker (design 3.6).
+//!
+//! S3 (`docs/design/s3-classes.md` 3.2 and 3.9): after each update two
+//! hooks may take over the squad's behaviour and orders: [`revive`] (the
+//! cover-revive routine, t3-support) and then [`command`] (the human's
+//! fireteam orders, squads-orders).
 
 use battle_nav::NavMesh;
 use battle_sim::rng::SimRng;
@@ -28,6 +33,9 @@ use glam::Vec3;
 
 use crate::perception::{Contact, Source};
 use crate::util::{angle_between, flat, jitter_disc};
+
+pub mod command;
+pub mod revive;
 
 /// Members per squad by default (a team's `squad_size` sets it: the CIS 5).
 pub const SQUAD_SIZE: usize = 4;
@@ -77,6 +85,11 @@ pub enum MemberOrder {
     Flank { route: Vec<Vec3>, contact: Vec3 },
     /// Come back to the leader.
     Regroup(Vec3),
+    /// S3: hold near this point (the human's Hold order).
+    Hold(Vec3),
+    /// S3: revive this soldier (the human's "Revive me", the squad's
+    /// cover-revive routine).
+    ReviveMe(SoldierId),
 }
 
 /// The squad's current behaviour.
@@ -99,6 +112,15 @@ pub enum Behaviour {
         until: f32,
     },
     Regroup,
+    /// S3: one member revives, the one with the best line suppresses, the
+    /// others cover (`revive`).
+    CoverRevive {
+        reviver: SoldierId,
+        body: SoldierId,
+        suppressor: Option<SoldierId>,
+    },
+    /// S3: the human's order runs the squad (`command`).
+    Ordered,
 }
 
 impl Behaviour {
@@ -109,6 +131,8 @@ impl Behaviour {
             Behaviour::AdvanceCover { .. } => "advance cover",
             Behaviour::Flank { .. } => "flank",
             Behaviour::Regroup => "regroup",
+            Behaviour::CoverRevive { .. } => "cover revive",
+            Behaviour::Ordered => "ordered",
         }
     }
 }
@@ -143,6 +167,8 @@ pub struct Squad {
     pub next_update: f32,
     /// The contact drill: the threat estimate and until when.
     pub drill: Option<(Vec3, f32)>,
+    /// S3: the human leading this squad, when it is in it.
+    pub human: Option<SoldierId>,
 }
 
 /// One member as the squad sees it.
@@ -169,6 +195,10 @@ pub struct SquadInputs<'a> {
     pub objective: Option<Vec3>,
     /// Chance to flank per opportunity (the leader's profile).
     pub flank_chance: f32,
+    /// S3: the team's revive claims and downed (`revive`).
+    pub support: Option<&'a crate::passes::support::TeamSupport>,
+    /// S3: the human's order to this squad (`command`).
+    pub command: Option<&'a crate::passes::orders::SquadCommand>,
 }
 
 impl Squad {
@@ -188,6 +218,7 @@ impl Squad {
             rng,
             next_update: first_update,
             drill: None,
+            human: None,
         }
     }
 
@@ -214,8 +245,15 @@ impl Squad {
     }
 
     /// One squad update: leader, knowledge, behaviour and member orders
-    /// (written into `orders`, same order as `members`).
+    /// (written into `orders`, same order as `members`), then the S3 hooks.
     pub fn update(&mut self, inp: &SquadInputs<'_>, orders: &mut [MemberOrder]) {
+        self.update_core(inp, orders);
+        revive::adjust(self, inp, orders);
+        command::adjust(self, inp, orders);
+    }
+
+    /// The update before S3's hooks.
+    fn update_core(&mut self, inp: &SquadInputs<'_>, orders: &mut [MemberOrder]) {
         let now = inp.now;
         for o in orders.iter_mut() {
             *o = MemberOrder::None;
@@ -545,6 +583,7 @@ mod tests {
             aim_point: pos,
             visible: 1.0,
             crouched: false,
+            downed: false,
         }
     }
 
@@ -581,6 +620,8 @@ mod tests {
                 clear: &clear,
                 objective: None,
                 flank_chance: 1.0,
+                support: None,
+                command: None,
             };
             squad.update(&inp, &mut orders);
             if t < 3.0 {
@@ -626,6 +667,8 @@ mod tests {
                 clear: &clear,
                 objective: None,
                 flank_chance: 0.0,
+                support: None,
+                command: None,
             };
             let mut orders = vec![MemberOrder::None; 4];
             squad.update(&inp, &mut orders);
@@ -670,6 +713,8 @@ mod tests {
                 clear: &clear,
                 objective: None,
                 flank_chance: 0.0,
+                support: None,
+                command: None,
             };
             let mut orders = vec![MemberOrder::None; 5];
             squad.update(&inp, &mut orders);
@@ -712,6 +757,8 @@ mod tests {
             clear: &clear,
             objective: None,
             flank_chance: 0.0,
+            support: None,
+            command: None,
         };
         let mut orders = vec![MemberOrder::None; 5];
         squad.update(&inp, &mut orders);

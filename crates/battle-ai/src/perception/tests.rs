@@ -20,6 +20,9 @@ fn snap(id: u16, chest: Vec3) -> SoldierSnap {
         crouched: false,
         sprinting: false,
         firing: false,
+        downed: false,
+        scoped: false,
+        busy: false,
     }
 }
 
@@ -97,6 +100,7 @@ fn memory_decays_and_lost_contacts_extrapolate_one_second() {
         aim_point: Vec3::ZERO,
         visible: 1.0,
         crouched: false,
+        downed: false,
     };
     per.insert(c(Some(1), Source::Seen));
     per.insert(c(None, Source::Heard));

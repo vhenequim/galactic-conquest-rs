@@ -41,6 +41,48 @@ pub struct SoldierInput {
     /// capsule fits; the AI checks that nobody who could notice sees either
     /// end. The human's is ignored.
     pub warp: Option<Vec3>,
+    // S3 (`docs/design/s3-classes.md` 2.3). All default off, all recorded
+    // in the input log, so replays and lab parity hold.
+    /// F held: revive the downed friend in front (anyone), or repair the
+    /// droid in front (a class with a repair beam).
+    pub interact: bool,
+    /// G held: cook a grenade (thrown on release) or ready a pack (dropped
+    /// on release).
+    pub gadget: bool,
+    /// With `gadget`: the release throws underhand (right mouse held).
+    pub lob: bool,
+    /// Pressed: switch to this weapon slot (0 primary, 1 sidearm).
+    pub slot: Option<u8>,
+    /// While downed: die now (the app sends it after Space is held 1 s).
+    pub give_up: bool,
+    /// While downed, pressed: call for a medic.
+    pub call_medic: bool,
+    /// Pressed: an order to the human's fireteam.
+    pub order: Option<PlayerOrder>,
+}
+
+/// An order the human gives its fireteam (S3, `s3-classes.md` 1.8). Points
+/// come from the app's crosshair ray.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PlayerOrder {
+    /// Follow me (the default).
+    Follow,
+    /// Regroup on me (sprint back, then follow).
+    Regroup,
+    /// Hold at this point, facing this view yaw (degrees).
+    Hold { at: Vec3, facing: f32 },
+    /// Attack (capture) this post.
+    Attack { post: PostId },
+    /// Defend this post.
+    Defend { post: PostId },
+    /// Two members suppress this point for 8 s.
+    Suppress { at: Vec3 },
+    /// One or two members flank toward this point.
+    Flank { at: Vec3 },
+    /// Revive me (sent with the medic call while downed).
+    ReviveMe,
+    /// Drop the order: back to Follow.
+    Cancel,
 }
 
 /// Who drives a soldier.
@@ -54,6 +96,15 @@ pub enum Control {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Life {
     Alive,
+    /// Down at zero health and revivable (T3, a side whose rule is
+    /// `ZeroHealth::Downed`): lies in its death clip with hitboxes, cannot
+    /// move, fire or capture. `bleed_left` ticks until it bleeds out (the
+    /// count pauses while a revive runs); `by` downed it.
+    Downed {
+        at: Tick,
+        by: Option<SoldierId>,
+        bleed_left: u32,
+    },
     /// Died at this tick; becomes [`Life::Waiting`] when the death clip is over.
     Dead {
         at: Tick,
@@ -76,6 +127,12 @@ pub struct Score {
     pub hits: u32,
     pub headshots: u32,
     pub damage: f32,
+    /// Enemies this soldier downed (S3; kills stay real deaths).
+    pub downs: u32,
+    /// Friends it revived.
+    pub revives: u32,
+    /// Health it repaired with the beam.
+    pub repair_hp: f32,
 }
 
 /// One soldier.
@@ -109,11 +166,42 @@ pub struct Soldier {
     pub fired_at: Option<Tick>,
     pub spawned_at: Tick,
     pub score: Score,
+    // S3 (`docs/design/s3-classes.md` 2.3).
+    /// The downed body's own health (T3: 100), separate from `health`.
+    pub down_health: f32,
+    /// Times this soldier went down in this life (a third zero-health kills).
+    pub downs: u8,
+    /// Just revived: may not fire before this tick (the 0.4 s get-up).
+    pub up_until: Tick,
+    /// An interaction (revive, repair) holds the hands this tick: no fire,
+    /// ADS, reload, slot switch or throw. Set by the interaction phase,
+    /// read by the weapons phase.
+    pub busy: bool,
+    /// Weapon slots, the sidearm's state and the gadget (the active slot's
+    /// state stays in `gun`, so every reader of `gun` keeps working).
+    pub kit: crate::arms::Kit,
+    /// The class to play from the next spawn (the spawn screen's pick,
+    /// [`crate::sim::Match::request_class`]).
+    pub pending_class: Option<usize>,
+    /// Why the soldier last died (`None` before its first death).
+    pub cause: Option<crate::events::DeathCause>,
 }
 
 impl Soldier {
+    /// Standing and acting (not downed, dead or waiting).
     pub fn is_alive(&self) -> bool {
         self.life == Life::Alive
+    }
+
+    /// Down and revivable (T3).
+    pub fn is_downed(&self) -> bool {
+        matches!(self.life, Life::Downed { .. })
+    }
+
+    /// On the field: standing or downed. A downed body can be hit, counts
+    /// toward the team's units and shows as alive on every public channel.
+    pub fn on_field(&self) -> bool {
+        matches!(self.life, Life::Alive | Life::Downed { .. })
     }
 
     pub fn is_bot(&self) -> bool {

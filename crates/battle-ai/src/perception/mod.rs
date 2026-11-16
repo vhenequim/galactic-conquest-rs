@@ -36,6 +36,8 @@ use rayon::prelude::*;
 use crate::profile::BotProfile;
 use crate::util::{angle_between, flat};
 
+pub mod ordnance;
+
 /// Vision range at every difficulty, metres.
 pub const VISION_RANGE: f32 = 150.0;
 /// Half-angle of full-rate central vision, degrees.
@@ -145,6 +147,10 @@ pub struct Contact {
     pub visible: f32,
     /// Crouched when last seen.
     pub crouched: bool,
+    /// Lying downed when last seen (T3): seen bodies only, never learnt
+    /// otherwise. A downed contact is no threat; the finishing rule
+    /// (`brain/support.rs`) decides when it is a target.
+    pub downed: bool,
 }
 
 impl Contact {
@@ -241,6 +247,9 @@ pub struct Perception {
     bursts: Vec<(SoldierId, f32)>,
     /// Gunshots heard in the last second (the position guessed).
     recent_shots: Vec<(Vec3, f32)>,
+    /// S3: grenades and rockets seen or heard, glints (the arms module's,
+    /// `perception/ordnance.rs`).
+    pub ordnance: ordnance::OrdnanceSense,
 }
 
 impl Default for Perception {
@@ -303,7 +312,8 @@ fn candidates(view: &MatchView<'_>, v: &Viewer, alive: &[bool]) -> Vec<(SoldierS
     let Some(snap) = sensors.history().ago(v.lag) else { return Vec::new() };
     snap.soldiers
         .iter()
-        .filter(|s| s.alive && s.team != v.team && alive.get(s.id.index()).copied().unwrap_or(false))
+        // A downed body is seen as a body (T3); the roster shows it alive.
+        .filter(|s| (s.alive || s.downed) && s.team != v.team && alive.get(s.id.index()).copied().unwrap_or(false))
         .filter_map(|s| {
             let to = s.chest - v.eye;
             let d = to.length();
@@ -476,6 +486,7 @@ impl Perception {
             calls: Vec::new(),
             bursts: Vec::new(),
             recent_shots: Vec::new(),
+            ordnance: ordnance::OrdnanceSense::default(),
         }
     }
 
@@ -538,6 +549,7 @@ impl Perception {
         self.cues.extend(due.into_iter().map(|(_, c)| c));
         self.forget(now, profile);
         self.update_level(now, profile);
+        ordnance::sense(self, me, view, profile);
     }
 
     /// Threat from a stimulus (less in cover).
@@ -613,7 +625,7 @@ impl Perception {
         let t = snap.tick as f32 * view.dt();
         let alpha = 1.0 - (-view.dt() / 0.15f32).exp();
         for c in self.contacts.iter_mut().filter(|c| c.visible_now) {
-            let Some(s) = c.soldier.and_then(|id| snap.soldiers.get(id.index())).filter(|s| s.alive) else {
+            let Some(s) = c.soldier.and_then(|id| snap.soldiers.get(id.index())).filter(|s| s.alive || s.downed) else {
                 continue;
             };
             let dtp = t - c.last;
@@ -626,6 +638,7 @@ impl Perception {
             c.head = s.head;
             c.aim_point += shift;
             c.crouched = s.crouched;
+            c.downed = s.downed;
             c.last = t.max(c.last);
         }
     }
@@ -659,6 +672,8 @@ impl Perception {
             if r.distance < CLOSE_RANGE && r.visible >= 0.5 {
                 t_notice = t_notice.min(profile.notice_time * (1.0 + r.distance / CLOSE_RANGE));
             }
+            // S3: a glinting sniper is noticed faster (perception/ordnance.rs).
+            t_notice /= ordnance::awareness_scale(s).max(1e-3);
             // A remembered enemy showing up where it was expected, or where
             // the last shots came from, is noticed sooner.
             let expected = self
@@ -697,6 +712,7 @@ impl Perception {
                 aim_point: r.point,
                 visible: r.visible,
                 crouched: s.crouched,
+                downed: s.downed,
             };
             let known = self.contacts.iter_mut().find(|c| c.soldier == Some(r.enemy));
             let newly = match known {
@@ -968,6 +984,7 @@ impl Perception {
             aim_point: guess,
             visible: 0.0,
             crouched: false,
+            downed: false,
         });
     }
 
@@ -1055,6 +1072,8 @@ pub fn hears(kind: NoiseKind, d: f32, radius: f32, clear: impl FnOnce() -> bool)
         NoiseKind::Gunshot => d <= GUNSHOT_RANGE * 0.5 || (d <= GUNSHOT_RANGE && clear()),
         NoiseKind::Land => d <= LANDING_RANGE,
         NoiseKind::Footstep => d <= radius,
+        // S3: explosions, shouts and grenade bounces carry their own radius.
+        NoiseKind::Explosion | NoiseKind::Voice | NoiseKind::Bounce => d <= radius,
     }
 }
 

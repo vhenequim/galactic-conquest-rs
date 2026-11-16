@@ -16,6 +16,7 @@ pub mod metrics;
 pub mod probe;
 pub mod react;
 pub mod report;
+pub mod scenario;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -66,8 +67,14 @@ impl Lab {
     /// no game files) in the Clone Wars era, with mannequin hitboxes (no
     /// rigs).
     pub fn arena_cw() -> Lab {
+        Lab::arena_era(Era::clone_wars())
+    }
+
+    /// The Clone Wars test arena in `era` (`cw` or `cw-s3`; with mannequin
+    /// hitboxes, no rigs).
+    pub fn arena_era(era: Era) -> Lab {
         let mut lab = Lab::from_scene(battle_scene::test_arena_cw(), None);
-        lab.era = Some(Era::clone_wars()).filter(|e| e.fits(&lab.scene));
+        lab.era = Some(era).filter(|e| e.fits(&lab.scene));
         lab
     }
 
@@ -229,8 +236,9 @@ pub const DEFAULT_ERA: &str = "cw";
 
 impl EraChoice {
     pub fn new(era: Option<&str>, mission: Option<&str>, arena: bool) -> anyhow::Result<EraChoice> {
-        let named =
-            era.map(|k| Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw or gcw)"))).transpose()?;
+        let named = era
+            .map(|k| Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw, cw-s3 or gcw)")))
+            .transpose()?;
         Ok(match (named, mission, arena) {
             (Some(e), _, true) => {
                 EraChoice { mission: None, era: Some(e).filter(|e| e.fits(&battle_scene::test_arena_cw())) }
@@ -251,7 +259,10 @@ impl EraChoice {
     /// built-in era whose sides it has.
     pub fn load(&self, lvl_dir: Option<PathBuf>) -> anyhow::Result<Lab> {
         let Some(mission) = &self.mission else {
-            return Ok(if self.era.is_some() { Lab::arena_cw() } else { Lab::arena() });
+            return Ok(match &self.era {
+                Some(e) => Lab::arena_era(e.clone()),
+                None => Lab::arena(),
+            });
         };
         let lab = Lab::mission(mission, lvl_dir.clone(), self.era.clone())?;
         if self.era.is_none()
@@ -538,7 +549,7 @@ pub fn trace_match(lab: &Lab, run: &RunConfig, seed: u64, every: f32) -> anyhow:
         let t = m.time();
         for e in m.events() {
             match e {
-                MatchEvent::Killed { victim, killer, zone, distance } => {
+                MatchEvent::Killed { victim, killer, zone, distance, .. } => {
                     let pos = m.soldier(*victim).map_or(glam::Vec3::ZERO, |s| s.mover.feet);
                     let killer = killer.map_or("world".into(), |k| name(&m, k));
                     let head = if *zone == Some(battle_sim::hitbox::Zone::Head) { " head" } else { "" };

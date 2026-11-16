@@ -617,6 +617,9 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         },
         ticket_cost: Some(1.0),
         call_sign: Some(CallSign { prefix: "CT-".into(), digits: 4 }),
+        role: Some(ClassRole::Rifleman),
+        body: Some(BodyKind::Organic),
+        regen_cap: Some(CLONE_REGEN_CAP),
         ..Default::default()
     };
     let e5 = ClassTuning {
@@ -680,6 +683,9 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         // worth 2.5 torso hits, but the head is so small that the chest
         // deals more per shot (`clone-wars.md` 12.2, balance step 1).
         head_aim_range: Some(B1_HEAD_AIM_RANGE),
+        role: Some(ClassRole::Rifleman),
+        body: Some(BodyKind::Droid),
+        regen_rate: Some(0.0),
         ..Default::default()
     };
     let b2 = ClassTuning {
@@ -715,12 +721,67 @@ pub fn clone_wars_classes() -> BTreeMap<String, ClassTuning> {
         suppression: Some(DROID_SUPPRESSION),
         flinch: Some(DROID_FLINCH),
         call_sign: Some(CallSign { prefix: "B2-".into(), digits: 3 }),
+        role: Some(ClassRole::Armour),
+        body: Some(BodyKind::Droid),
+        regen_rate: Some(0.0),
         ..Default::default()
     };
-    BTreeMap::from([
+    let mut classes = BTreeMap::from([
         ("rep_inf_ep3_rifleman".to_string(), dc15a),
         ("cis_inf_marine".to_string(), e5),
         ("cis_inf_rifleman".to_string(), b2),
+    ]);
+    classes.extend(s3_classes());
+    classes
+}
+
+/// Clone regeneration stops at half health (CW2a, `s3-classes.md` 1.3).
+pub const CLONE_REGEN_CAP: f32 = 0.5;
+
+/// The six S3 classes (`docs/design/s3-classes.md` 1.4): what the class
+/// block decides (health, speed, tickets, call sign, droid traits, role).
+/// Every clone class has the rifleman's 160 HP and every B1-bodied class
+/// the B1's 120: classes differ by kit and speed, not health (the ODF's
+/// 300 and 550 would break the 2-to-3-hit rule). Their weapons are the arms
+/// module's table (`crate::arms::arms_for`), not these blocks; until it
+/// lands, each fires its original primary with the unit's numbers.
+pub fn s3_classes() -> BTreeMap<String, ClassTuning> {
+    let clone = |name: &str, run: f32, sprint: f32, role: ClassRole| ClassTuning {
+        name: Some(name.into()),
+        health: Some(160.0),
+        movement: MovementPatch { run_speed: Some(run), sprint_speed: Some(sprint), ..Default::default() },
+        ticket_cost: Some(1.0),
+        call_sign: Some(CallSign { prefix: "CT-".into(), digits: 4 }),
+        role: Some(role),
+        body: Some(BodyKind::Organic),
+        regen_cap: Some(CLONE_REGEN_CAP),
+        ..Default::default()
+    };
+    let b1 = |name: &str, run: f32, sprint: f32, role: ClassRole| ClassTuning {
+        name: Some(name.into()),
+        health: Some(120.0),
+        movement: MovementPatch { run_speed: Some(run), sprint_speed: Some(sprint), ..Default::default() },
+        ticket_cost: Some(0.5),
+        suppression: Some(DROID_SUPPRESSION),
+        flinch: Some(DROID_FLINCH),
+        call_sign: Some(CallSign { prefix: "B1-".into(), digits: 3 }),
+        head_aim_range: Some(B1_HEAD_AIM_RANGE),
+        role: Some(role),
+        body: Some(BodyKind::Droid),
+        regen_rate: Some(0.0),
+        ..Default::default()
+    };
+    BTreeMap::from([
+        // ODF run 7.0: the rifleman's speeds.
+        ("rep_inf_ep3_engineer".to_string(), clone("Blaster shotgun", 7.0, 9.1, ClassRole::Medic)),
+        // ODF run 8.0; sprint 1.3 x run, as the rifleman's.
+        ("rep_inf_ep3_sniper".to_string(), clone("Sniper rifle", 8.0, 10.4, ClassRole::Sniper)),
+        // ODF run 6.0.
+        ("rep_inf_ep3_rocketeer".to_string(), clone("Rocket launcher", 6.0, 7.8, ClassRole::Heavy)),
+        // B1 bodies run at 0.9 of the ODF (as the B1 rifleman: 6.3 of 7).
+        ("cis_inf_engineer".to_string(), b1("Blaster shotgun", 6.3, 8.2, ClassRole::Engineer)),
+        ("cis_inf_sniper".to_string(), b1("Sniper rifle", 7.2, 9.4, ClassRole::Sniper)),
+        ("cis_inf_rocketeer".to_string(), b1("Rocket launcher", 5.4, 7.0, ClassRole::Heavy)),
     ])
 }
 
@@ -879,6 +940,41 @@ pub struct ClassTuning {
     /// The kill feed's call sign: `CT-` and 4 digits drawn from the seed
     /// (unset: the side and the soldier's number, `IMP-01`).
     pub call_sign: Option<CallSign>,
+    /// S3: what the class does in a squad (unset: rifleman). Bots, class
+    /// limits and the spawn screen read it.
+    pub role: Option<ClassRole>,
+    /// S3: flesh or metal (unset: organic). Only droids are repaired.
+    pub body: Option<BodyKind>,
+    /// S3: regeneration stops at this share of max health (unset: 1;
+    /// clones 0.5). Read from the t3-support module on.
+    pub regen_cap: Option<f32>,
+    /// S3: regeneration per second over the shared one (droids 0). Read
+    /// from the t3-support module on.
+    pub regen_rate: Option<f32>,
+}
+
+/// What a class does in a squad (S3, `docs/design/s3-classes.md` 1.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClassRole {
+    #[default]
+    Rifleman,
+    /// The clone engineer: the 2 s full revive and the dispenser.
+    Medic,
+    /// The B1 engineer: the repair beam.
+    Engineer,
+    Sniper,
+    /// The rocket launcher.
+    Heavy,
+    /// The B2.
+    Armour,
+}
+
+/// What a class's body is made of (S3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BodyKind {
+    #[default]
+    Organic,
+    Droid,
 }
 
 /// A class's call sign: a prefix and a number of random digits (CT-5597,

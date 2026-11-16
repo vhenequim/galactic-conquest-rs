@@ -24,6 +24,12 @@
 //! [`crate::react`] measures what bots do in the seconds after they or a
 //! friend near them are shot at.
 //!
+//! S3 (`docs/design/s3-classes.md` 5.2): each build module counts its own
+//! numbers in its own child module, observed every tick after these:
+//! [`support`] (downs, revives, repair; t3-support), [`arms`] (grenades,
+//! rockets, snipers, packs; arms) and [`orders`] (the human's fireteam;
+//! squads-orders).
+//!
 //! Per class ([`ClassMetrics`], the Clone Wars' clone, B1 and B2): kills,
 //! deaths, shots, hits, headshots (overall and per target class, for gate
 //! C6), and per death the seconds from the victim's first damage in that
@@ -44,6 +50,10 @@ use battle_sim::soldier::Control;
 use battle_sim::{BoltId, Match, SoldierId, TeamId};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+
+pub mod arms;
+pub mod orders;
+pub mod support;
 
 /// Range bands for accuracy, metres: 0-15, 15-40, 40-80, 80+.
 pub const BANDS: [f32; 3] = [15.0, 40.0, 80.0];
@@ -310,6 +320,12 @@ pub struct Metrics {
     /// Per team slot: soldier-seconds alive on the field (the mean number
     /// alive is this over [`Metrics::duration_s`]).
     pub alive_s: [f32; 2],
+    /// S3: downs, revives, repair (gates C7, C8, C17, C18).
+    pub support: support::SupportMetrics,
+    /// S3: grenades, rockets, snipers, packs (gates C24 to C26).
+    pub arms: arms::ArmsMetrics,
+    /// S3: the human's fireteam (gate C28 in matches; scenarios separately).
+    pub orders: orders::OrdersMetrics,
     #[serde(skip)]
     state: Tracker,
 }
@@ -412,7 +428,7 @@ impl Metrics {
                     self.state.first_hit[soldier.index()] = None;
                     self.state.life_first_hit[soldier.index()] = None;
                 }
-                MatchEvent::Shot { soldier, bolt, origin, dir } => {
+                MatchEvent::Shot { soldier, bolt, origin, dir, .. } => {
                     self.shots += 1;
                     self.state.bolts.insert(*bolt, *origin);
                     let slot = team_of(*soldier).slot();
@@ -597,6 +613,9 @@ impl Metrics {
         }
         self.duration_s = now;
         self.post_flips_per_10min = self.post_timeline.len() as f32 / (now / 600.0).max(1e-3);
+        self.support.observe(m);
+        self.arms.observe(m);
+        self.orders.observe(m);
     }
 
     /// The numbers of a soldier's class.
@@ -678,6 +697,9 @@ impl Metrics {
         };
         self.step_ms_p99 = p99(&self.state.step_ms);
         self.ai_ms_p99 = p99(&self.state.ai_ms);
+        self.support.finish();
+        self.arms.finish();
+        self.orders.finish();
     }
 
     /// Positions for the audit, and soldiers standing inside each other.

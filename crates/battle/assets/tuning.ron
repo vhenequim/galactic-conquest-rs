@@ -350,6 +350,9 @@
             ),
             ticket_cost: 1.0,
             call_sign: (prefix: "CT-", digits: 4), // CT-5597
+            role: Rifleman,
+            body: Organic,
+            regen_cap: 0.5,        // S3: clones regenerate to half health only (CW2a)
         ),
         "cis_inf_marine": (        // the B1, E-5: the spray gun on a fragile droid
             name: "E-5 blaster rifle",
@@ -397,6 +400,9 @@
             flinch: 0.0,           // droids do not flinch
             call_sign: (prefix: "B1-", digits: 3),
             head_aim_range: 0.0,   // bots aim at its chest at every range: its small head deals less per shot
+            role: Rifleman,
+            body: Droid,
+            regen_rate: 0.0,       // S3: droids never regenerate (the engineer's beam repairs them)
         ),
         "cis_inf_rifleman": (      // the B2, wrist blaster: walking cover
             name: "B2 wrist blaster",
@@ -430,6 +436,85 @@
             suppression: 0.5,
             flinch: 0.0,
             call_sign: (prefix: "B2-", digits: 3),
+            role: Armour,
+            body: Droid,
+            regen_rate: 0.0,
+        ),
+        // The S3 classes (docs/design/s3-classes.md 1.4): every clone class
+        // has the rifleman's 160 HP and every B1-bodied class the B1's 120;
+        // classes differ by kit and speed. Their weapons, gadgets and
+        // support (revive, repair) are tables in battle-sim (arms.rs,
+        // support.rs), not these blocks. `role` is what the class does in a
+        // squad, `body` whether the beam repairs it, `regen_cap` the share
+        // of max health regeneration stops at, `regen_rate` its own rate.
+        "rep_inf_ep3_engineer": (  // the clone engineer-medic: 2 s full revive, packs
+            name: "Blaster shotgun",
+            health: 160.0,
+            movement: (run_speed: 7.0, sprint_speed: 9.1), // ODF run 7
+            ticket_cost: 1.0,
+            call_sign: (prefix: "CT-", digits: 4),
+            role: Medic,
+            body: Organic,
+            regen_cap: 0.5,
+        ),
+        "rep_inf_ep3_sniper": (    // the clone sharpshooter
+            name: "Sniper rifle",
+            health: 160.0,
+            movement: (run_speed: 8.0, sprint_speed: 10.4), // ODF run 8
+            ticket_cost: 1.0,
+            call_sign: (prefix: "CT-", digits: 4),
+            role: Sniper,
+            body: Organic,
+            regen_cap: 0.5,
+        ),
+        "rep_inf_ep3_rocketeer": ( // the clone heavy: the rocket launcher
+            name: "Rocket launcher",
+            health: 160.0,
+            movement: (run_speed: 6.0, sprint_speed: 7.8), // ODF run 6
+            ticket_cost: 1.0,
+            call_sign: (prefix: "CT-", digits: 4),
+            role: Heavy,
+            body: Organic,
+            regen_cap: 0.5,
+        ),
+        "cis_inf_engineer": (      // the B1 engineer: the repair beam
+            name: "Blaster shotgun",
+            health: 120.0,
+            movement: (run_speed: 6.3, sprint_speed: 8.2), // 0.9 of the ODF's 7, as the B1
+            ticket_cost: 0.5,
+            suppression: 0.5,
+            flinch: 0.0,
+            call_sign: (prefix: "B1-", digits: 3),
+            head_aim_range: 0.0,
+            role: Engineer,
+            body: Droid,
+            regen_rate: 0.0,
+        ),
+        "cis_inf_sniper": (        // the B1 sniper
+            name: "Sniper rifle",
+            health: 120.0,
+            movement: (run_speed: 7.2, sprint_speed: 9.4), // 0.9 of the ODF's 8
+            ticket_cost: 0.5,
+            suppression: 0.5,
+            flinch: 0.0,
+            call_sign: (prefix: "B1-", digits: 3),
+            head_aim_range: 0.0,
+            role: Sniper,
+            body: Droid,
+            regen_rate: 0.0,
+        ),
+        "cis_inf_rocketeer": (     // the B1 rocketeer
+            name: "Rocket launcher",
+            health: 120.0,
+            movement: (run_speed: 5.4, sprint_speed: 7.0), // 0.9 of the ODF's 6
+            ticket_cost: 0.5,
+            suppression: 0.5,
+            flinch: 0.0,
+            call_sign: (prefix: "B1-", digits: 3),
+            head_aim_range: 0.0,
+            role: Heavy,
+            body: Droid,
+            regen_rate: 0.0,
         ),
     },
 )

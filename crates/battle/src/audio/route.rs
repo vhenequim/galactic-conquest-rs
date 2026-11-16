@@ -114,7 +114,9 @@ pub fn match_sounds(
                     NoiseKind::Footstep if *radius >= noise::RUN => Sound::at(SoundKind::Footstep, at, Some(*source)),
                     NoiseKind::Footstep => Sound::at(SoundKind::Walk, at, Some(*source)),
                     NoiseKind::Land => Sound::at(SoundKind::Land, at, Some(*source)),
-                    NoiseKind::Gunshot => continue,
+                    // S3: explosions, shouts and bounces get their own
+                    // sounds from the app module.
+                    NoiseKind::Gunshot | NoiseKind::Explosion | NoiseKind::Voice | NoiseKind::Bounce => continue,
                 };
                 sounds.write(sound);
             }

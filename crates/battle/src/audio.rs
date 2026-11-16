@@ -352,6 +352,13 @@ impl From<battle_sim::agents::CalloutKind> for CalloutKind {
             Sim::Moving => CalloutKind::Moving,
             Sim::Covering => CalloutKind::Covering,
             Sim::Reloading => CalloutKind::Reloading,
+            Sim::Grenade => CalloutKind::Grenade,
+            Sim::NeedMedic => CalloutKind::NeedMedic,
+            Sim::EnemyDown => CalloutKind::EnemyDown,
+            Sim::Acknowledge => CalloutKind::Acknowledge,
+            // S3: no line of their own yet (the app module maps them).
+            Sim::Reviving => CalloutKind::Covering,
+            Sim::Rocket => CalloutKind::Grenade,
         }
     }
 }

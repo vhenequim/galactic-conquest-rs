@@ -49,16 +49,34 @@ pub enum CalloutKind {
     Covering,
     /// "Reloading!".
     Reloading,
+    /// "Grenade!": a grenade thrown by the caller or seen coming (S3).
+    Grenade,
+    /// "Medic!": a downed soldier calls for a medic (S3).
+    NeedMedic,
+    /// "Reviving!": the caller kneels at a downed friend (S3).
+    Reviving,
+    /// "Yes sir" / "Roger roger": an order acknowledged (S3).
+    Acknowledge,
+    /// "Enemy down!": the caller's shot downed or killed an enemy (S3).
+    EnemyDown,
+    /// "Rocket!": a rocket seen coming (S3).
+    Rocket,
 }
 
 impl CalloutKind {
-    pub const ALL: [CalloutKind; 6] = [
+    pub const ALL: [CalloutKind; 12] = [
         CalloutKind::Contact,
         CalloutKind::TakingFire,
         CalloutKind::ManDown,
         CalloutKind::Moving,
         CalloutKind::Covering,
         CalloutKind::Reloading,
+        CalloutKind::Grenade,
+        CalloutKind::NeedMedic,
+        CalloutKind::Reviving,
+        CalloutKind::Acknowledge,
+        CalloutKind::EnemyDown,
+        CalloutKind::Rocket,
     ];
 
     /// The line as shown over the bot.
@@ -70,6 +88,12 @@ impl CalloutKind {
             CalloutKind::Moving => "Moving!",
             CalloutKind::Covering => "Covering!",
             CalloutKind::Reloading => "Reloading!",
+            CalloutKind::Grenade => "Grenade!",
+            CalloutKind::NeedMedic => "Medic!",
+            CalloutKind::Reviving => "Reviving!",
+            CalloutKind::Acknowledge => "Copy that!",
+            CalloutKind::EnemyDown => "Enemy down!",
+            CalloutKind::Rocket => "Rocket!",
         }
     }
 }
@@ -114,6 +138,14 @@ pub trait Agents {
     /// Where a waiting bot wants to spawn; `None` to wait. Called for bots
     /// whose respawn wait is over, every tick until they spawn.
     fn spawn_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId>;
+
+    /// The class a waiting bot plays from its next spawn, as an index into
+    /// [`MatchView::classes`]; `None` keeps its class (S3: the era's squad
+    /// slots fix each bot's class, so the default keeps it). Called with
+    /// [`Agents::spawn_choice`], before the bot spawns.
+    fn class_choice(&mut self, _view: &MatchView<'_>, _soldier: SoldierId) -> Option<usize> {
+        None
+    }
 
     /// Hands over the telemetry gathered since the last call.
     fn drain_notes(&mut self, _out: &mut Vec<AgentNote>) {}

@@ -18,10 +18,16 @@
 //!   and [`view`], which gives bots only what they may know.
 //!   [`scripted`] has crude ground-truth bots for tests and benchmarks.
 //!
+//! * S3 (`docs/design/s3-classes.md`): [`support`] (T3's downed state,
+//!   revives, the repair beam) and [`arms`] (weapon slots, rockets,
+//!   grenades, packs, the scope). The match's phases for them live in
+//!   `sim/` child modules, one owner each (the design's section 9).
+//!
 //! Space: right-handed, +Y up, metres; scene headings face +Z; view yaw 0
 //! looks along -Z (see [`movement`] and [`weapon::Aim`]).
 
 pub mod agents;
+pub mod arms;
 pub mod ballistics;
 pub mod classes;
 pub mod collide;
@@ -38,6 +44,7 @@ pub mod setup;
 pub mod shapes;
 pub mod sim;
 pub mod soldier;
+pub mod support;
 pub mod tuning;
 pub mod view;
 pub mod weapon;

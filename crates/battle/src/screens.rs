@@ -174,7 +174,7 @@ pub fn update_feed(
     let me = m.human();
     for SimEvent(e) in events.read() {
         let mine = match e {
-            MatchEvent::Killed { victim, killer, zone, distance } => {
+            MatchEvent::Killed { victim, killer, zone, distance, .. } => {
                 if Some(*victim) == me {
                     death.0 = LastDeath {
                         killer: killer.filter(|k| Some(*k) != me).and_then(|k| {
@@ -584,7 +584,9 @@ pub fn draw_spawn_screen(
             );
             return Ok(());
         }
-        Life::Alive => return Ok(()),
+        // S3: a downed human sees the downed view (the app module), not
+        // this screen.
+        Life::Alive | Life::Downed { .. } => return Ok(()),
     };
     painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(8, 10, 14, 200));
     let side = (screen.height() - 290.0).min(screen.width() - 200.0).clamp(200.0, 700.0);

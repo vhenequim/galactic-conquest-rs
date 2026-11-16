@@ -12,6 +12,7 @@
 
 use battle_scene::BattleScene;
 
+use crate::arms::{GrenadeFlight, Pickup};
 use crate::classes::ClassSpec;
 use crate::conquest::ConquestState;
 use crate::events::MatchEvent;
@@ -19,7 +20,8 @@ use crate::history::History;
 use crate::ids::{SoldierId, TeamId, Tick};
 use crate::setup::MatchSetup;
 use crate::sim::BoltFlight;
-use crate::soldier::{Control, Soldier};
+use crate::soldier::{Control, Life, Soldier};
+use crate::support::Interaction;
 use crate::world::SceneWorld;
 
 /// A match as the bots see it at the start of a tick.
@@ -37,6 +39,10 @@ pub struct MatchView<'a> {
     /// The previous tick's events.
     pub(crate) events: &'a [MatchEvent],
     pub(crate) bolts: &'a [BoltFlight],
+    // S3.
+    pub(crate) interactions: &'a [Interaction],
+    pub(crate) grenades: &'a [GrenadeFlight],
+    pub(crate) pickups: &'a [Pickup],
 }
 
 /// One line of the roster: what the scoreboard shows of a soldier.
@@ -46,6 +52,8 @@ pub struct RosterEntry<'a> {
     pub team: TeamId,
     pub control: Control,
     pub name: &'a str,
+    /// On the field: standing or downed (S3: a down is never public, so a
+    /// downed soldier shows as alive here).
     pub alive: bool,
     /// The soldier's class, an index into [`MatchView::classes`]: public,
     /// like its model (anyone who sees a B2 knows it is one).
@@ -100,15 +108,15 @@ impl<'a> MatchView<'a> {
         self.conquest
     }
 
-    /// Every soldier's id, team, control, name, whether they are alive and
-    /// their class.
+    /// Every soldier's id, team, control, name, whether they are on the
+    /// field (alive or downed: a down is not public) and their class.
     pub fn roster(&self) -> impl Iterator<Item = RosterEntry<'a>> + 'a {
         self.soldiers.iter().map(|s| RosterEntry {
             id: s.id,
             team: s.team,
             control: s.control,
             name: &s.name,
-            alive: s.is_alive(),
+            alive: s.on_field(),
             class: s.class,
         })
     }
@@ -134,13 +142,33 @@ impl<'a> MatchView<'a> {
 
     /// One team's own view.
     pub fn team(&self, team: TeamId) -> TeamView<'a> {
-        TeamView { team, soldiers: self.soldiers, events: self.events }
+        TeamView {
+            team,
+            soldiers: self.soldiers,
+            events: self.events,
+            interactions: self.interactions,
+            pickups: self.pickups,
+        }
     }
 
-    /// True positions of everyone, recent history, sounds and bolts. Only
-    /// `battle_ai::perception` may call this (see the module docs).
+    /// True positions of everyone, recent history, sounds, bolts (rockets
+    /// included) and grenades. Only `battle_ai::perception` may call this
+    /// (see the module docs).
     pub fn sensors(&self) -> Sensors<'a> {
-        Sensors { soldiers: self.soldiers, history: self.history, events: self.events, bolts: self.bolts }
+        Sensors {
+            soldiers: self.soldiers,
+            history: self.history,
+            events: self.events,
+            bolts: self.bolts,
+            grenades: self.grenades,
+        }
+    }
+
+    /// Seconds until `team`'s next spawn wave (S3; `None`: individual
+    /// respawns). Public, as on the spawn screen.
+    pub fn next_wave(&self, team: TeamId) -> Option<f32> {
+        let at = self.setup.team(team).respawn.wave_at_or_after(self.tick, self.dt)?;
+        Some(at.saturating_sub(self.tick) as f32 * self.dt)
     }
 }
 
@@ -150,6 +178,8 @@ pub struct TeamView<'a> {
     team: TeamId,
     soldiers: &'a [Soldier],
     events: &'a [MatchEvent],
+    interactions: &'a [Interaction],
+    pickups: &'a [Pickup],
 }
 
 impl<'a> TeamView<'a> {
@@ -181,6 +211,60 @@ impl<'a> TeamView<'a> {
             }
         })
     }
+
+    /// The previous tick's hits that soldier `id` of this team dealt (S3:
+    /// its own `Damaged`, with `downed`, tells a shooter it downed its
+    /// target; nobody else learns it).
+    pub fn shots_of(&self, id: SoldierId) -> impl Iterator<Item = &'a MatchEvent> + 'a {
+        let mine = self.get(id).is_some();
+        self.events.iter().filter(move |e| mine && matches!(e, MatchEvent::Damaged { shooter, .. } if *shooter == id))
+    }
+
+    /// This team's downed soldiers (T3): the team knows where its own lie.
+    /// The bleed left is `Life::Downed::bleed_left` ticks.
+    pub fn downed(&self) -> impl Iterator<Item = &'a Soldier> + 'a {
+        let team = self.team;
+        self.soldiers.iter().filter(move |s| s.team == team && matches!(s.life, Life::Downed { .. }))
+    }
+
+    /// Revives and repairs by this team's soldiers (S3).
+    pub fn interactions(&self) -> impl Iterator<Item = &'a Interaction> + 'a {
+        let (team, soldiers) = (self.team, self.soldiers);
+        self.interactions.iter().filter(move |i| soldiers.get(i.actor.index()).is_some_and(|s| s.team == team))
+    }
+
+    /// This team's packs on the ground (S3: friends see their own).
+    pub fn pickups(&self) -> impl Iterator<Item = &'a Pickup> + 'a {
+        let team = self.team;
+        self.pickups.iter().filter(move |p| p.team == team)
+    }
+
+    /// The previous tick's team-only S3 events among this team's soldiers:
+    /// downs, revives, interactions, heals, medic calls, packs and the
+    /// human's orders.
+    pub fn team_events(&self) -> impl Iterator<Item = &'a MatchEvent> + 'a {
+        let (team, soldiers) = (self.team, self.soldiers);
+        let ours = move |id: &SoldierId| soldiers.get(id.index()).is_some_and(|s| s.team == team);
+        self.events.iter().filter(move |e| match e {
+            MatchEvent::Downed { victim, .. } => ours(victim),
+            MatchEvent::Revived { soldier, .. } => ours(soldier),
+            MatchEvent::Interaction { actor, .. } => ours(actor),
+            MatchEvent::Healed { target, .. } => ours(target),
+            MatchEvent::MedicCall { soldier, .. } => ours(soldier),
+            MatchEvent::PickupDropped { owner, .. } => ours(owner),
+            MatchEvent::PickedUp { soldier, .. } => ours(soldier),
+            MatchEvent::Order { from, .. } => ours(from),
+            _ => false,
+        })
+    }
+
+    /// The previous tick's orders from this team's human (S3).
+    pub fn orders(&self) -> impl Iterator<Item = (SoldierId, crate::soldier::PlayerOrder)> + 'a {
+        self.team_events().filter_map(|e| match e {
+            MatchEvent::Order { from, order } => Some((*from, *order)),
+            _ => None,
+        })
+    }
 }
 
 /// What happened to a soldier of the team.
@@ -188,6 +272,8 @@ impl<'a> TeamView<'a> {
 pub enum AllyEventKind {
     Hit,
     Killed,
+    /// Went down (T3): known to its own team.
+    Downed,
 }
 
 /// A team mate hit or killed in the previous tick: who and where (the team
@@ -207,9 +293,15 @@ impl<'a> TeamView<'a> {
         let team = self.team;
         let soldiers = self.soldiers;
         self.events.iter().filter_map(move |e| match *e {
-            MatchEvent::Damaged { target, killed, .. } => {
+            MatchEvent::Damaged { target, killed, downed, .. } => {
                 let s = soldiers.get(target.index()).filter(|s| s.team == team)?;
-                let kind = if killed { AllyEventKind::Killed } else { AllyEventKind::Hit };
+                let kind = if killed {
+                    AllyEventKind::Killed
+                } else if downed {
+                    AllyEventKind::Downed
+                } else {
+                    AllyEventKind::Hit
+                };
                 Some(AllyEvent { victim: target, pos: s.chest(), kind })
             }
             _ => None,
@@ -224,6 +316,7 @@ pub struct Sensors<'a> {
     history: &'a History,
     events: &'a [MatchEvent],
     bolts: &'a [BoltFlight],
+    grenades: &'a [GrenadeFlight],
 }
 
 impl<'a> Sensors<'a> {
@@ -248,5 +341,11 @@ impl<'a> Sensors<'a> {
 
     pub fn bolts(&self) -> &'a [BoltFlight] {
         self.bolts
+    }
+
+    /// Grenades in flight or rolling (S3): perception turns them into what
+    /// a bot could see or hear.
+    pub fn grenades(&self) -> &'a [GrenadeFlight] {
+        self.grenades
     }
 }

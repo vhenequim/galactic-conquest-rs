@@ -1,0 +1,90 @@
+// The Clone Wars with the S3 classes (docs/design/s3-classes.md 1.7), the
+// era the S3 build modules measure on: `battle --era cw_s3`, the lab's
+// `--era cw-s3`. The same 24 clones against 25 droids as cw.ron, now with
+// the original classes per squad slot. Integration makes these rosters the
+// default `cw` and drops this file. A test in crates/battle/src/era.rs keeps
+// it equal to `Era::clone_wars_s3()`, so change both together.
+(
+    name: "Clone Wars S3",
+    mission: "tat2c_con",
+    player_side: "rep",
+    hitboxes: Model,
+    player_bonus: (0, 0, 0, 0),
+    sides: {
+        "rep": (
+            display: "Republic",
+            units: 24,
+            // Shares only feed the era-less fallback; squads come from slots.
+            roster: [
+                ("rep_inf_ep3_rifleman", 0.54),
+                ("rep_inf_ep3_engineer", 0.25),
+                ("rep_inf_ep3_sniper", 0.08),
+                ("rep_inf_ep3_rocketeer", 0.13),
+            ],
+            extra_classes: [],
+            // Fireteam k: [rifleman, rifleman, engineer-medic, X], X a sniper
+            // in fireteams 0 and 3, a heavy in 1, 2 and 4, a rifleman in 5:
+            // 13 riflemen, 6 medics, 2 snipers, 3 heavies.
+            squad: (
+                size: 4,
+                style: Fireteam,
+                per_squad: {},
+                min_for_special: 4,
+                alive_cap: {},
+                slots: [
+                    ("rep_inf_ep3_engineer", [0, 1, 2, 3, 4, 5]),
+                    ("rep_inf_ep3_sniper", [0, 3]),
+                    ("rep_inf_ep3_rocketeer", [1, 2, 4]),
+                ],
+            ),
+            on_zero_health: Downed,
+            wave_seconds: 12.0,
+            bolts: Ordnance,
+            // The spawn screen: the composition plus one, so the human may
+            // always take any class without a bot giving way.
+            menu: [
+                ("rep_inf_ep3_rifleman", None),
+                ("rep_inf_ep3_engineer", Some(7)),
+                ("rep_inf_ep3_sniper", Some(3)),
+                ("rep_inf_ep3_rocketeer", Some(4)),
+            ],
+        ),
+        "cis": (
+            display: "Separatists",
+            units: 25,
+            roster: [
+                ("cis_inf_marine", 0.4),
+                ("cis_inf_rifleman", 0.2),
+                ("cis_inf_engineer", 0.2),
+                ("cis_inf_rocketeer", 0.12),
+                ("cis_inf_sniper", 0.08),
+            ],
+            extra_classes: ["cis_inf_marine"],
+            // Squad k: [B1, B1, B1 engineer, X, B2], X a rocketeer in squads
+            // 0, 2 and 4, a sniper in 1 and 3: 10 B1s, 5 engineers, 3
+            // rocketeers, 2 snipers, 5 B2s (at most 8 B2s alive).
+            squad: (
+                size: 5,
+                style: DroidLine,
+                per_squad: {"cis_inf_rifleman": 1},
+                min_for_special: 4,
+                alive_cap: {"cis_inf_rifleman": 8},
+                slots: [
+                    ("cis_inf_engineer", [0, 1, 2, 3, 4]),
+                    ("cis_inf_rocketeer", [0, 2, 4]),
+                    ("cis_inf_sniper", [1, 3]),
+                ],
+            ),
+            on_zero_health: Destroyed,
+            wave_seconds: 15.0,
+            bolts: Ordnance,
+            menu: [
+                ("cis_inf_marine", None),
+                ("cis_inf_engineer", Some(6)),
+                ("cis_inf_rocketeer", Some(4)),
+                ("cis_inf_sniper", Some(3)),
+                ("cis_inf_rifleman", Some(0)), // the B2: bots only
+            ],
+        ),
+    },
+)

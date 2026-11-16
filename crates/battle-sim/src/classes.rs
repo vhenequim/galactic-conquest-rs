@@ -8,11 +8,13 @@ use std::sync::Arc;
 use battle_scene::UnitData;
 use soldier::{HitboxRig, ThirdPersonRig};
 
+use crate::arms::{Arms, arms_for};
 use crate::ballistics::damage;
 use crate::hitbox::Zone;
+use crate::support::{SupportSpec, spec_for};
 use crate::tuning::{
-    BoltTuning, BotRifleTuning, CallSign, ClassTuning, DamageTuning, FirePoint, MoveTuning, PlayerTuning, SimTuning,
-    TakenPatch, WeaponTuning,
+    BodyKind, BoltTuning, BotRifleTuning, CallSign, ClassRole, ClassTuning, DamageTuning, FirePoint, MoveTuning,
+    PlayerTuning, SimTuning, TakenPatch, WeaponTuning,
 };
 
 /// The animation rig and hitbox capsules of a class (from
@@ -58,6 +60,16 @@ pub struct ClassSpec {
     pub fire_point: Option<FirePoint>,
     /// `None`: mannequin hitboxes.
     pub rig: Option<Arc<ClassRig>>,
+    /// S3: what the class does in a squad (rifleman unless its block says).
+    pub role: ClassRole,
+    /// S3: flesh or metal (only droids are repaired).
+    pub body: BodyKind,
+    /// S3: revive time and health, the repair beam, the regeneration cap
+    /// (`crate::support::spec_for`; the t3-support module reads it).
+    pub support: SupportSpec,
+    /// S3: weapon slots and the gadget (`crate::arms::arms_for`). When it
+    /// has slots, `weapon`, `bolt`, `damage` and `bots` mirror slot 0.
+    pub arms: Arms,
 }
 
 impl ClassSpec {
@@ -82,6 +94,10 @@ impl ClassSpec {
             call_sign: None,
             fire_point: None,
             rig,
+            role: ClassRole::default(),
+            body: BodyKind::default(),
+            support: spec_for(&name, base),
+            arms: arms_for(&name, base, unit),
             class: name,
         };
         if let Some(u) = unit {
@@ -100,6 +116,16 @@ impl ClassSpec {
             c.can_crouch = block.movement.can_crouch();
             c.call_sign = block.call_sign.clone().filter(|s| s.digits > 0);
             c.fire_point = block.fire_point.clone();
+            c.role = block.role.unwrap_or_default();
+            c.body = block.body.unwrap_or_default();
+        }
+        // A class with arms plays slot 0 through the fields every reader
+        // already uses.
+        if let Some(s0) = c.arms.slots.first() {
+            c.weapon = s0.weapon.clone();
+            c.bolt = s0.bolt.clone();
+            c.damage = s0.damage.clone();
+            c.bots = s0.bots.clone();
         }
         c
     }

@@ -21,8 +21,9 @@ struct Cli {
 /// Which map, era and post set.
 #[derive(Args, Clone)]
 struct MapArgs {
-    /// Era: cw (the Clone Wars, tat2c_con) or gcw (the Galactic Civil War,
-    /// tat2g_con) [default: cw, or the era made for --mission]
+    /// Era: cw (the Clone Wars, tat2c_con), cw-s3 (the Clone Wars with the
+    /// S3 classes) or gcw (the Galactic Civil War, tat2g_con) [default: cw,
+    /// or the era made for --mission]
     #[arg(long, value_name = "ERA")]
     era: Option<String>,
     /// Mission to load from the install [default: the era's]
@@ -77,6 +78,16 @@ enum Pair {
     B1Clone,
     /// A B2 (wrist blaster) against a clone
     B2Clone,
+    /// S3 (--era cw-s3): a clone sharpshooter (sniper rifle) against a B1
+    SniperB1,
+    /// S3: a clone heavy (rocket launcher) against a B2
+    HeavyB2,
+    /// S3: a clone engineer-medic (shotgun) against a B1
+    MedicB1,
+    /// S3: a B1 sniper against a clone
+    B1sniperClone,
+    /// S3: a B1 rocketeer against a clone
+    B1heavyClone,
 }
 
 impl Pair {
@@ -90,6 +101,11 @@ impl Pair {
             Pair::CloneB2 => (CLONE, B2),
             Pair::B1Clone => (B1, CLONE),
             Pair::B2Clone => (B2, CLONE),
+            Pair::SniperB1 => ("rep_inf_ep3_sniper", B1),
+            Pair::HeavyB2 => ("rep_inf_ep3_rocketeer", B2),
+            Pair::MedicB1 => ("rep_inf_ep3_engineer", B1),
+            Pair::B1sniperClone => ("cis_inf_sniper", CLONE),
+            Pair::B1heavyClone => ("cis_inf_rocketeer", CLONE),
         }
     }
 
@@ -99,6 +115,11 @@ impl Pair {
             Pair::CloneB2 => "clone->B2",
             Pair::B1Clone => "B1->clone",
             Pair::B2Clone => "B2->clone",
+            Pair::SniperB1 => "sniper->B1",
+            Pair::HeavyB2 => "heavy->B2",
+            Pair::MedicB1 => "medic->B1",
+            Pair::B1sniperClone => "B1 sniper->clone",
+            Pair::B1heavyClone => "B1 heavy->clone",
         }
     }
 }
@@ -301,6 +322,18 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Scripted scenarios on the Clone Wars arena (S3: the human's fireteam
+    /// orders, gate C28), many trials each
+    Scenario {
+        #[command(flatten)]
+        map: MapArgs,
+        /// The scenario's name
+        name: String,
+        #[arg(long, default_value_t = 100)]
+        trials: u32,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
     /// Draw the navigation data from above
     NavImage {
         #[command(flatten)]
@@ -482,7 +515,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Duel { era, pair, difficulty, range, target, trials, seed, jobs, hitboxes, lvl_dir } => {
             let era = era
                 .as_deref()
-                .map(|k| battle_sim::Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw or gcw)")))
+                .map(|k| {
+                    battle_sim::Era::named(k).ok_or_else(|| anyhow::anyhow!("unknown era {k:?} (cw, cw-s3 or gcw)"))
+                })
                 .transpose()?
                 .filter(|e| e.fits(&battle_scene::test_arena_cw()));
             // The Clone Wars duel: the classes as the mission plays them
@@ -688,6 +723,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 std::fs::write(&out, serde_json::to_string_pretty(&trials)?)?;
                 println!("wrote {}", out.display());
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Scenario { map, name, trials, seed } => {
+            let lab = map.load()?;
+            println!("{}", describe(&lab));
+            print!("{}", battle_lab::scenario::run(&lab, &name, trials, seed)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::NavImage { map, out } => {

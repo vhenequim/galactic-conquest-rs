@@ -24,6 +24,12 @@ pub struct SoldierSnap {
     pub sprinting: bool,
     /// Fired during this tick or the ones just before (muzzle flash).
     pub firing: bool,
+    /// Lying downed (T3): visible as a body, never as standing.
+    pub downed: bool,
+    /// Looking through a sniper scope (the glint, S3).
+    pub scoped: bool,
+    /// Kneeling over a revive or holding a repair beam (visible, S3).
+    pub busy: bool,
 }
 
 /// Every soldier at one tick, in id order.

@@ -34,11 +34,18 @@
 //! every bot in parallel: a bot reads the view and writes only its own
 //! state and input slot, with its own random streams, so the result does
 //! not depend on the number of threads.
+//!
+//! S3 (`docs/design/s3-classes.md` section 3) adds serial team passes
+//! ([`passes`]: revive claims, grenade bookkeeping, the human's orders) and
+//! moves squad forming to [`formation`]; each build module owns its own
+//! files and this one stays as the skeleton left it.
 
 pub mod aim;
 pub mod brain;
 pub mod commander;
 pub mod duel;
+pub mod formation;
+pub mod passes;
 pub mod perception;
 pub mod profile;
 pub mod squad;
@@ -222,6 +229,13 @@ pub struct Brains {
     last_call: Vec<(f32, f32)>,
     /// Lines shown lately: when, what, where, by which squad.
     lines: Vec<(f32, CalloutKind, Vec3, Option<usize>)>,
+    // S3, one owner each (`passes`).
+    /// Per team slot: revive claims and the downed (t3-support).
+    pub(crate) support: [passes::support::TeamSupport; 2],
+    /// Per team slot: grenade bookkeeping (arms).
+    pub(crate) arms: [passes::arms::TeamArms; 2],
+    /// Per squad: the human's standing order (squads-orders).
+    pub(crate) commands: Vec<passes::orders::SquadCommand>,
 }
 
 impl Brains {
@@ -235,28 +249,8 @@ impl Brains {
             None => (Profiles::default(), None),
         };
         let roster: Vec<_> = view.roster().collect();
-        // Squads per team of the team's squad size (4; the CIS 5), bots in id
-        // order (the human is a free agent). A CIS team is laid out
-        // [B1, B1, B1, B1, B2] per squad, so each chunk of 5 holds one B2,
-        // also when the human takes soldier 0.
-        let mut squads = Vec::new();
-        let mut squad_of = vec![None; roster.len()];
-        for team in [TeamId::ONE, TeamId::TWO] {
-            let members: Vec<SoldierId> = roster
-                .iter()
-                .filter(|r| r.team == team && r.control == battle_sim::soldier::Control::Bot)
-                .map(|r| r.id)
-                .collect();
-            let size = usize::from(view.setup().team(team).squad_size.max(1));
-            for chunk in members.chunks(size) {
-                let k = squads.len();
-                for id in chunk {
-                    squad_of[id.index()] = Some(k);
-                }
-                let rng = SimRng::stream(settings.seed, tag::SQUAD, k as u64);
-                squads.push(Squad::new(team, chunk.to_vec(), rng, k as f32 * SQUAD_PERIOD / 8.0));
-            }
-        }
+        let (squads, squad_of) = formation::form_squads(view, settings.seed);
+        let commands = vec![passes::orders::SquadCommand::default(); squads.len()];
         let bots = roster
             .iter()
             .map(|r| {
@@ -290,7 +284,22 @@ impl Brains {
             call_rng: SimRng::stream(settings.seed, tag::SQUAD, 1 << 20),
             last_call: vec![(f32::NEG_INFINITY, f32::NEG_INFINITY); roster.len()],
             lines: Vec::new(),
+            support: Default::default(),
+            arms: Default::default(),
+            commands,
         }
+    }
+
+    /// Who claimed downed soldier `id` for a revive and how far away it is,
+    /// metres (S3: the downed HUD's "medic en route, 14 m").
+    pub fn revive_claim_on(&self, id: SoldierId) -> Option<(SoldierId, f32)> {
+        passes::support::claim_on(self, id)
+    }
+
+    /// The human's fireteam: its order and each bot's state (S3: the HUD's
+    /// fireteam panel).
+    pub fn squad_status(&self, human: SoldierId) -> Option<passes::orders::SquadStatus> {
+        passes::orders::status(self, human)
     }
 
     pub fn nav(&self) -> &Arc<NavMesh> {
@@ -326,6 +335,8 @@ impl Brains {
                 MemberOrder::Advance(_) => "advance",
                 MemberOrder::Flank { .. } => "flank",
                 MemberOrder::Regroup(_) => "regroup",
+                MemberOrder::Hold(_) => "hold",
+                MemberOrder::ReviveMe(_) => "revive",
             };
             format!("{} ({order})", self.squads[s].behaviour.name())
         });
@@ -576,6 +587,8 @@ impl Brains {
                 clear: &clear,
                 objective,
                 flank_chance: if flank_ok { flank_chance } else { 0.0 },
+                support: Some(&self.support[squad.team.slot()]),
+                command: self.commands.get(k),
             };
             let mut orders = vec![MemberOrder::None; members.len()];
             let squad = &mut self.squads[k];
@@ -680,6 +693,8 @@ impl Brains {
             };
             let plan = commander::plan(&inp);
             for (&k, order) in ks.iter().zip(plan) {
+                // S3: a human order to its squad holds over the plan.
+                let order = passes::orders::override_order(&self.commands, k, order);
                 let s = &mut self.squads[k];
                 if s.order != order {
                     s.order = order;
@@ -698,6 +713,10 @@ impl Agents for Brains {
         self.now = now;
         self.update_squads(view, now);
         self.update_commanders(view, now);
+        // S3 team passes before the bots think.
+        passes::support::before(self, view, now);
+        passes::arms::before(self, view, now);
+        passes::orders::before(self, view, now);
         let t1 = Instant::now();
 
         // Sight: the bots due this tick, rays shared by pairs.
@@ -724,6 +743,9 @@ impl Agents for Brains {
         let claims = &self.claims;
         let guns = &self.guns;
         let mode = self.mode;
+        let support = &self.support;
+        let arms = &self.arms;
+        let commands = &self.commands;
         let run = |(i, (slot, input)): (usize, (&mut Option<Bot>, &mut SoldierInput))| {
             let Some(bot) = slot else { return };
             let squad = bot.squad.map(|s| &squads[s]);
@@ -738,6 +760,9 @@ impl Agents for Brains {
                 mode,
                 gun: guns.iter().find(|(id, _)| *id == bot.id).map(|(_, g)| g),
                 post_event,
+                support: &support[bot.team.slot()],
+                arms: &arms[bot.team.slot()],
+                command: bot.squad.and_then(|s| commands.get(s)),
             };
             bot.think(&ctx, sight_of[i].map(|k| results[k].as_slice()), input);
         };
@@ -778,6 +803,10 @@ impl Agents for Brains {
             self.say(view, id, squad, delay, (kind, est, alarm), now);
         }
         self.squad_deaths(view, now);
+        // S3 team passes after the bots thought.
+        passes::support::after(self, view, now);
+        passes::arms::after(self, view, now);
+        passes::orders::after(self, view, now);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.sections[0] += (t1 - start).as_secs_f64() * 1000.0 + t3.elapsed().as_secs_f64() * 1000.0;
         self.sections[1] += (t2 - t1).as_secs_f64() * 1000.0;
@@ -788,6 +817,10 @@ impl Agents for Brains {
     }
 
     fn spawn_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<PostId> {
+        // S3: the CIS refill and drop rule, squads by the human (`passes::orders`).
+        if let Some(choice) = passes::orders::spawn_post(self, view, soldier) {
+            return choice;
+        }
         let now = view.time();
         let team = self.bots.get(soldier.index())?.as_ref()?.team;
         if let Some(Some((choice, at))) = self.spawn_cache.get(soldier.index())
@@ -834,6 +867,10 @@ impl Agents for Brains {
         };
         self.spawn_cache[soldier.index()] = Some((pick, now));
         pick
+    }
+
+    fn class_choice(&mut self, view: &MatchView<'_>, soldier: SoldierId) -> Option<usize> {
+        passes::orders::class_choice(self, view, soldier)
     }
 
     fn drain_notes(&mut self, out: &mut Vec<AgentNote>) {
