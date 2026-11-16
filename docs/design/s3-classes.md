@@ -635,11 +635,13 @@ of 1,000), easy 25%, hard 67.5%, elite 90%. A fresh 220-match run on master
 
 ```sh
 export CARGO_TARGET_DIR=<repo>/target
-L=$CARGO_TARGET_DIR/release/battle-lab.exe
+OUT=<repo>/out/s3/<module>   # the main checkout's out/, shared by all worktrees
+cp $CARGO_TARGET_DIR/release/battle-lab.exe $OUT/battle-lab.exe   # a private copy: other modules rebuild the shared one
+L=$OUT/battle-lab.exe
 # normal, 40 seeds a post set (C1, C7, C8, C17, C18, C24 to C26)
-$L run --era cw-s3 --seeds 1..41 --posts both --minutes 40 --jobs 12 --out out/s3/<module>/normal
+$L run --era cw-s3 --seeds 1..41 --posts both --minutes 40 --jobs 12 --out $OUT/normal
 # easy, hard, elite: 10 seeds a post set each
-for d in easy hard elite; do $L run --era cw-s3 --seeds 1..11 --posts both --minutes 40 --difficulty $d --jobs 12 --out out/s3/<module>/$d; done
+for d in easy hard elite; do $L run --era cw-s3 --seeds 1..11 --posts both --minutes 40 --difficulty $d --jobs 12 --out $OUT/$d; done
 # C9: six seeds of 1,000
 for s in 1 2 3 4 5 6; do $L duel --era cw --pair clone-b1 --target fight --range 30 --trials 1000 --seed $s; done
 # C20
@@ -749,7 +751,13 @@ battle-ai hooks (`brain/{support,arms,orders}.rs`, `passes/{support,arms,orders}
 lab hooks (`metrics/{support,arms,orders}.rs`, `scenario.rs`, `--era cw-s3`,
 the S3 duel pairs `sniper-b1`, `heavy-b2`, `medic-b1`, `b1sniper-clone`,
 `b1heavy-clone`); the era `cw-s3` (`Era::clone_wars_s3`, `eras/cw_s3.ron`); the
-six class blocks. Acceptance: build, test, clippy 0 warnings, fmt; lab hashes
+six class blocks. A human's `order` input that changes to `Some` becomes one
+`MatchEvent::Order` (the app holds it a few frames). `tactics::Purpose::{Overwatch,
+Hold}` exist, scored as `Cover` until arms and squads-orders score them. The
+skeleton's lab hashes are in `<repo>/out/s3/bin/hash-skel.log`;
+`.../out/s3/bin/hashes.sh <battle-lab exe> <log>` (same folder) reproduces that set (cw seeds 1
+to 3 both post sets, gcw 1 to 4, both arenas, the probe, elite) and
+`.../out/s3/bin/checks.sh <repo> <log>` runs the four checks and the install tests. Acceptance: build, test, clippy 0 warnings, fmt; lab hashes
 of `cw` and `gcw` (and both arenas) equal master `80417b6`'s.
 
 ### 9.2 Module `t3-support`
