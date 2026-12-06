@@ -398,7 +398,7 @@ suppression) or turned down:
 
 | Idea | What it means here | When | Size |
 | --- | --- | --- | --- |
-| Legions and Phase I/II as looks only | 501st, 212th, 327th and so on, and Phase I and II armour, are skins and models over the same unit and class block, picked per squad or per match in data. Sources: DEV's Side Mod legion sides, the HD Clone Pack and Clone Wars Extended (`docs/design/mods-review.md`). | After CW1b (needs one rig per class) | S to M |
+| Legions and Phase I/II as looks only | 501st, 212th, 327th and so on, and Phase I and II armour, are skins and models over the same unit and class block, picked per squad or per match in data. Sources: DEV's Side Mod legion sides, the HD Clone Pack and Clone Wars Extended (from a private review of community mods, not published). | After CW1b (needs one rig per class) | S to M |
 | Asset provenance | One data file, `assets/manifest.ron`, which is committed. It lists every asset we use that is not read straight from your install: where it came from (mod, pack, original game, made by us), the source file, any conversion and the mod's credit line. The converted files live in a gitignored cache. | With the first mod asset we use | S |
 | Player squad orders | You lead your fireteam: follow, hold here, attack this post, suppress there, flank, regroup, revive me. Bots run the order through their existing squad logic. | S3 | M |
 | Geonosis second | `geo1c_con` (Clone Wars, open desert) is the first map after Mos Eisley: it tests the bots away from city streets, and it is where vehicles start. | S4 first map; S5 vehicles start there | as S4 and S5 |

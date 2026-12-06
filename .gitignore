@@ -7,3 +7,17 @@
 *.dds
 *.lvl
 /.claude
+# Other game asset formats: never commit them.
+*.wav
+*.tga
+*.msh
+*.odf
+*.req
+*.lua
+*.mvs
+*.bnk
+*.sky
+*.fx
+*.ter
+*.zaabin
+*.zafbin

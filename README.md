@@ -550,3 +550,15 @@ cargo run --release -p gctool -- sound rep_weap_inf_rifle_fire cis_response_foll
 - Scripts are Lua 5.0 bytecode with 32-bit float numbers.
 - Galactic Conquest itself is the `ifs_freeform_*` scripts in `shell.lvl`; the galaxy
   map art is `gal/gal1.lvl`.
+
+## License and trademarks
+
+The code in this repository is licensed under either of [MIT](LICENSE-MIT) or
+[Apache License 2.0](LICENSE-APACHE), at your option. The license covers only the
+original code and documentation written for this project, not any game data, art,
+sound or script read from an installed copy.
+
+Star Wars, Battlefront and related names are trademarks of their respective
+owners. This is an unofficial fan project for study and interoperability; it is
+not affiliated with or endorsed by Lucasfilm, Disney, Electronic Arts, LucasArts,
+Pandemic Studios or Aspyr. You need your own legitimate copy of the game to use it.
